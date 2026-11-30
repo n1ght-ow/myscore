@@ -1,3 +1,12 @@
+# N1ghtScore 4.16.1 发布构建（2026-12-01）
+
+- 版本 `4.16.1` / versionCode `66`，包名 `cn.myscore.app`。基于远端 `6605611` 的窗口配置与 Liquid Glass 界面重构，沿用 `4.16.0` 的个人安装 debug 签名，证书 SHA-256 为 `e363b1a345efd722269f345ef515f36ad8fc02919134ad08c6d2e79899c35646`。
+- `MyScore-4.16.1.apk` 共 1,516,283 字节，SHA-256 为 `55efa318ab64f9ba5b6470109306455b71c1c17fc6a946b5b91a4a80b0204b06`。APK 和 `SHA256SUMS-4.16.1.txt` 存放在忽略目录 `artifacts/release-4.16.1/`。
+- 发布入口：[v4.16.1](https://github.com/n1ght-ow/myscore/releases/tag/v4.16.1)。远端 APK 大小与 digest `sha256:55efa318ab64f9ba5b6470109306455b71c1c17fc6a946b5b91a4a80b0204b06` 与本地交付包及 `SHA256SUMS-4.16.1.txt` 一致。
+- 299 项 JVM 单测（0 失败、错误或跳过）、Lint（0 错误 / 46 条警告）、clean 调试 APK 构建与测试 APK 构建通过。`aapt` 确认包名、`4.16.1 / 66`、minSdk 28 / targetSdk 35；`apksigner verify` 通过，证书与 `4.16.0` 发布包一致。
+- API 35 手机模拟器（1080 × 2400 / 420 dpi）完成冷启动、深色首页、浅色设置页滚动与浅色榜单页检查；2560 × 1600 / 320 dpi 平板模拟器完成冷启动和宽屏三栏检查。手机与平板均未出现 `AndroidRuntime` 崩溃。截图与 UI dump 在 `artifacts/release-4.16.1/`。
+- 本次为发布前 smoke 检查，不等同于全应用逐路由视觉审查；未验收物理设备、每个详情标签、弹层、2 倍字号、日历写入、播放跳转和系统安装确认。
+
 # N1ghtScore 4.16.0 发布构建（2026-11-25）
 
 - 版本 `4.16.0` / versionCode `65`，包名 `cn.myscore.app`。沿用 `4.15.0` 的个人安装 debug 签名，证书 SHA-256 为 `e363b1a345efd722269f345ef515f36ad8fc02919134ad08c6d2e79899c35646`。

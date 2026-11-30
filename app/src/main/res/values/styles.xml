@@ -1,8 +1,8 @@
 <resources>
     <style name="AppTheme" parent="android:Theme.DeviceDefault.Light.NoActionBar">
-        <item name="android:windowBackground">#F3F5F9</item>
-        <item name="android:statusBarColor">#F3F5F9</item>
-        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:windowBackground">#EAF1FB</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
@@ -10,9 +10,9 @@
     </style>
 
     <style name="AppThemeDark" parent="android:Theme.DeviceDefault.NoActionBar">
-        <item name="android:windowBackground">#090B10</item>
-        <item name="android:statusBarColor">#090B10</item>
-        <item name="android:navigationBarColor">#0E121B</item>
+        <item name="android:windowBackground">#070B14</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>

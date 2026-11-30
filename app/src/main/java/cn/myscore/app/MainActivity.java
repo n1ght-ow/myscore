@@ -256,12 +256,7 @@ implements ScoreAdapter.Host {
                 }
             }
         }
-        this.getWindow().setStatusBarColor(this.ui.bg);
-        this.getWindow().setNavigationBarColor(this.ui.navBg);
-        this.getWindow().setBackgroundDrawable((Drawable)new ColorDrawable(this.ui.bg));
-        if (Build.VERSION.SDK_INT >= 30) {
-            this.getWindow().setDecorFitsSystemWindows(false);
-        }
+        this.ui.applyWindow(this);
         this.root = this.ui.column();
         this.setContentView((View)this.root);
         this.root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -868,9 +863,9 @@ implements ScoreAdapter.Host {
             item.setSelected(selected);
             item.setTextColor(selected ? activeInk : this.ui.muted);
             item.setTypeface(item.getTypeface(), selected ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
-            android.graphics.drawable.GradientDrawable bg = selected
-                ? this.ui.shape(accent, Ui.PILL_RADIUS)
-                : this.ui.outlined(this.ui.tonal, this.ui.border, Ui.PILL_RADIUS);
+            Drawable bg = selected
+                ? this.ui.glassTinted(accent, Ui.PILL_RADIUS)
+                : this.ui.glassField(Ui.PILL_RADIUS);
             this.ui.clickableDrawable(item, bg, Ui.PILL_RADIUS);
             item.setContentDescription(EnglishDisplay.sport(g) + (selected ? ", selected" : ", filter sport"));
         }
@@ -923,7 +918,8 @@ implements ScoreAdapter.Host {
         this.root.addView((View)this.stage, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, 0, 1.0f));
         if (scores) {
             this.scoreList = new ScoreList((Context)this);
-            this.scoreList.setPadding(this.ui.dp(16.0f), this.ui.dp(136.0f), this.ui.dp(16.0f), this.ui.dp(20.0f));
+            this.scoreList.setClipToPadding(false);
+            this.scoreList.setPadding(this.ui.dp(16.0f), this.ui.dp(136.0f), this.ui.dp(16.0f), this.ui.dp(92.0f));
             this.scoreList.setOnScrollPixels(this::onScoreScroll);
             this.scoreAdapter = new ScoreAdapter(this.ui, this);
             this.scoreAdapter.attach(this.scoreList);
@@ -936,7 +932,7 @@ implements ScoreAdapter.Host {
             this.scroll.setVerticalScrollBarEnabled(false);
             this.scroll.setPadding(0, this.ui.dp(50.0f), 0, 0);
             this.body = this.ui.column();
-            this.body.setPadding(this.ui.dp(16.0f), this.ui.dp(4.0f), this.ui.dp(16.0f), this.ui.dp(24.0f));
+            this.body.setPadding(this.ui.dp(16.0f), this.ui.dp(4.0f), this.ui.dp(16.0f), this.ui.dp(96.0f));
             this.scroll.addView((View)this.body);
             this.stage.addView((View)this.scroll, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
             this.scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
@@ -955,7 +951,7 @@ implements ScoreAdapter.Host {
             });
         }
         this.headerView = this.ui.column();
-        this.headerView.setBackgroundColor(this.ui.bg);
+        this.headerView.setBackground(this.ui.headerGlassBg());
         this.header(this.headerView);
         if (scores) {
             this.dateSelectorView = this.dateSelector();
@@ -971,13 +967,12 @@ implements ScoreAdapter.Host {
             this.updateCs2EventsAction();
             this.refreshFeedBar();
         }
-        this.headerView.addView(this.ui.divider());
         this.stage.addView((View)this.headerView, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -2, 48));
         this.headerHeight = this.measureHeader();
         this.headerOffset = 0;
         this.headerView.setTranslationY(0.0f);
         if (scores) {
-            this.scoreList.setPadding(this.ui.dp(16.0f), this.headerHeight + this.ui.dp(4.0f), this.ui.dp(16.0f), this.ui.dp(24.0f));
+            this.scoreList.setPadding(this.ui.dp(16.0f), this.headerHeight + this.ui.dp(4.0f), this.ui.dp(16.0f), this.ui.dp(92.0f));
             this.renderedScores = "";
             this.updateScoreRows();
         } else {
@@ -986,7 +981,6 @@ implements ScoreAdapter.Host {
             this.settings();
             this.renderedSettings = this.settingsKey();
         }
-        this.root.addView(this.ui.divider());
         this.navigation();
         this.headerView.post(this::syncHeaderHeight);
     }
@@ -1010,7 +1004,7 @@ implements ScoreAdapter.Host {
         }
         this.headerHeight = height;
         if (this.tab == 0 && this.scoreList != null) {
-            int left = this.ui.dp(16.0f), bottom = this.ui.dp(20.0f);
+            int left = this.ui.dp(16.0f), bottom = this.ui.dp(92.0f);
             if (this.scoreList.getPaddingTop() != height || this.scoreList.getPaddingLeft() != left || this.scoreList.getPaddingBottom() != bottom) {
                 this.scoreList.setPadding(left, height, left, bottom);
             }
@@ -1199,10 +1193,10 @@ implements ScoreAdapter.Host {
         header.setPadding(this.ui.dp(16.0f), this.ui.dp(6.0f), this.ui.dp(12.0f), this.ui.dp(4.0f));
         if (this.tab == 0) {
             FrameLayout brandBox = new FrameLayout(this);
-            brandBox.setBackground(this.ui.outlined(this.ui.surface, this.ui.border, 10));
-            Ui.Icon mark = new Ui.Icon((Context)this, "mark", this.ui.primary);
+            brandBox.setBackground(this.ui.glassIconBg(11));
+            Ui.Icon mark = new Ui.Icon((Context)this, "mark", this.ui.action);
             brandBox.addView(mark, new FrameLayout.LayoutParams(this.ui.dp(18.0f), this.ui.dp(18.0f), Gravity.CENTER));
-            LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(this.ui.dp(32.0f), this.ui.dp(32.0f));
+            LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(this.ui.dp(34.0f), this.ui.dp(34.0f));
             mp.setMarginEnd(this.ui.dp(10.0f));
             header.addView(brandBox, mp);
         }
@@ -1226,23 +1220,23 @@ implements ScoreAdapter.Host {
             lp.setMarginEnd(this.ui.dp(6.0f));
             header.addView(this.headerLivePill, lp);
 
-            // Toggle Competition vs Status grouping
+            // Toggle Competition vs Status grouping (circular Liquid Glass button)
             FrameLayout groupToggle = new FrameLayout(this);
             boolean byLeague = ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode);
             this.headerGroupIcon = new Ui.Icon(this, byLeague ? "layers" : "clock", this.ui.text);
             groupToggle.addView(this.headerGroupIcon, new FrameLayout.LayoutParams(this.ui.dp(18.0f), this.ui.dp(18.0f), Gravity.CENTER));
-            this.ui.clickableDrawable(groupToggle, this.ui.outlined(this.ui.surface, this.ui.border, 12), 12);
+            this.ui.clickableDrawable(groupToggle, this.ui.glassIconBg(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
             groupToggle.setContentDescription(byLeague ? "Grouped by competition · Tap to group by status" : "Grouped by status · Tap to group by competition");
             groupToggle.setTooltipText(byLeague ? "Grouped by competition" : "Grouped by status");
             groupToggle.setFocusable(true);
             groupToggle.setOnClickListener(v -> this.toggleGroupMode());
-            LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(this.ui.dp(38.0f), this.ui.dp(38.0f));
+            LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(this.ui.dp(40.0f), this.ui.dp(40.0f));
             gp.setMarginEnd(this.ui.dp(6.0f));
             header.addView(groupToggle, gp);
 
             FrameLayout refresh = this.headerAction("refresh", "Refresh matches", () -> this.load(true));
-            this.ui.clickableDrawable(refresh, this.ui.outlined(this.ui.surface, this.ui.border, 12), 12);
-            refresh.setLayoutParams(new LinearLayout.LayoutParams(this.ui.dp(38.0f), this.ui.dp(38.0f)));
+            this.ui.clickableDrawable(refresh, this.ui.glassIconBg(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+            refresh.setLayoutParams(new LinearLayout.LayoutParams(this.ui.dp(40.0f), this.ui.dp(40.0f)));
             header.addView(refresh);
         }
         parent.addView((View)header);
@@ -1281,8 +1275,8 @@ implements ScoreAdapter.Host {
                 this.headerLiveText.setText(summary.live() + " LIVE");
                 this.headerLiveText.setTextColor(activeLive ? android.graphics.Color.WHITE : this.ui.live);
                 this.ui.clickableDrawable(this.headerLivePill,
-                    activeLive ? this.ui.shape(this.ui.live, Ui.PILL_RADIUS)
-                        : this.ui.outlined(this.ui.liveSoft, Ui.alpha(this.ui.live, 95), Ui.PILL_RADIUS),
+                    activeLive ? this.ui.glassTinted(this.ui.live, Ui.PILL_RADIUS)
+                        : this.ui.glassField(Ui.PILL_RADIUS),
                     Ui.PILL_RADIUS);
             } else {
                 this.headerLivePill.setVisibility(View.GONE);
@@ -1303,11 +1297,11 @@ implements ScoreAdapter.Host {
 
         if (summary.saved() > 0 || ScoreFeedOrganizer.LENS_SAVED.equals(this.lens)) {
             boolean savedOn = ScoreFeedOrganizer.LENS_SAVED.equals(this.lens);
-            TextView savedChip = Ui.singleLine(this.ui.text("Saved " + summary.saved(), 11, savedOn ? this.ui.onPrimary : this.ui.primary, true));
+            TextView savedChip = Ui.singleLine(this.ui.text("Saved " + summary.saved(), 11, savedOn ? this.ui.onAction : this.ui.action, true));
             savedChip.setPadding(this.ui.dp(10), this.ui.dp(4), this.ui.dp(10), this.ui.dp(4));
             this.ui.clickableDrawable(savedChip,
-                savedOn ? this.ui.shape(this.ui.primary, Ui.PILL_RADIUS)
-                    : this.ui.outlined(this.ui.primarySoft, Ui.alpha(this.ui.primary, 90), Ui.PILL_RADIUS),
+                savedOn ? this.ui.glassTinted(this.ui.action, Ui.PILL_RADIUS)
+                    : this.ui.glassField(Ui.PILL_RADIUS),
                 Ui.PILL_RADIUS);
             savedChip.setFocusable(true);
             savedChip.setOnClickListener(v -> this.toggleLens(ScoreFeedOrganizer.LENS_SAVED));
@@ -1321,7 +1315,7 @@ implements ScoreAdapter.Host {
         LinearLayout row = this.ui.row();
         LinearLayout pill = this.ui.row();
         pill.setPadding(this.ui.dp(12), this.ui.dp(8), this.ui.dp(12), this.ui.dp(8));
-        this.ui.clickableDrawable(pill, this.ui.outlined(this.ui.warnSoft, Ui.alpha(this.ui.warn, 90), Ui.CONTROL_RADIUS), Ui.CONTROL_RADIUS);
+        this.ui.clickableDrawable(pill, this.ui.glassField(Ui.CONTROL_RADIUS), Ui.CONTROL_RADIUS);
         pill.addView(new Ui.Icon(this, "bracket", this.ui.warn), new LinearLayout.LayoutParams(this.ui.dp(16), this.ui.dp(16)));
         TextView label = Ui.singleLine(this.ui.text("CS2 Tournaments & Brackets", 12, this.ui.warn, true));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
@@ -1407,20 +1401,20 @@ implements ScoreAdapter.Host {
             cell.setGravity(Gravity.CENTER);
             cell.setPadding(this.ui.dp(2), this.ui.dp(7), this.ui.dp(2), this.ui.dp(7));
             cell.setMinimumHeight(this.ui.dp(50));
-            android.graphics.drawable.GradientDrawable cellBg = chip.selected()
-                ? this.ui.shape(this.ui.primary, 13)
+            Drawable cellBg = chip.selected()
+                ? this.ui.glassTinted(this.ui.action, 14)
                 : chip.today()
-                ? this.ui.outlined(this.ui.primarySoft, Ui.alpha(this.ui.primary, 80), 13)
-                : this.ui.shape(android.graphics.Color.TRANSPARENT, 13);
-            this.ui.clickableDrawable(cell, cellBg, 13);
+                ? this.ui.glassField(14)
+                : this.ui.shape(android.graphics.Color.TRANSPARENT, 14);
+            this.ui.clickableDrawable(cell, cellBg, 14);
             cell.setFocusable(true);
             cell.setSelected(chip.selected());
             cell.setContentDescription(chip.weekday() + " " + chip.dayNumber() + (chip.selected() ? ", selected" : ""));
 
-            TextView wd = this.ui.text(chip.weekday(), 10, chip.selected() ? this.ui.onPrimary : chip.today() ? this.ui.primary : this.ui.muted, chip.selected() || chip.today());
+            TextView wd = this.ui.text(chip.weekday(), 10, chip.selected() ? this.ui.onAction : chip.today() ? this.ui.action : this.ui.muted, chip.selected() || chip.today());
             wd.setSingleLine(true);
             wd.setGravity(Gravity.CENTER);
-            TextView num = this.ui.display(chip.dayNumber(), 14, chip.selected() ? this.ui.onPrimary : this.ui.text);
+            TextView num = this.ui.display(chip.dayNumber(), 14, chip.selected() ? this.ui.onAction : this.ui.text);
             num.setGravity(Gravity.CENTER);
             cell.addView(wd);
             cell.addView(num);
@@ -1435,7 +1429,7 @@ implements ScoreAdapter.Host {
 
         FrameLayout calendarBtn = new FrameLayout(this);
         calendarBtn.addView(new Ui.Icon(this, "calendar", this.ui.text), new FrameLayout.LayoutParams(this.ui.dp(18), this.ui.dp(18), Gravity.CENTER));
-        this.ui.clickableDrawable(calendarBtn, this.ui.outlined(this.ui.surface, this.ui.border, 13), 13);
+        this.ui.clickableDrawable(calendarBtn, this.ui.glassIconBg(14), 14);
         calendarBtn.setContentDescription("Open calendar date picker");
         calendarBtn.setFocusable(true);
         calendarBtn.setOnClickListener(v -> Sheet.date(this, this.from(), this::selectDay));
@@ -2068,9 +2062,12 @@ implements ScoreAdapter.Host {
     }
 
     private void navigation() {
+        // Floating iOS 26 / Glisse Liquid Glass capsule tab bar
         this.nav = this.ui.row();
-        this.nav.setBackgroundColor(this.ui.navBg);
-        this.nav.setPadding(this.ui.dp(14.0f), this.ui.dp(6.0f), this.ui.dp(14.0f), this.ui.dp(6.0f));
+        this.nav.setBackground(this.ui.floatingBarBg());
+        this.nav.setClipToOutline(true);
+        this.ui.elevateGlass(this.nav, 14.0f);
+        this.nav.setPadding(this.ui.dp(6.0f), this.ui.dp(5.0f), this.ui.dp(6.0f), this.ui.dp(5.0f));
         String[] labels = new String[]{"Scores", "Standings", "Settings"};
         String[] icons = new String[]{"matches", "standings", "preferences"};
         for (int i = 0; i < labels.length; ++i) {
@@ -2079,19 +2076,21 @@ implements ScoreAdapter.Host {
             LinearLayout item = this.ui.column();
             item.setGravity(Gravity.CENTER);
             item.setMinimumHeight(this.ui.dp(52.0f));
-            item.setPadding(this.ui.dp(4), this.ui.dp(4), this.ui.dp(4), this.ui.dp(4));
-            this.ui.clickable((View)item, 0, 16);
+            item.setPadding(this.ui.dp(8.0f), this.ui.dp(6.0f), this.ui.dp(8.0f), this.ui.dp(6.0f));
+            if (selected) {
+                this.ui.clickableDrawable(item, this.ui.glassLensBg(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+            } else {
+                this.ui.clickable((View)item, 0, Ui.PILL_RADIUS);
+                LiquidGlass.attachPress(item, true);
+            }
             item.setFocusable(true);
             item.setSelected(selected);
             item.setContentDescription((CharSequence)(labels[i] + (selected ? ", selected" : "")));
 
-            FrameLayout pill = new FrameLayout(this);
-            if (selected) pill.setBackground(this.ui.shape(this.ui.primarySoft, Ui.PILL_RADIUS));
-            View icon = new Ui.Icon((Context)this, icons[i], selected ? this.ui.primary : this.ui.muted);
-            pill.addView(icon, new FrameLayout.LayoutParams(this.ui.dp(19.0f), this.ui.dp(19.0f), Gravity.CENTER));
-            item.addView(pill, new LinearLayout.LayoutParams(this.ui.dp(52.0f), this.ui.dp(30.0f)));
+            View icon = new Ui.Icon((Context)this, icons[i], selected ? this.ui.action : this.ui.muted);
+            item.addView(icon, new LinearLayout.LayoutParams(this.ui.dp(20.0f), this.ui.dp(20.0f)));
 
-            TextView label = this.ui.text(labels[i], 11, selected ? this.ui.primary : this.ui.muted, selected);
+            TextView label = this.ui.text(labels[i], 11, selected ? this.ui.action : this.ui.muted, selected);
             label.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
             lp.topMargin = this.ui.dp(3.0f);
@@ -2101,9 +2100,13 @@ implements ScoreAdapter.Host {
                 if (index == 1) this.openStandings();
                 else this.select(index == 0 ? 0 : 1, this.group, this.dayOffset);
             });
-            this.nav.addView((View)item, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
+            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(0, -2, 1.0f);
+            if (i > 0) itemLp.setMarginStart(this.ui.dp(4.0f));
+            this.nav.addView((View)item, (ViewGroup.LayoutParams)itemLp);
         }
-        this.root.addView((View)this.nav);
+        FrameLayout.LayoutParams navParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        navParams.setMargins(this.ui.dp(16.0f), 0, this.ui.dp(16.0f), this.ui.dp(10.0f));
+        this.stage.addView((View)this.nav, navParams);
     }
 
     private void openStandings() {
@@ -2157,7 +2160,6 @@ implements ScoreAdapter.Host {
         this.padRailDay = null;
         this.padRailWeek = null;
         LinearLayout shell = this.ui.row();
-        shell.setBackgroundColor(this.ui.bg);
         this.root.addView((View)shell, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, 0, 1.0f));
         this.padRail = this.padNavigationRail();
         ScrollView railScroll = new ScrollView(this);
@@ -2213,7 +2215,7 @@ implements ScoreAdapter.Host {
 
     private LinearLayout padNavigationRail() {
         LinearLayout rail = this.ui.column();
-        rail.setBackgroundColor(this.ui.bg);
+        rail.setBackground(this.ui.sidebarGlassBg());
         rail.setPadding(this.ui.dp(14.0f), this.ui.dp(22.0f), this.ui.dp(12.0f), this.ui.dp(16.0f));
         LinearLayout brand = this.ui.row();
         brand.setGravity(16);
@@ -2298,14 +2300,19 @@ implements ScoreAdapter.Host {
         LinearLayout item = this.ui.row();
         item.setGravity(16);
         item.setMinimumHeight(this.ui.dp(48.0f));
-        item.setPadding(this.ui.dp(8.0f), 0, this.ui.dp(8.0f), 0);
-        this.ui.clickable((View)item, 0, 12);
+        item.setPadding(this.ui.dp(12.0f), 0, this.ui.dp(12.0f), 0);
+        if (selected) {
+            this.ui.clickableDrawable(item, this.ui.glassLensBg(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+        } else {
+            this.ui.clickable((View)item, 0, Ui.PILL_RADIUS);
+            LiquidGlass.attachPress(item, true);
+        }
         item.setFocusable(true);
         item.setSelected(selected);
-        Ui.Icon glyph = new Ui.Icon((Context)this, icon, selected ? this.ui.text : this.ui.muted);
+        Ui.Icon glyph = new Ui.Icon((Context)this, icon, selected ? this.ui.action : this.ui.muted);
         LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(this.ui.dp(19.0f), this.ui.dp(19.0f));
         item.addView((View)glyph, (ViewGroup.LayoutParams)iconParams);
-        TextView text = this.ui.text(label, 13, selected ? this.ui.text : this.ui.muted, selected);
+        TextView text = this.ui.text(label, 13, selected ? this.ui.action : this.ui.muted, selected);
         LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(-2, -2);
         textParams.setMarginStart(this.ui.dp(9.0f));
         item.addView((View)text, (ViewGroup.LayoutParams)textParams);
@@ -2329,7 +2336,6 @@ implements ScoreAdapter.Host {
         shell.addView(workspace, new LinearLayout.LayoutParams(0, -1, 1));
         int listDp = Math.min(430, Math.max(336, Math.round((float)available * 0.34f)));
         LinearLayout listPanel = this.ui.column();
-        listPanel.setBackgroundColor(this.ui.bg);
         // Narrow tablet: rail + full-height list. Wide tablet: rail + list + reading pane.
         workspace.addView(listPanel, stacked ? new LinearLayout.LayoutParams(-1, -1) : new LinearLayout.LayoutParams(this.ui.dp(listDp), -1));
         LinearLayout header = this.ui.column();

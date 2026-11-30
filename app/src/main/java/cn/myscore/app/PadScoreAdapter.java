@@ -155,7 +155,7 @@ final class PadScoreAdapter extends BaseAdapter {
             root.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
             actionPill = ui.row();
             actionPill.setPadding(ui.dp(9), ui.dp(4), ui.dp(7), ui.dp(4));
-            ui.clickableDrawable(actionPill, ui.outlined(ui.tonal, ui.border, Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+            ui.clickableDrawable(actionPill, ui.glassField(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
             actionText = ui.text("", 11, ui.text, true);
             actionPill.addView(actionText);
             actionPill.addView(new Ui.Icon(ui.c, "chevron", ui.muted), new LinearLayout.LayoutParams(ui.dp(12), ui.dp(12)));
@@ -408,7 +408,7 @@ final class PadScoreAdapter extends BaseAdapter {
         int next = (active ? 2 : 0) + (live ? 1 : 0);
         if (next == previous) return previous;
         if (active) {
-            ui.clickableDrawable(card, ui.outlined(ui.elevated, ui.primary, Ui.CARD_RADIUS), Ui.CARD_RADIUS);
+            ui.clickableDrawable(card, ui.heroPanel(ui.action), Ui.CARD_RADIUS);
         } else if (live) {
             ui.clickableDrawable(card, ui.liveCardBg(), Ui.CARD_RADIUS);
         } else {

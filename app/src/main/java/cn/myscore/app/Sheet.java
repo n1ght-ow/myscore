@@ -5,7 +5,8 @@ import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -47,12 +48,12 @@ final class Sheet {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setMinimumHeight(ui.dp(54));
             row.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
-            ui.clickableDrawable(row, on ? ui.outlined(ui.primarySoft, Ui.alpha(ui.primary, 110), Ui.CONTROL_RADIUS) : ui.shape(Color.TRANSPARENT, Ui.CONTROL_RADIUS), Ui.CONTROL_RADIUS);
+            ui.clickableDrawable(row, on ? ui.glassLensBg(Ui.CONTROL_RADIUS) : ui.shape(Color.TRANSPARENT, Ui.CONTROL_RADIUS), Ui.CONTROL_RADIUS);
             row.setSelected(on);
             row.setFocusable(true);
             row.setContentDescription(item.title + (item.detail.isEmpty() ? "" : ", " + item.detail) + (on ? ", selected" : ""));
             LinearLayout texts = ui.column();
-            TextView itemTitle = ui.text(item.title, 15, on ? ui.primary : ui.text, true);
+            TextView itemTitle = ui.text(item.title, 15, on ? ui.action : ui.text, true);
             itemTitle.setMaxLines(2);
             itemTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
             texts.addView(itemTitle);
@@ -69,8 +70,8 @@ final class Sheet {
             if (on) {
                 FrameLayout tick = new FrameLayout(activity);
                 tick.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                tick.setBackground(ui.shape(ui.primary, Ui.PILL_RADIUS));
-                tick.addView(new Ui.Icon(activity, "check", ui.onPrimary), new FrameLayout.LayoutParams(ui.dp(15), ui.dp(15), Gravity.CENTER));
+                tick.setBackground(ui.glassTinted(ui.action, Ui.PILL_RADIUS));
+                tick.addView(new Ui.Icon(activity, "check", ui.onAction), new FrameLayout.LayoutParams(ui.dp(15), ui.dp(15), Gravity.CENTER));
                 row.addView(tick, new LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)));
             }
             final int index = i;
@@ -98,7 +99,7 @@ final class Sheet {
         LinearLayout nav = ui.row();
         FrameLayout prev = new FrameLayout(activity);
         prev.addView(new Ui.Icon(activity, "back", ui.text), new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
-        ui.clickableDrawable(prev, ui.outlined(ui.tonal, ui.border, Ui.CONTROL_RADIUS), Ui.CONTROL_RADIUS);
+        ui.clickableDrawable(prev, ui.glassIconBg(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
         prev.setFocusable(true);
         prev.setContentDescription("Previous month");
         nav.addView(prev, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
@@ -109,7 +110,7 @@ final class Sheet {
 
         FrameLayout next = new FrameLayout(activity);
         next.addView(new Ui.Icon(activity, "chevron", ui.text), new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
-        ui.clickableDrawable(next, ui.outlined(ui.tonal, ui.border, Ui.CONTROL_RADIUS), Ui.CONTROL_RADIUS);
+        ui.clickableDrawable(next, ui.glassIconBg(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
         next.setFocusable(true);
         next.setContentDescription("Next month");
         nav.addView(next, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
@@ -146,11 +147,11 @@ final class Sheet {
                     }
                     LocalDate value = month[0].atDay(day++);
                     boolean picked = value.equals(selected), today = value.equals(todayDate);
-                    TextView cell = ui.text(String.valueOf(value.getDayOfMonth()), 14, picked ? ui.onPrimary : today ? ui.primary : ui.text, picked || today);
+                    TextView cell = ui.text(String.valueOf(value.getDayOfMonth()), 14, picked ? ui.onAction : today ? ui.action : ui.text, picked || today);
                     cell.setGravity(Gravity.CENTER);
                     cell.setMinHeight(ui.dp(46));
-                    GradientDrawable cellBg = picked ? ui.shape(ui.primary, Ui.CONTROL_RADIUS)
-                        : today ? ui.outlined(ui.primarySoft, Ui.alpha(ui.primary, 90), Ui.CONTROL_RADIUS)
+                    Drawable cellBg = picked ? ui.glassTinted(ui.action, Ui.CONTROL_RADIUS)
+                        : today ? ui.glassField(Ui.CONTROL_RADIUS)
                         : ui.shape(Color.TRANSPARENT, Ui.CONTROL_RADIUS);
                     ui.clickableDrawable(cell, cellBg, Ui.CONTROL_RADIUS);
                     cell.setSelected(picked);
@@ -207,8 +208,15 @@ final class Sheet {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.setGravity(Ui.isPad(activity) ? Gravity.CENTER : Gravity.BOTTOM);
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(0.68f);
-            window.setNavigationBarColor(ui.surface);
+            window.setDimAmount(0.42f);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= 31) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+                WindowManager.LayoutParams attrs = window.getAttributes();
+                attrs.setBlurBehindRadius(ui.dp(24));
+                window.setAttributes(attrs);
+                window.setBackgroundBlurRadius(ui.dp(32));
+            }
             window.setWindowAnimations(Ui.isPad(activity) ? android.R.style.Animation_Dialog : R.style.SheetAnimation);
         }
         return dialog;
@@ -216,16 +224,11 @@ final class Sheet {
 
     private static LinearLayout content(Activity activity, Ui ui, Dialog dialog, String title, String message) {
         LinearLayout root = ui.column();
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(ui.surface);
-        background.setStroke(Math.max(1, ui.dp(1)), ui.borderStrong);
-        float r = ui.dp(Ui.SHEET_RADIUS);
         boolean pad = Ui.isPad(activity);
-        background.setCornerRadii(pad ? new float[]{r, r, r, r, r, r, r, r} : new float[]{r, r, r, r, 0, 0, 0, 0});
-        root.setBackground(background);
+        root.setBackground(ui.sheetGlassBg(true));
         root.setPadding(ui.dp(pad ? 28 : 20), ui.dp(pad ? 20 : 10), ui.dp(pad ? 28 : 20), ui.dp(22));
         View handle = new View(activity);
-        handle.setBackground(ui.shape(ui.borderStrong, 3));
+        handle.setBackground(ui.shape(Ui.alpha(ui.text, ui.dark ? 72 : 44), 3));
         handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(ui.dp(40), ui.dp(4));
         handleParams.gravity = Gravity.CENTER_HORIZONTAL;
@@ -267,13 +270,20 @@ final class Sheet {
     }
 
     private static void show(Activity activity, Dialog dialog, LinearLayout content) {
+        Ui ui = ui(activity);
+        boolean pad = Ui.isPad(activity);
         MaxScroll scroll = new MaxScroll(activity, maxHeight(activity));
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setBackground(content.getBackground());
         scroll.setClipToOutline(true);
+        ui.elevateGlass(scroll, 16f);
         content.setBackground(null);
         scroll.addView(content);
-        dialog.setContentView(scroll);
+        FrameLayout frame = new FrameLayout(activity);
+        int inset = ui.dp(pad ? 0 : 10);
+        frame.setPadding(inset, 0, inset, inset);
+        frame.addView(scroll, new FrameLayout.LayoutParams(-1, -2));
+        dialog.setContentView(frame);
         try { dialog.show(); } catch (RuntimeException e) { android.util.Log.w("MyScore", "Sheet skipped because the activity left"); return; }
         Window window = dialog.getWindow();
         if (window != null) {
@@ -282,7 +292,7 @@ final class Sheet {
                 try { widthPixels = activity.getWindowManager().getCurrentWindowMetrics().getBounds().width(); }
                 catch (RuntimeException ignored) {}
             }
-            int wide = ui(activity).dp(Ui.isPad(activity) ? 680 : 640);
+            int wide = ui.dp(pad ? 680 : 640);
             window.setLayout(Math.min(widthPixels, wide), WindowManager.LayoutParams.WRAP_CONTENT);
             window.getDecorView().setPadding(0, 0, 0, 0);
             Ui.highRefresh(window);

@@ -85,10 +85,7 @@ public final class Cs2EventActivity extends Activity {
     }
 
     private void build() {
-        getWindow().setStatusBarColor(ui.bg);
-        getWindow().setNavigationBarColor(ui.bg);
-        getWindow().setBackgroundDrawable(new ColorDrawable(ui.bg));
-        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        ui.applyWindow(this);
         LinearLayout root = ui.column();
         setContentView(root);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -133,7 +130,7 @@ public final class Cs2EventActivity extends Activity {
         topBadgeRow.addView(ui.eyebrow("CS2 Tournament", accent), new LinearLayout.LayoutParams(0, -2, 1f));
         LinearLayout switchPill = ui.row();
         switchPill.setPadding(ui.dp(9), ui.dp(3), ui.dp(8), ui.dp(3));
-        switchPill.setBackground(ui.outlined(ui.tonal, ui.border, Ui.PILL_RADIUS));
+        switchPill.setBackground(ui.glassField(Ui.PILL_RADIUS));
         switchPill.addView(Ui.singleLine(ui.text("Switch", 11, ui.text, true)));
         eventChevron = new Ui.Icon(this, "chevron", ui.muted);
         eventChevron.setRotation(90);
@@ -170,10 +167,13 @@ public final class Cs2EventActivity extends Activity {
     private FrameLayout action(String icon, String label, Runnable run) {
         FrameLayout action = new FrameLayout(this);
         action.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        action.addView(new Ui.Icon(this, icon, ui.text), new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
+        FrameLayout circle = new FrameLayout(this);
+        circle.setBackground(ui.glassIconBg(Ui.PILL_RADIUS));
+        circle.addView(new Ui.Icon(this, icon, ui.text), new FrameLayout.LayoutParams(ui.dp(19), ui.dp(19), Gravity.CENTER));
+        action.addView(circle, new FrameLayout.LayoutParams(ui.dp(40), ui.dp(40), Gravity.CENTER));
+        LiquidGlass.attachPress(action, true);
         action.setContentDescription(label);
         action.setTooltipText(label);
-        ui.clickable(action, Color.TRANSPARENT, Ui.CONTROL_RADIUS);
         action.setFocusable(true);
         action.setOnClickListener(view -> run.run());
         return action;

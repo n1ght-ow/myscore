@@ -142,14 +142,17 @@ final class ScoreAdapter extends BaseAdapter {
 
     private void bindStatusPill(LinearLayout pill, View dot, TextView label, Match m) {
         if (m.live()) {
-            pill.setBackground(ui.outlined(ui.liveSoft, Ui.alpha(ui.live, 95), Ui.PILL_RADIUS));
+            pill.setBackground(new LiquidGlass.GlassDrawable(
+                ui.density(), ui.dark, ui.liveSoft, Ui.alpha(ui.live, ui.dark ? 44 : 24),
+                Ui.alpha(ui.live, ui.dark ? 115 : 82), ui.fieldRimShine * 0.72f,
+                LiquidGlass.RimStyle.ALONG, ui.dp(Ui.PILL_RADIUS)));
             dot.setVisibility(View.VISIBLE);
             dot.setBackground(ui.shape(ui.live, Ui.PILL_RADIUS));
             String clock = !m.status.isBlank() ? m.status : "LIVE";
             text(label, clock);
             label.setTextColor(ui.live);
         } else if (m.scheduled()) {
-            pill.setBackground(ui.shape(ui.tonal, Ui.PILL_RADIUS));
+            pill.setBackground(ui.glassField(Ui.PILL_RADIUS));
             dot.setVisibility(View.GONE);
             text(label, m.timeConfirmed ? m.time() : "TBD");
             label.setTextColor(ui.text);
@@ -164,7 +167,7 @@ final class ScoreAdapter extends BaseAdapter {
             text(label, Rules.stateLabel(m.state));
             label.setTextColor(ui.warn);
         } else {
-            pill.setBackground(ui.shape(ui.tonal, Ui.PILL_RADIUS));
+            pill.setBackground(ui.glassField(Ui.PILL_RADIUS));
             dot.setVisibility(View.GONE);
             text(label, Rules.stateLabel(m.state));
             label.setTextColor(ui.muted);
@@ -174,7 +177,7 @@ final class ScoreAdapter extends BaseAdapter {
     private FrameLayout crestSlot(Logos.Crest crest) {
         FrameLayout slot = new FrameLayout(ui.c);
         FrameLayout frame = new FrameLayout(ui.c);
-        frame.setBackground(ui.shape(ui.tonal, 10));
+        frame.setBackground(ui.glassField(11));
         frame.addView(crest.box, new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
         slot.addView(frame, new FrameLayout.LayoutParams(ui.dp(34), ui.dp(34), Gravity.START | Gravity.CENTER_VERTICAL));
         ui.clickable(slot, Color.TRANSPARENT, 12);
@@ -198,13 +201,14 @@ final class ScoreAdapter extends BaseAdapter {
 
         if (canWatch) {
             boolean activeLive = m.live() && link.kind != WatchLinks.Kind.PENDING && link.kind != WatchLinks.Kind.REPLAY;
-            int tint = activeLive ? ui.live : ui.primary;
-            int fill = activeLive ? ui.liveSoft : ui.primarySoft;
+            int tint = activeLive ? ui.live : ui.action;
             watchBtn.setVisibility(View.VISIBLE);
-            watchIcon.set(link.kind.icon, tint);
+            watchIcon.set(link.kind.icon, activeLive ? Color.WHITE : tint);
             text(watchLabel, link.shortProvider + " · " + link.kind.label);
-            watchLabel.setTextColor(tint);
-            ui.clickableDrawable(watchBtn, ui.outlined(fill, Ui.alpha(tint, 80), Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+            watchLabel.setTextColor(activeLive ? Color.WHITE : tint);
+            ui.clickableDrawable(watchBtn,
+                activeLive ? ui.glassTinted(ui.live, Ui.PILL_RADIUS) : ui.glassField(Ui.PILL_RADIUS),
+                Ui.PILL_RADIUS);
             watchBtn.setContentDescription(EnglishDisplay.watchTitle(link) + ", opens in " + EnglishDisplay.text(link.provider));
             watchBtn.setOnClickListener(v -> host.openWatch(m));
         } else {
@@ -213,12 +217,12 @@ final class ScoreAdapter extends BaseAdapter {
 
         if (canSubscribe) {
             remindBtn.setVisibility(View.VISIBLE);
-            int tint = subscribed ? ui.primary : ui.muted;
-            int fill = subscribed ? ui.primarySoft : ui.tonal;
-            remindIcon.set(subscribed ? "calendar-check" : "calendar-add", tint);
+            remindIcon.set(subscribed ? "calendar-check" : "calendar-add", subscribed ? ui.onAction : ui.muted);
             text(remindLabel, subscribed ? "Saved" : "Remind");
-            remindLabel.setTextColor(subscribed ? ui.primary : ui.text);
-            ui.clickableDrawable(remindBtn, ui.outlined(fill, subscribed ? Ui.alpha(ui.primary, 90) : ui.border, Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+            remindLabel.setTextColor(subscribed ? ui.onAction : ui.text);
+            ui.clickableDrawable(remindBtn,
+                subscribed ? ui.glassTinted(ui.action, Ui.PILL_RADIUS) : ui.glassField(Ui.PILL_RADIUS),
+                Ui.PILL_RADIUS);
             remindBtn.setSelected(subscribed);
             String title = EnglishDisplay.text(m.displayTitle());
             remindBtn.setContentDescription(subscribed ? "Unsubscribe from " + title : "Subscribe to " + title);
@@ -262,7 +266,7 @@ final class ScoreAdapter extends BaseAdapter {
 
             actionPill = ui.row();
             actionPill.setPadding(ui.dp(10), ui.dp(5), ui.dp(8), ui.dp(5));
-            ui.clickableDrawable(actionPill, ui.outlined(ui.tonal, ui.border, Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+            ui.clickableDrawable(actionPill, ui.glassField(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
             actionText = Ui.singleLine(ui.text("", 11, ui.text, true));
             actionPill.addView(actionText);
             Ui.Icon chev = new Ui.Icon(ui.c, "chevron", ui.muted);

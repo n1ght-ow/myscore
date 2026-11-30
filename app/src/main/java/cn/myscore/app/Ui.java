@@ -17,8 +17,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Modern sports-editorial visual design system: Obsidian Midnight (dark) and Crisp Porcelain (light),
- * layered surface hierarchy, semantic sport/status accents, and reusable UI primitives.
+ * Apple iOS 26 Liquid Glass design system inspired by 0kzh/glisse:
+ * Translucent optical glass surfaces, directional Fresnel specular rims,
+ * luminous ambient backdrops, and damped-spring interactive press feedback.
  */
 final class Ui {
     private static final Typeface REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
@@ -47,13 +48,16 @@ final class Ui {
 
     final Context c;
     final boolean dark;
-    static final int CARD_RADIUS = 18, CONTROL_RADIUS = 14, PILL_RADIUS = 999, SHEET_RADIUS = 26;
-    static final float ACTION_ICON_ALPHA = 0.88f;
+    static final int CARD_RADIUS = 22, CONTROL_RADIUS = 16, PILL_RADIUS = 999, SHEET_RADIUS = 30;
+    static final float ACTION_ICON_ALPHA = 0.90f;
 
     // Core surface & typography tokens (preserving existing public/package field names)
     final int bg, surface, elevated, text, muted, dim, primary, onPrimary, primarySoft;
     final int tonal, line, border, borderStrong, error, errorSoft, secondary, action, onAction;
     final int live, liveSoft, info, infoSoft, warn, warnSoft, navBg;
+    // Glisse Liquid Glass optical tokens
+    final int glassFill, fieldGlassFill, floatingFill, sidebarFill, glassEdge, segmentTrackFill, glassShadow;
+    final float rimShine, fieldRimShine;
 
     private static Typeface interRegular, interMedium, interBold;
     final Typeface regular, medium, heavy;
@@ -82,57 +86,96 @@ final class Ui {
         heavy = interBold == null ? BOLD : interBold;
 
         if (dark) {
-            bg = Color.parseColor("#090B10");
-            surface = Color.parseColor("#121620");
-            elevated = Color.parseColor("#1B2230");
-            tonal = Color.parseColor("#171D29");
-            navBg = Color.parseColor("#0E121B");
-            line = Color.parseColor("#1E2535");
-            border = Color.parseColor("#232B3D");
-            borderStrong = Color.parseColor("#33405A");
-            text = Color.parseColor("#F3F6FB");
-            muted = Color.parseColor("#92A0B8");
-            dim = Color.parseColor("#62708B");
-            primary = Color.parseColor("#22C58B");
-            onPrimary = Color.parseColor("#052218");
-            primarySoft = Color.parseColor("#122D25");
-            live = Color.parseColor("#FF4560");
-            liveSoft = Color.parseColor("#33141D");
-            info = Color.parseColor("#4F8BFF");
-            infoSoft = Color.parseColor("#142442");
-            warn = Color.parseColor("#F5A524");
-            warnSoft = Color.parseColor("#302410");
-            error = Color.parseColor("#F85C70");
-            errorSoft = Color.parseColor("#33151E");
-            secondary = Color.parseColor("#A5B3CB");
-            action = Color.parseColor("#F3F6FB");
-            onAction = Color.parseColor("#090B10");
-        } else {
-            bg = Color.parseColor("#F3F5F9");
-            surface = Color.parseColor("#FFFFFF");
-            elevated = Color.parseColor("#FFFFFF");
-            tonal = Color.parseColor("#E9EEF6");
-            navBg = Color.parseColor("#FFFFFF");
-            line = Color.parseColor("#E5EAF2");
-            border = Color.parseColor("#DFE6F0");
-            borderStrong = Color.parseColor("#C7D2E3");
-            text = Color.parseColor("#0E1525");
-            muted = Color.parseColor("#54627A");
-            dim = Color.parseColor("#8896AE");
-            primary = Color.parseColor("#0D9464");
-            onPrimary = Color.parseColor("#FFFFFF");
-            primarySoft = Color.parseColor("#DFF6EC");
-            live = Color.parseColor("#E11D48");
-            liveSoft = Color.parseColor("#FFE4EA");
-            info = Color.parseColor("#2563EB");
-            infoSoft = Color.parseColor("#E0ECFF");
-            warn = Color.parseColor("#D97706");
-            warnSoft = Color.parseColor("#FEF3C7");
-            error = Color.parseColor("#DC2626");
-            errorSoft = Color.parseColor("#FEE2E2");
-            secondary = Color.parseColor("#4B5B76");
-            action = Color.parseColor("#0E1525");
+            // Glisse dark tokens (styles.css [data-theme="dark"])
+            bg = Color.parseColor("#070B14");
+            glassFill = Color.argb(166, 36, 40, 50);          // --lg-glass ~65%
+            fieldGlassFill = Color.argb(92, 114, 120, 136);   // --lg-field-glass ~36%
+            floatingFill = Color.argb(214, 24, 28, 36);       // --lg-surface ~84%
+            sidebarFill = Color.argb(176, 18, 22, 30);        // --lg-sidebar-glass ~69%
+            glassEdge = Color.argb(34, 255, 255, 255);        // --lg-edge
+            segmentTrackFill = Color.argb(72, 12, 16, 24);    // --lg-tab-well
+            glassShadow = Color.argb(115, 0, 0, 0);           // --lg-shadow
+            rimShine = 0.24f;                                 // --lg-rim-shine (boosted subtly for OLED clarity)
+            fieldRimShine = 0.36f;                            // --lg-field-shine
+
+            surface = glassFill;
+            elevated = Color.argb(204, 62, 68, 84);           // --lg-segment-thumb / lifted glass
+            tonal = fieldGlassFill;
+            navBg = floatingFill;
+            line = Color.argb(36, 235, 235, 245);             // --lg-separator
+            border = Color.argb(34, 255, 255, 255);
+            borderStrong = Color.argb(60, 255, 255, 255);
+            text = Color.parseColor("#FFFFFF");               // --lg-foreground
+            muted = Color.argb(176, 235, 235, 245);           // --lg-muted
+            dim = Color.argb(122, 235, 235, 245);
+            primary = Color.parseColor("#30D158");            // --lg-on
+            onPrimary = Color.parseColor("#052212");
+            primarySoft = Color.argb(56, 48, 209, 88);
+            live = Color.parseColor("#FF4245");               // --lg-destructive
+            liveSoft = Color.argb(62, 255, 66, 69);
+            info = Color.parseColor("#0091FF");               // --lg-fill
+            infoSoft = Color.argb(56, 0, 145, 255);
+            warn = Color.parseColor("#FFB340");
+            warnSoft = Color.argb(56, 255, 179, 64);
+            error = Color.parseColor("#FF453A");
+            errorSoft = Color.argb(60, 255, 69, 58);
+            secondary = Color.argb(190, 220, 228, 242);
+            action = Color.parseColor("#0091FF");             // --lg-fill
             onAction = Color.parseColor("#FFFFFF");
+        } else {
+            // Glisse light tokens (styles.css [data-theme="light"])
+            bg = Color.parseColor("#EAF1FB");
+            glassFill = Color.argb(172, 255, 255, 255);       // --lg-glass ~67%
+            fieldGlassFill = Color.argb(148, 252, 252, 255);  // --lg-field-glass ~58%
+            floatingFill = Color.argb(220, 250, 251, 255);    // --lg-surface ~86%
+            sidebarFill = Color.argb(172, 236, 241, 249);     // --lg-sidebar-glass ~67%
+            glassEdge = Color.argb(24, 15, 25, 45);           // --lg-edge
+            segmentTrackFill = Color.argb(32, 100, 112, 134); // --lg-segment-track
+            glassShadow = Color.argb(38, 25, 35, 55);         // --lg-shadow
+            rimShine = 0.42f;                                 // --lg-rim-shine
+            fieldRimShine = 0.62f;                            // --lg-field-shine
+
+            surface = glassFill;
+            elevated = Color.argb(242, 255, 255, 255);        // --lg-segment-thumb
+            tonal = fieldGlassFill;
+            navBg = floatingFill;
+            line = Color.argb(36, 60, 60, 67);                // --lg-separator
+            border = Color.argb(24, 15, 25, 45);
+            borderStrong = Color.argb(42, 15, 25, 45);
+            text = Color.parseColor("#14181F");               // --lg-foreground ~88% black
+            muted = Color.argb(168, 60, 60, 67);              // --lg-muted
+            dim = Color.argb(122, 60, 60, 67);
+            primary = Color.parseColor("#1CA849");            // high-contrast --lg-on on light glass
+            onPrimary = Color.parseColor("#FFFFFF");
+            primarySoft = Color.argb(44, 52, 199, 89);
+            live = Color.parseColor("#FF383C");               // --lg-destructive
+            liveSoft = Color.argb(42, 255, 56, 60);
+            info = Color.parseColor("#0088FF");               // --lg-fill
+            infoSoft = Color.argb(40, 0, 136, 255);
+            warn = Color.parseColor("#D97706");
+            warnSoft = Color.argb(42, 245, 158, 11);
+            error = Color.parseColor("#E02424");
+            errorSoft = Color.argb(40, 255, 56, 60);
+            secondary = Color.argb(190, 58, 68, 86);
+            action = Color.parseColor("#0088FF");             // --lg-fill
+            onAction = Color.parseColor("#FFFFFF");
+        }
+    }
+
+    /** Atmospheric Liquid Glass wallpaper backdrop behind every Activity window. */
+    Drawable windowBackdrop() {
+        return new LiquidGlass.BackdropDrawable(dark);
+    }
+
+    /** Applies edge-to-edge transparent system bars and atmospheric Liquid Glass backdrop to an Activity. */
+    void applyWindow(android.app.Activity activity) {
+        if (activity == null || activity.getWindow() == null) return;
+        android.view.Window window = activity.getWindow();
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        window.setBackgroundDrawable(windowBackdrop());
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
         }
     }
 
@@ -406,28 +449,99 @@ final class Ui {
         return g;
     }
 
-    GradientDrawable panel() {
-        GradientDrawable card = shape(surface, CARD_RADIUS);
-        card.setStroke(Math.max(1, dp(1)), border);
-        return card;
+    float density() {
+        return c.getResources().getDisplayMetrics().density;
     }
 
-    /** Competition-tinted gradient hero surface for Match Center, Team Hub, and Featured Cards. */
-    GradientDrawable heroPanel(int accentColor) {
-        int topTint = blend(surface, accentColor, dark ? 0.18f : 0.09f);
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{topTint, surface});
-        g.setCornerRadius(dp(CARD_RADIUS + 2));
-        g.setStroke(Math.max(1, dp(1)), blend(border, accentColor, dark ? 0.35f : 0.25f));
-        return g;
+    /** Primary Liquid Glass card surface with directional diagonal Fresnel specular rim (glisse rimMap). */
+    Drawable panel() {
+        return new LiquidGlass.GlassDrawable(
+            density(), dark, glassFill, Color.TRANSPARENT, glassEdge, rimShine,
+            LiquidGlass.RimStyle.DIAGONAL, dp(CARD_RADIUS));
     }
 
-    /** Subtle live-highlighted card surface with soft coral border glow. */
-    GradientDrawable liveCardBg() {
-        int tint = blend(surface, live, dark ? 0.10f : 0.04f);
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{tint, surface});
-        g.setCornerRadius(dp(CARD_RADIUS));
-        g.setStroke(Math.max(1, dp(1.2f)), alpha(live, dark ? 115 : 90));
-        return g;
+    /** Competition-tinted Liquid Glass hero panel for Match Center, Team Hub, and Featured Cards. */
+    Drawable heroPanel(int accentColor) {
+        int tint = alpha(accentColor, dark ? 74 : 44);
+        int edge = blend(glassEdge, accentColor, dark ? 0.30f : 0.22f);
+        return new LiquidGlass.GlassDrawable(
+            density(), dark, glassFill, tint, alpha(edge, dark ? 76 : 48), rimShine * 1.18f,
+            LiquidGlass.RimStyle.DIAGONAL, dp(CARD_RADIUS + 4));
+    }
+
+    /** Live-highlighted Liquid Glass card surface with subtle coral optical refraction tint. */
+    Drawable liveCardBg() {
+        int tint = alpha(live, dark ? 52 : 28);
+        return new LiquidGlass.GlassDrawable(
+            density(), dark, glassFill, tint, alpha(live, dark ? 115 : 80), rimShine * 1.12f,
+            LiquidGlass.RimStyle.DIAGONAL, dp(CARD_RADIUS));
+    }
+
+    /** Field/control Liquid Glass surface with top & bottom specular bezel (glisse alongRimMap). */
+    Drawable glassField(int radius) {
+        return new LiquidGlass.GlassDrawable(
+            density(), dark, fieldGlassFill, Color.TRANSPARENT, glassEdge, fieldRimShine,
+            LiquidGlass.RimStyle.ALONG, dp(radius));
+    }
+
+    /** Tinted / filled Liquid Glass capsule or button (glisse [data-tint] / [data-variant="filled"]). */
+    Drawable glassTinted(int tintColor, int radius) {
+        int fill = alpha(tintColor, dark ? 216 : 226);
+        int edge = alpha(Color.WHITE, dark ? 44 : 64);
+        return new LiquidGlass.GlassDrawable(
+            density(), dark, fill, alpha(tintColor, 180), edge, fieldRimShine * 0.92f,
+            LiquidGlass.RimStyle.ALONG, dp(radius));
+    }
+
+    /** Floating iOS 26 Liquid Glass capsule background for the bottom tab bar. */
+    Drawable floatingBarBg() {
+        return new LiquidGlass.GlassDrawable(
+            density(), dark, floatingFill, Color.TRANSPARENT, glassEdge, fieldRimShine * 1.12f,
+            LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS));
+    }
+
+    /** Active lens pill inside the floating Liquid Glass tab bar or segmented control. */
+    Drawable glassLensBg(int radius) {
+        return new LiquidGlass.GlassDrawable(
+            density(), dark, elevated, Color.TRANSPARENT, glassEdge, fieldRimShine * 1.08f,
+            LiquidGlass.RimStyle.ALONG, dp(radius));
+    }
+
+    /** Translucent frosted Liquid Glass header bar with crisp bottom specular lip. */
+    Drawable headerGlassBg() {
+        return new LiquidGlass.GlassDrawable(
+            density(), dark, alpha(floatingFill, dark ? 196 : 204), Color.TRANSPARENT, line, rimShine,
+            LiquidGlass.RimStyle.BOTTOM_EDGE, 0f);
+    }
+
+    /** Tablet navigation sidebar Liquid Glass surface (glisse --lg-sidebar-glass). */
+    Drawable sidebarGlassBg() {
+        return new LiquidGlass.GlassDrawable(
+            density(), dark, sidebarFill, Color.TRANSPARENT, line, rimShine * 0.6f,
+            LiquidGlass.RimStyle.SUBTLE, 0f);
+    }
+
+    /** Floating modal / bottom sheet Liquid Glass surface (glisse .lg-sheet / .lg-dialog). */
+    Drawable sheetGlassBg(boolean allCorners) {
+        float r = dp(SHEET_RADIUS);
+        return new LiquidGlass.GlassDrawable(
+            density(), dark, alpha(floatingFill, dark ? 232 : 238), Color.TRANSPARENT, borderStrong,
+            rimShine * 1.25f, LiquidGlass.RimStyle.DIAGONAL,
+            r, r, allCorners ? r : 0f, allCorners ? r : 0f);
+    }
+
+    /** Circular / rounded Liquid Glass icon button surface for top bars and date picker triggers. */
+    Drawable glassIconBg(int radius) {
+        return glassField(radius);
+    }
+
+    /** Applies soft optical elevation shadow to floating Liquid Glass containers (tab bar, cards, modals). */
+    void elevateGlass(View v, float elevationDp) {
+        v.setElevation(dp(elevationDp));
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            v.setOutlineAmbientShadowColor(glassShadow);
+            v.setOutlineSpotShadowColor(glassShadow);
+        }
     }
 
     static int blend(int base, int overlay, float ratio) {
@@ -439,29 +553,40 @@ final class Ui {
     }
 
     void clickable(View v, int fill, int radius) {
-        GradientDrawable background = shape(fill, radius);
-        if (fill == surface && radius > 0) background.setStroke(Math.max(1, dp(1)), border);
-        v.setBackground(new RippleDrawable(ColorStateList.valueOf(alpha(text, dark ? 30 : 20)), background, shape(Color.WHITE, radius)));
+        Drawable background = (fill == surface && radius > 0)
+            ? new LiquidGlass.GlassDrawable(density(), dark, glassFill, Color.TRANSPARENT, glassEdge, rimShine, LiquidGlass.RimStyle.DIAGONAL, dp(radius))
+            : shape(fill, radius);
+        v.setBackground(new RippleDrawable(ColorStateList.valueOf(alpha(text, dark ? 34 : 22)), background, shape(Color.WHITE, radius)));
+        if (background instanceof LiquidGlass.GlassDrawable) {
+            LiquidGlass.attachPress(v, radius >= PILL_RADIUS);
+        }
     }
 
     void clickableDrawable(View v, Drawable background, int radius) {
-        v.setBackground(new RippleDrawable(ColorStateList.valueOf(alpha(text, dark ? 30 : 20)), background, shape(Color.WHITE, radius)));
+        v.setBackground(new RippleDrawable(ColorStateList.valueOf(alpha(text, dark ? 34 : 22)), background, shape(Color.WHITE, radius)));
+        if (background instanceof LiquidGlass.GlassDrawable) {
+            LiquidGlass.attachPress(v, radius >= PILL_RADIUS || radius <= CONTROL_RADIUS);
+        }
     }
 
-    /** Crisp status/category badge pill. */
+    /** Crisp translucent Liquid Glass status/category badge pill. */
     TextView badge(String label, int fill, int ink) {
         TextView b = singleLine(text(label, 11, ink, true));
         b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(9), dp(3), dp(9), dp(3));
-        b.setBackground(shape(fill, PILL_RADIUS));
+        b.setPadding(dp(9), dp(3.5f), dp(9), dp(3.5f));
+        b.setBackground(new LiquidGlass.GlassDrawable(
+            density(), dark, fill, Color.TRANSPARENT, alpha(ink, dark ? 52 : 34), fieldRimShine * 0.55f,
+            LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS)));
         return b;
     }
 
-    /** Live status pill with glowing indicator dot. */
+    /** Live status Liquid Glass pill with glowing coral indicator dot. */
     LinearLayout liveBadge(String label) {
         LinearLayout pill = row();
-        pill.setPadding(dp(8), dp(3), dp(9), dp(3));
-        pill.setBackground(outlined(liveSoft, alpha(live, 90), PILL_RADIUS));
+        pill.setPadding(dp(8), dp(3.5f), dp(9), dp(3.5f));
+        pill.setBackground(new LiquidGlass.GlassDrawable(
+            density(), dark, liveSoft, alpha(live, dark ? 44 : 24), alpha(live, dark ? 110 : 82),
+            fieldRimShine * 0.72f, LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS)));
         View dot = new View(c);
         dot.setBackground(shape(live, PILL_RADIUS));
         LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(dp(6), dp(6));
@@ -473,7 +598,7 @@ final class Ui {
         return pill;
     }
 
-    /** W/D/L compact rounded-square form badge. */
+    /** W/D/L compact rounded-square Liquid Glass form badge. */
     TextView formPill(String result) {
         int fill = tonal, ink = muted;
         if ("W".equals(result)) { fill = primarySoft; ink = primary; }
@@ -481,28 +606,32 @@ final class Ui {
         else if ("D".equals(result)) { fill = warnSoft; ink = warn; }
         TextView v = singleLine(text(result, 12, ink, true));
         v.setGravity(Gravity.CENTER);
-        v.setBackground(outlined(fill, alpha(ink, 60), 8));
+        v.setBackground(new LiquidGlass.GlassDrawable(
+            density(), dark, fill, Color.TRANSPARENT, alpha(ink, 68), fieldRimShine * 0.55f,
+            LiquidGlass.RimStyle.ALONG, dp(9)));
         v.setLayoutParams(new LinearLayout.LayoutParams(dp(26), dp(26)));
         return v;
     }
 
-    /** Circular/rounded tinted icon badge used in settings, section headers, and hero strips. */
+    /** Circular/rounded tinted Liquid Glass icon badge used in settings, section headers, and hero strips. */
     FrameLayout iconBadge(String kind, int tint, int fill, int boxDp, int iconDp) {
         FrameLayout box = new FrameLayout(c);
-        box.setBackground(shape(fill, boxDp / 3));
+        box.setBackground(new LiquidGlass.GlassDrawable(
+            density(), dark, fill, alpha(tint, dark ? 28 : 16), alpha(tint, dark ? 64 : 42),
+            fieldRimShine * 0.65f, LiquidGlass.RimStyle.DIAGONAL, dp(boxDp / 2.6f)));
         Icon ic = new Icon(c, kind, tint);
         box.addView(ic, new FrameLayout.LayoutParams(dp(iconDp), dp(iconDp), Gravity.CENTER));
         box.setLayoutParams(new LinearLayout.LayoutParams(dp(boxDp), dp(boxDp)));
         return box;
     }
 
-    /** Modern pill filter chip with subtle border & active accent contrast. */
+    /** Liquid Glass pill filter chip with directional specular bezel & active glass tint. */
     TextView chip(String label, boolean selected, Runnable action) {
         return chip(label, selected, this.action, this.onAction, action);
     }
 
     TextView chip(String label, boolean selected, int activeFill, int activeInk, Runnable action) {
-        TextView chip = singleLine(text(label, 13, selected ? activeInk : muted, selected));
+        TextView chip = singleLine(text(label, 13, selected ? activeInk : text, selected));
         chip.setGravity(Gravity.CENTER);
         chip.setMinHeight(dp(40));
         chip.setPadding(dp(15), dp(8), dp(15), dp(8));
@@ -516,19 +645,21 @@ final class Ui {
         chip.setSelected(selected);
         chip.setTextColor(selected ? activeInk : muted);
         chip.setTypeface(selected ? medium : regular);
-        GradientDrawable bg = selected ? shape(activeFill, PILL_RADIUS) : outlined(tonal, border, PILL_RADIUS);
+        Drawable bg = selected ? glassTinted(activeFill, PILL_RADIUS) : glassField(PILL_RADIUS);
         clickableDrawable(chip, bg, PILL_RADIUS);
     }
 
-    /** Modern segmented tab pill bar container. */
+    /** Liquid Glass segmented control track (glisse .lg-segmented). */
     LinearLayout segmentedTrack() {
         LinearLayout bar = row();
         bar.setPadding(dp(4), dp(4), dp(4), dp(4));
-        bar.setBackground(outlined(tonal, border, CONTROL_RADIUS + 2));
+        bar.setBackground(new LiquidGlass.GlassDrawable(
+            density(), dark, segmentTrackFill, Color.TRANSPARENT, glassEdge, fieldRimShine * 0.72f,
+            LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS)));
         return bar;
     }
 
-    /** Modern pill tab — works inside both horizontal scrolling rows and segmented tracks. */
+    /** Liquid Glass pill tab — works inside both horizontal scrolling rows and segmented tracks. */
     TextView tab(String label, boolean selected, Runnable action) {
         String display = EnglishDisplay.text(label);
         TextView tab = new DisplayText(c);
@@ -541,8 +672,8 @@ final class Ui {
         tab.setSingleLine(true);
         tab.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tab.setGravity(Gravity.CENTER);
-        tab.setMinHeight(dp(40));
-        tab.setPadding(dp(12), dp(8), dp(12), dp(8));
+        tab.setMinHeight(dp(38));
+        tab.setPadding(dp(13), dp(8), dp(13), dp(8));
         applyTabStyle(tab, selected);
         tab.setSelected(selected);
         tab.setFocusable(true);
@@ -559,20 +690,23 @@ final class Ui {
 
     private void applyTabStyle(TextView tab, boolean selected) {
         if (selected) {
-            GradientDrawable bg = outlined(elevated, borderStrong, CONTROL_RADIUS - 2);
-            clickableDrawable(tab, bg, CONTROL_RADIUS - 2);
+            clickableDrawable(tab, glassLensBg(PILL_RADIUS), PILL_RADIUS);
+            elevateGlass(tab, dark ? 2f : 3f);
         } else {
-            clickable(tab, Color.TRANSPARENT, CONTROL_RADIUS - 2);
+            clickable(tab, Color.TRANSPARENT, PILL_RADIUS);
+            tab.setElevation(0f);
         }
     }
 
+    /** Liquid Glass pill button (filled azure glass or frosted field glass per glisse Button). */
     TextView button(String label, boolean filled, Runnable action) {
         TextView b = singleLine(text(label, 14, filled ? onAction : text, true));
         b.setGravity(Gravity.CENTER);
         b.setMinHeight(dp(48));
-        b.setPadding(dp(18), dp(12), dp(18), dp(12));
-        GradientDrawable bg = filled ? shape(this.action, CONTROL_RADIUS) : outlined(tonal, border, CONTROL_RADIUS);
-        clickableDrawable(b, bg, CONTROL_RADIUS);
+        b.setPadding(dp(20), dp(12), dp(20), dp(12));
+        Drawable bg = filled ? glassTinted(this.action, PILL_RADIUS) : glassField(PILL_RADIUS);
+        clickableDrawable(b, bg, PILL_RADIUS);
+        elevateGlass(b, filled ? 4f : 1.5f);
         b.setFocusable(true);
         b.setOnClickListener(v -> action.run());
         return b;
@@ -582,19 +716,21 @@ final class Ui {
         TextView b = singleLine(text(label, 13, ink, true));
         b.setGravity(Gravity.CENTER);
         b.setMinHeight(dp(42));
-        b.setPadding(dp(14), dp(9), dp(14), dp(9));
-        clickableDrawable(b, shape(fill, PILL_RADIUS), PILL_RADIUS);
+        b.setPadding(dp(15), dp(9), dp(15), dp(9));
+        boolean isTonal = fill == tonal || fill == fieldGlassFill;
+        Drawable bg = isTonal ? glassField(PILL_RADIUS) : glassTinted(fill, PILL_RADIUS);
+        clickableDrawable(b, bg, PILL_RADIUS);
         b.setFocusable(true);
         b.setOnClickListener(v -> action.run());
         return b;
     }
 
     TextView textButton(String label, Runnable action) {
-        TextView b = singleLine(text(label, 14, primary, true));
+        TextView b = singleLine(text(label, 14, info, true));
         b.setMinHeight(dp(44));
         b.setPadding(dp(4), dp(10), dp(12), dp(10));
         b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        clickable(b, Color.TRANSPARENT, 12);
+        clickable(b, Color.TRANSPARENT, PILL_RADIUS);
         b.setFocusable(true);
         b.setOnClickListener(v -> action.run());
         return b;
@@ -730,7 +866,7 @@ final class Ui {
             play = new Icon(c, "play", muted);
             play.setAlpha(ACTION_ICON_ALPHA);
             addView(play, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
-            clickableDrawable(this, outlined(tonal, border, CONTROL_RADIUS), CONTROL_RADIUS);
+            clickableDrawable(this, glassField(PILL_RADIUS), PILL_RADIUS);
             setFocusable(true);
             setTag("watch-shortcut");
         }
@@ -743,7 +879,9 @@ final class Ui {
                 shown = next;
                 liveShown = activeLive;
                 play.set(link.kind.icon, activeLive ? Ui.this.live : primary);
-                clickableDrawable(this, activeLive ? outlined(liveSoft, alpha(Ui.this.live, 90), CONTROL_RADIUS) : outlined(tonal, border, CONTROL_RADIUS), CONTROL_RADIUS);
+                clickableDrawable(this, activeLive
+                    ? new LiquidGlass.GlassDrawable(density(), dark, liveSoft, alpha(Ui.this.live, dark ? 44 : 24), alpha(Ui.this.live, 96), fieldRimShine * 0.8f, LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS))
+                    : glassField(PILL_RADIUS), PILL_RADIUS);
             }
             setContentDescription(EnglishDisplay.watchTitle(link) + ", opens in " + EnglishDisplay.text(link.provider));
             setTooltipText(EnglishDisplay.text(link.shortProvider) + " · " + EnglishDisplay.text(link.kind.label));
@@ -754,7 +892,7 @@ final class Ui {
 
     WatchPill watchPill(int targetHeightDp) { return new WatchPill(targetHeightDp); }
 
-    /** Modern media banner control for Match Center. */
+    /** Modern Liquid Glass media banner control for Match Center. */
     final class WatchRow extends LinearLayout {
         private final TextView provider;
         private final TextView state;
@@ -768,7 +906,7 @@ final class Ui {
             setMinimumHeight(dp(50));
             setPadding(dp(14), dp(10), dp(14), dp(10));
             badge = new FrameLayout(c);
-            badge.setBackground(shape(primarySoft, 10));
+            badge.setBackground(shape(primarySoft, PILL_RADIUS));
             play = new Icon(c, "play", primary);
             badge.addView(play, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
             addView(badge, new LinearLayout.LayoutParams(dp(34), dp(34)));
@@ -782,7 +920,7 @@ final class Ui {
             LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-2, -2);
             sp.setMarginStart(dp(10));
             addView(state, sp);
-            clickableDrawable(this, outlined(tonal, border, CONTROL_RADIUS), CONTROL_RADIUS);
+            clickableDrawable(this, glassField(CONTROL_RADIUS), CONTROL_RADIUS);
             setFocusable(true);
             setTag("watch-control");
         }
@@ -796,7 +934,7 @@ final class Ui {
             int soft = activeLive ? liveSoft : primarySoft;
             state.setTextColor(tint);
             play.set(link.kind.icon, tint);
-            badge.setBackground(shape(soft, 10));
+            badge.setBackground(shape(soft, PILL_RADIUS));
             setContentDescription(EnglishDisplay.watchTitle(link) + ". Open with " + EnglishDisplay.text(link.provider) + ".");
             setTooltipText(EnglishDisplay.watchTitle(link));
             setOnClickListener(v -> action.run());

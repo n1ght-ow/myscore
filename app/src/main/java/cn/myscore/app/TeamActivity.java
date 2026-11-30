@@ -79,9 +79,7 @@ public final class TeamActivity extends Activity {
         if(saved!=null){pendingPosition=saved.getInt("position",-1);pendingPadUpcoming=saved.getInt("pad_upcoming",-1);pendingPadFinished=saved.getInt("pad_finished",-1);filter=saved.getString("filter","all");String pending=saved.getString("pending_subscription","");if(!pending.isEmpty())try{pendingSubscription=Match.fromJson(new JSONObject(pending));}catch(Exception ignored){pendingSubscription=null;}}
         repository=new TeamRepository(this);calendarSync=new CalendarSync(this);
         getSharedPreferences("calendar-links",0).registerOnSharedPreferenceChangeListener(calendarListener);
-        getWindow().setStatusBarColor(ui.bg);getWindow().setNavigationBarColor(ui.bg);
-        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(ui.bg));
-        if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
+        ui.applyWindow(this);
         root=ui.column();setContentView(root);
         root.setOnApplyWindowInsetsListener((v,insets)-> {
             int inset=pad?0:ui.pageInset();
@@ -126,7 +124,7 @@ public final class TeamActivity extends Activity {
 
         LinearLayout topRow=ui.row();
         FrameLayout crest=new FrameLayout(this);
-        crest.setBackground(ui.outlined(ui.tonal,ui.border,16));
+        crest.setBackground(ui.glassField(16));
         headerCrest=Logos.crest(ui,40,false);headerLogo=team.logo;Logos.bind(headerCrest,headerLogo,team.name);
         crest.addView(headerCrest.box,new FrameLayout.LayoutParams(ui.dp(40),ui.dp(40),Gravity.CENTER));
         topRow.addView(crest,new LinearLayout.LayoutParams(ui.dp(54),ui.dp(54)));
@@ -204,7 +202,7 @@ public final class TeamActivity extends Activity {
         LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(ui.dp(12),ui.dp(12));
         cp.setMarginStart(ui.dp(3));
         pill.addView(chev,cp);
-        ui.clickableDrawable(pill,ui.outlined(ui.tonal,ui.border,Ui.PILL_RADIUS),Ui.PILL_RADIUS);
+        ui.clickableDrawable(pill,ui.glassField(Ui.PILL_RADIUS),Ui.PILL_RADIUS);
         pill.setFocusable(true);
         pill.setContentDescription("Open "+competitionLabel()+" standings");
         pill.setOnClickListener(v->startActivity(StandingsActivity.forCompetition(this,team.league)));
@@ -417,8 +415,11 @@ public final class TeamActivity extends Activity {
 
     private FrameLayout iconButton(String kind,String description,Runnable click) {
         FrameLayout button=new FrameLayout(this);
-        button.addView(new Ui.Icon(this,kind,ui.text),new FrameLayout.LayoutParams(ui.dp(22),ui.dp(22),Gravity.CENTER));
-        ui.clickable(button,android.graphics.Color.TRANSPARENT,Ui.CONTROL_RADIUS);button.setContentDescription(description);button.setFocusable(true);
+        FrameLayout circle=new FrameLayout(this);
+        circle.setBackground(ui.glassIconBg(Ui.PILL_RADIUS));
+        circle.addView(new Ui.Icon(this,kind,ui.text),new FrameLayout.LayoutParams(ui.dp(20),ui.dp(20),Gravity.CENTER));
+        button.addView(circle,new FrameLayout.LayoutParams(ui.dp(40),ui.dp(40),Gravity.CENTER));
+        LiquidGlass.attachPress(button,true);button.setContentDescription(description);button.setFocusable(true);
         button.setOnClickListener(v->click.run());
         button.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));
         return button;

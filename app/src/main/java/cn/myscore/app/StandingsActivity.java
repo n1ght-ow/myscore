@@ -96,10 +96,7 @@ public final class StandingsActivity extends Activity {
     }
 
     private void build() {
-        getWindow().setStatusBarColor(ui.bg);
-        getWindow().setNavigationBarColor(ui.bg);
-        getWindow().setBackgroundDrawable(new ColorDrawable(ui.bg));
-        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        ui.applyWindow(this);
         FrameLayout root = new FrameLayout(this);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -170,8 +167,11 @@ public final class StandingsActivity extends Activity {
     private FrameLayout action(String icon, String label, Runnable listener) {
         FrameLayout button = new FrameLayout(this);
         button.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        button.addView(new Ui.Icon(this, icon, ui.text), new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
-        ui.clickable(button, Color.TRANSPARENT, 24);
+        FrameLayout circle = new FrameLayout(this);
+        circle.setBackground(ui.glassIconBg(Ui.PILL_RADIUS));
+        circle.addView(new Ui.Icon(this, icon, ui.text), new FrameLayout.LayoutParams(ui.dp(19), ui.dp(19), Gravity.CENTER));
+        button.addView(circle, new FrameLayout.LayoutParams(ui.dp(40), ui.dp(40), Gravity.CENTER));
+        LiquidGlass.attachPress(button, true);
         button.setFocusable(true);
         button.setContentDescription(label);
         button.setTooltipText(label);

@@ -37,7 +37,7 @@ public final class UpdateActivity extends Activity {
     @Override public void onCreate(Bundle saved){
         boolean dark=Ui.isDark(this);
         setTheme(dark?R.style.AppThemeDark:R.style.AppTheme);super.onCreate(saved);ui=new Ui(this,dark);repository=new UpdateRepository(this);
-        getWindow().setStatusBarColor(ui.bg);getWindow().setNavigationBarColor(ui.bg);getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(ui.bg));if(android.os.Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
+        ui.applyWindow(this);
         build();check(true);
     }
     @Override public void onResume(){super.onResume();active=true;if(state==State.DOWNLOADING)poll();}
@@ -47,9 +47,12 @@ public final class UpdateActivity extends Activity {
     private void build(){
         LinearLayout root=ui.column();setContentView(root);
         root.setOnApplyWindowInsetsListener((v,insets)->{if(android.os.Build.VERSION.SDK_INT>=30){android.graphics.Insets b=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(b.left+ui.pageInset(),b.top,b.right+ui.pageInset(),b.bottom);}else v.setPadding(insets.getSystemWindowInsetLeft()+ui.pageInset(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight()+ui.pageInset(),insets.getSystemWindowInsetBottom());return insets;});root.requestApplyInsets();
-        LinearLayout header=ui.row();header.setMinimumHeight(ui.dp(48));header.setPadding(ui.dp(4),ui.dp(2),ui.dp(16),ui.dp(2));
-        FrameLayout back=new FrameLayout(this);back.addView(new Ui.Icon(this,"back",ui.text),new FrameLayout.LayoutParams(ui.dp(22),ui.dp(22),Gravity.CENTER));
-        ui.clickable(back,android.graphics.Color.TRANSPARENT,Ui.CONTROL_RADIUS);back.setContentDescription("Back to settings");back.setFocusable(true);back.setOnClickListener(v->finish());
+        LinearLayout header=ui.row();header.setMinimumHeight(ui.dp(52));header.setPadding(ui.dp(4),ui.dp(2),ui.dp(16),ui.dp(2));
+        FrameLayout back=new FrameLayout(this);
+        FrameLayout backCircle=new FrameLayout(this);backCircle.setBackground(ui.glassIconBg(Ui.PILL_RADIUS));
+        backCircle.addView(new Ui.Icon(this,"back",ui.text),new FrameLayout.LayoutParams(ui.dp(20),ui.dp(20),Gravity.CENTER));
+        back.addView(backCircle,new FrameLayout.LayoutParams(ui.dp(40),ui.dp(40),Gravity.CENTER));
+        LiquidGlass.attachPress(back,true);back.setContentDescription("Back to settings");back.setFocusable(true);back.setOnClickListener(v->finish());
         header.addView(back,new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));header.addView(Ui.singleLine(ui.text("Update",17,ui.text,true)));
         root.addView(header);root.addView(ui.divider());
         boolean isPad=Ui.isPad(this);

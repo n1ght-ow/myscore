@@ -192,12 +192,7 @@ extends Activity {
         this.getSharedPreferences("calendar-links", 0).registerOnSharedPreferenceChangeListener(this.calendarListener);
         this.watches = WatchRepository.get(this);
         this.watchLauncher = new WatchLauncher(this, this.watches);
-        this.getWindow().setStatusBarColor(this.ui.bg);
-        this.getWindow().setNavigationBarColor(this.ui.bg);
-        this.getWindow().setBackgroundDrawable((Drawable)new ColorDrawable(this.ui.bg));
-        if (Build.VERSION.SDK_INT >= 30) {
-            this.getWindow().setDecorFitsSystemWindows(false);
-        }
+        this.ui.applyWindow(this);
         this.root = this.ui.column();
         this.setContentView((View)this.root);
         this.root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -373,12 +368,12 @@ extends Activity {
         pill.setVisibility(eligible ? View.VISIBLE : View.GONE);
         if (!eligible) return;
         boolean saved = this.calendarSync != null && this.calendarSync.isSubscribed(this.match.id);
-        ic.set(saved ? "calendar-check" : "bell", saved ? this.ui.primary : this.ui.text);
+        ic.set(saved ? "calendar-check" : "bell", saved ? this.ui.onAction : this.ui.text);
         lbl.setText(saved ? "Saved" : "Remind");
-        lbl.setTextColor(saved ? this.ui.primary : this.ui.text);
+        lbl.setTextColor(saved ? this.ui.onAction : this.ui.text);
         this.ui.clickableDrawable(pill, saved
-            ? this.ui.outlined(this.ui.primarySoft, Ui.alpha(this.ui.primary, 100), Ui.PILL_RADIUS)
-            : this.ui.outlined(this.ui.tonal, this.ui.border, Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+            ? this.ui.glassTinted(this.ui.action, Ui.PILL_RADIUS)
+            : this.ui.glassField(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
         pill.setEnabled(!this.calendarBusy);
         pill.setAlpha(this.calendarBusy ? 0.5f : 1f);
         pill.setContentDescription(saved ? "Remove calendar reminder" : "Set calendar reminder");
@@ -408,7 +403,7 @@ extends Activity {
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(this.ui.dp(13), this.ui.dp(13));
         cp.setMarginStart(this.ui.dp(4));
         pill.addView(chev, cp);
-        this.ui.clickableDrawable(pill, this.ui.outlined(this.ui.tonal, this.ui.border, Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+        this.ui.clickableDrawable(pill, this.ui.glassField(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
         pill.setTag(tournament ? "cs2-tournament-overview" : "match-competition");
         pill.setFocusable(true);
         pill.setOnClickListener(v -> {
@@ -543,9 +538,13 @@ extends Activity {
         }));
     }
 
-    private FrameLayout iconButton(String kind, String description, Runnable click) {        FrameLayout b = new FrameLayout((Context)this);
-        b.addView((View)new Ui.Icon((Context)this, kind, this.ui.text), (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(22.0f), this.ui.dp(22.0f), 17));
-        this.ui.clickable((View)b, 0, 24);
+    private FrameLayout iconButton(String kind, String description, Runnable click) {
+        FrameLayout b = new FrameLayout((Context)this);
+        FrameLayout circle = new FrameLayout((Context)this);
+        circle.setBackground(this.ui.glassIconBg(Ui.PILL_RADIUS));
+        circle.addView((View)new Ui.Icon((Context)this, kind, this.ui.text), (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(20.0f), this.ui.dp(20.0f), Gravity.CENTER));
+        b.addView((View)circle, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(40.0f), this.ui.dp(40.0f), Gravity.CENTER));
+        LiquidGlass.attachPress(b, true);
         b.setContentDescription((CharSequence)description);
         b.setFocusable(true);
         b.setOnClickListener(v -> click.run());

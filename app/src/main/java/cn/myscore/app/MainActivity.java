@@ -97,7 +97,11 @@ implements ScoreAdapter.Host {
     private LinearLayout headerView;
     private View cs2EventsAction;
     private LinearLayout filterTabs;
+    private LiquidGlass.LensBar filterLensBar;
+    private HorizontalScrollView filterScroll;
     private LinearLayout dateSelectorView;
+    private LiquidGlass.LensBar dateLensBar;
+    private List<LocalDate> dateRailDates = List.of();
     private LinearLayout feedBarView;
     private LinearLayout headerLivePill;
     private TextView headerLiveText;
@@ -255,9 +259,16 @@ implements ScoreAdapter.Host {
                     this.pendingSubscription = null;
                 }
             }
+        } else {
+            int requestedTab = this.getIntent().getIntExtra("tab", -1);
+            if (requestedTab == 0 || requestedTab == 1) {
+                this.tab = requestedTab;
+            }
         }
         this.ui.applyWindow(this);
         this.root = this.ui.column();
+        this.root.setClipChildren(false);
+        this.root.setClipToPadding(false);
         this.setContentView((View)this.root);
         this.root.setOnApplyWindowInsetsListener((v, insets) -> {
             int inset = this.pad ? 0 : this.ui.pageInset();
@@ -359,9 +370,22 @@ implements ScoreAdapter.Host {
         this.requestPermissions(perms.toArray(new String[0]), 44);
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        this.setIntent(intent);
+        int requestedTab = intent == null ? -1 : intent.getIntExtra("tab", -1);
+        if (requestedTab == 0 || requestedTab == 1) {
+            this.select(requestedTab, this.group, this.dayOffset);
+        }
+    }
+
     public void onResume() {
         super.onResume();
         this.active = true;
+        if (this.nav instanceof LiquidGlass.LensBar bar) {
+            bar.setSelectedIndex(this.tab == 0 ? 0 : 2, false);
+        }
         this.closeNetworkWatch();
         this.networkWatch = Http.onNetworkChanged(() -> this.handler.post(() -> {
             if (!this.active || this.isDestroyed()) {
@@ -840,12 +864,19 @@ implements ScoreAdapter.Host {
         this.updateCs2EventsAction();
         this.refreshFilterChips();
         if (!this.from().equals(this.headerDay) && this.dateSelectorView != null) {
-            int index = this.headerView.indexOfChild(this.dateSelectorView);
-            if (index >= 0) {
-                this.headerView.removeView(this.dateSelectorView);
-                this.dateSelectorView = this.dateSelector();
-                this.headerView.addView(this.dateSelectorView, index);
-                this.headerView.post(this::syncHeaderHeight);
+            int inRail = this.dateLensBar != null && this.dateRailDates != null
+                ? this.dateRailDates.indexOf(this.from()) : -1;
+            if (inRail >= 0) {
+                this.headerDay = this.from();
+                this.dateLensBar.setSelectedIndex(inRail, true);
+            } else {
+                int index = this.headerView.indexOfChild(this.dateSelectorView);
+                if (index >= 0) {
+                    this.headerView.removeView(this.dateSelectorView);
+                    this.dateSelectorView = this.dateSelector();
+                    this.headerView.addView(this.dateSelectorView, index);
+                    this.headerView.post(this::syncHeaderHeight);
+                }
             }
         }
         this.refreshFeedBar();
@@ -854,20 +885,33 @@ implements ScoreAdapter.Host {
 
     private void refreshFilterChips() {
         if (this.filterTabs == null) return;
+        int selectedIndex = 0;
         for (int i = 0; i < this.filterTabs.getChildCount() && i < GROUPS.length; i++) {
             TextView item = (TextView) this.filterTabs.getChildAt(i);
             String g = GROUPS[i];
             boolean selected = g.equals(this.group);
-            int accent = "全部".equals(g) ? this.ui.action : this.ui.sportAccent(null, g);
+            if (selected) selectedIndex = i;
             int activeInk = "全部".equals(g) ? this.ui.onAction : android.graphics.Color.WHITE;
             item.setSelected(selected);
             item.setTextColor(selected ? activeInk : this.ui.muted);
-            item.setTypeface(item.getTypeface(), selected ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
-            Drawable bg = selected
-                ? this.ui.glassTinted(accent, Ui.PILL_RADIUS)
-                : this.ui.glassField(Ui.PILL_RADIUS);
-            this.ui.clickableDrawable(item, bg, Ui.PILL_RADIUS);
+            item.setTypeface(selected ? this.ui.medium : this.ui.regular);
             item.setContentDescription(EnglishDisplay.sport(g) + (selected ? ", selected" : ", filter sport"));
+        }
+        if (this.filterLensBar != null) {
+            String g = GROUPS[selectedIndex];
+            int accent = "全部".equals(g) ? this.ui.action : this.ui.sportAccent(null, g);
+            this.filterLensBar.setRestingWellColor(Ui.alpha(accent, this.ui.dark ? 214 : 226), accent);
+            this.filterLensBar.setSelectedIndex(selectedIndex, true);
+            this.filterLensBar.markSnapshotDirty();
+            if (this.filterScroll != null) {
+                View target = this.filterTabs.getChildAt(selectedIndex);
+                if (target != null) {
+                    this.filterScroll.post(() -> {
+                        int left = Math.max(0, target.getLeft() - this.ui.dp(24f));
+                        this.filterScroll.smoothScrollTo(left, 0);
+                    });
+                }
+            }
         }
     }
 
@@ -912,9 +956,15 @@ implements ScoreAdapter.Host {
         boolean scores = this.tab == 0;
         this.root.removeAllViews();
         this.filterTabs = null;
+        this.filterLensBar = null;
+        this.filterScroll = null;
         this.dateSelectorView = null;
+        this.dateLensBar = null;
+        this.dateRailDates = List.of();
         this.headerDay = null;
         this.stage = new FrameLayout((Context)this);
+        this.stage.setClipChildren(false);
+        this.stage.setClipToPadding(false);
         this.root.addView((View)this.stage, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, 0, 1.0f));
         if (scores) {
             this.scoreList = new ScoreList((Context)this);
@@ -951,6 +1001,8 @@ implements ScoreAdapter.Host {
             });
         }
         this.headerView = this.ui.column();
+        this.headerView.setClipChildren(false);
+        this.headerView.setClipToPadding(false);
         this.headerView.setBackground(this.ui.headerGlassBg());
         this.header(this.headerView);
         if (scores) {
@@ -1350,31 +1402,56 @@ implements ScoreAdapter.Host {
     private void filters(LinearLayout parent) {
         HorizontalScrollView horizontal = new HorizontalScrollView((Context)this);
         horizontal.setHorizontalScrollBarEnabled(false);
+        horizontal.setClipChildren(false);
         horizontal.setClipToPadding(false);
-        LinearLayout tabs = this.ui.row();
+        horizontal.setPadding(this.ui.dp(16.0f), this.ui.dp(8.0f), this.ui.dp(16.0f), this.ui.dp(8.0f));
+        LiquidGlass.LensBar tabs = this.ui.pillStripTrack();
+        this.filterLensBar = tabs;
         this.filterTabs = tabs;
-        tabs.setPadding(this.ui.dp(16.0f), this.ui.dp(6.0f), this.ui.dp(16.0f), this.ui.dp(6.0f));
+        this.filterScroll = horizontal;
+        int selectedIndex = 0;
         for (int i = 0; i < GROUPS.length; i++) {
             String g = GROUPS[i];
             String label = EnglishDisplay.sport(g);
             boolean selected = g.equals(this.group);
-            int accent = "全部".equals(g) ? this.ui.action : this.ui.sportAccent(null, g);
+            if (selected) selectedIndex = i;
             int activeInk = "全部".equals(g) ? this.ui.onAction : android.graphics.Color.WHITE;
-            TextView item = this.ui.chip(label, selected, accent, activeInk, () -> this.select(this.tab, g, this.dayOffset));
+            TextView item = Ui.singleLine(this.ui.text(label, 13, selected ? activeInk : this.ui.muted, selected));
+            item.setGravity(Gravity.CENTER);
             item.setMinHeight(this.ui.dp(36));
             item.setPadding(this.ui.dp(14), this.ui.dp(6), this.ui.dp(14), this.ui.dp(6));
+            item.setFocusable(true);
+            item.setSelected(selected);
             item.setContentDescription((CharSequence)(label + (selected ? ", selected" : ", filter sport")));
+            item.setOnClickListener(v -> this.select(this.tab, g, this.dayOffset));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            if (i > 0) lp.setMarginStart(this.ui.dp(7));
+            if (i > 0) lp.setMarginStart(this.ui.dp(4));
             tabs.addView((View)item, lp);
         }
+        String activeGroup = GROUPS[selectedIndex];
+        int activeAccent = "全部".equals(activeGroup) ? this.ui.action : this.ui.sportAccent(null, activeGroup);
+        tabs.setRestingWellColor(Ui.alpha(activeAccent, this.ui.dark ? 214 : 226), activeAccent);
+        tabs.setHoverStyler((idx, child, highlighted) -> {
+            if (idx < 0 || idx >= GROUPS.length || !(child instanceof TextView tv)) return;
+            String g = GROUPS[idx];
+            int accent = "全部".equals(g) ? this.ui.action : this.ui.sportAccent(null, g);
+            int activeInk = "全部".equals(g) ? this.ui.onAction : android.graphics.Color.WHITE;
+            tv.setTextColor(highlighted ? activeInk : this.ui.muted);
+            tv.setTypeface(highlighted ? this.ui.medium : this.ui.regular);
+            tv.setSelected(highlighted);
+            tv.setContentDescription(EnglishDisplay.sport(g) + (highlighted ? ", selected" : ", filter sport"));
+            if (highlighted) {
+                tabs.setRestingWellColor(Ui.alpha(accent, this.ui.dark ? 214 : 226), accent);
+            }
+        });
+        tabs.setSelectedIndex(selectedIndex, false);
+        tabs.setOnSelect(idx -> {
+            if (idx >= 0 && idx < GROUPS.length) {
+                this.select(this.tab, GROUPS[idx], this.dayOffset);
+            }
+        });
         horizontal.addView((View)tabs);
         parent.addView((View)horizontal, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-        int selectedIndex = 0;
-        for (int i = 0; i < GROUPS.length; ++i) {
-            if (!GROUPS[i].equals(this.group)) continue;
-            selectedIndex = i;
-        }
         int current = selectedIndex;
         horizontal.post(() -> {
             View selected = tabs.getChildAt(current);
@@ -1384,29 +1461,36 @@ implements ScoreAdapter.Host {
         });
     }
 
-    /** Modern interactive 7-day horizontal date rail + calendar modal shortcut. */
+    /** Modern interactive 7-day horizontal date rail with draggable Liquid Glass lens + calendar modal shortcut. */
     private LinearLayout dateSelector() {
         LocalDate today = Match.today(System.currentTimeMillis());
         LocalDate selected = this.from();
         this.headerDay = selected;
 
         LinearLayout bar = this.ui.row();
-        bar.setPadding(this.ui.dp(14.0f), this.ui.dp(4.0f), this.ui.dp(12.0f), this.ui.dp(4.0f));
+        bar.setClipChildren(false);
+        bar.setClipToPadding(false);
+        bar.setPadding(this.ui.dp(14.0f), this.ui.dp(7.0f), this.ui.dp(12.0f), this.ui.dp(7.0f));
 
-        LinearLayout rail = this.ui.row();
+        LiquidGlass.LensBar rail = this.ui.dateRailTrack();
+        rail.setRestingWellColor(Ui.alpha(this.ui.action, this.ui.dark ? 218 : 230), this.ui.action);
+        this.dateLensBar = rail;
+
         List<ScoreFeedOrganizer.DayChip> days = ScoreFeedOrganizer.weekStrip(selected, today);
+        List<LocalDate> railDates = new ArrayList<>(days.size());
+        TextView[] wdViews = new TextView[days.size()];
+        TextView[] numViews = new TextView[days.size()];
+        int selectedIdx = 0;
+
         for (int i = 0; i < days.size(); i++) {
             ScoreFeedOrganizer.DayChip chip = days.get(i);
+            railDates.add(chip.date());
+            if (chip.selected()) selectedIdx = i;
+
             LinearLayout cell = this.ui.column();
             cell.setGravity(Gravity.CENTER);
-            cell.setPadding(this.ui.dp(2), this.ui.dp(7), this.ui.dp(2), this.ui.dp(7));
-            cell.setMinimumHeight(this.ui.dp(50));
-            Drawable cellBg = chip.selected()
-                ? this.ui.glassTinted(this.ui.action, 14)
-                : chip.today()
-                ? this.ui.glassField(14)
-                : this.ui.shape(android.graphics.Color.TRANSPARENT, 14);
-            this.ui.clickableDrawable(cell, cellBg, 14);
+            cell.setPadding(this.ui.dp(2), this.ui.dp(6), this.ui.dp(2), this.ui.dp(6));
+            cell.setMinimumHeight(this.ui.dp(48));
             cell.setFocusable(true);
             cell.setSelected(chip.selected());
             cell.setContentDescription(chip.weekday() + " " + chip.dayNumber() + (chip.selected() ? ", selected" : ""));
@@ -1414,17 +1498,36 @@ implements ScoreAdapter.Host {
             TextView wd = this.ui.text(chip.weekday(), 10, chip.selected() ? this.ui.onAction : chip.today() ? this.ui.action : this.ui.muted, chip.selected() || chip.today());
             wd.setSingleLine(true);
             wd.setGravity(Gravity.CENTER);
-            TextView num = this.ui.display(chip.dayNumber(), 14, chip.selected() ? this.ui.onAction : this.ui.text);
+            TextView num = this.ui.display(chip.dayNumber(), 14, chip.selected() ? this.ui.onAction : chip.today() ? this.ui.action : this.ui.text);
             num.setGravity(Gravity.CENTER);
             cell.addView(wd);
             cell.addView(num);
+            wdViews[i] = wd;
+            numViews[i] = num;
 
             LocalDate targetDate = chip.date();
             cell.setOnClickListener(v -> this.selectDay(targetDate));
             LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, -2, 1f);
-            if (i > 0) cp.setMarginStart(this.ui.dp(3));
+            if (i > 0) cp.setMarginStart(this.ui.dp(2));
             rail.addView(cell, cp);
         }
+        this.dateRailDates = railDates;
+
+        rail.setHoverStyler((idx, child, highlighted) -> {
+            if (idx < 0 || idx >= days.size()) return;
+            ScoreFeedOrganizer.DayChip chip = days.get(idx);
+            wdViews[idx].setTextColor(highlighted ? this.ui.onAction : chip.today() ? this.ui.action : this.ui.muted);
+            wdViews[idx].setTypeface(highlighted || chip.today() ? this.ui.medium : this.ui.regular);
+            numViews[idx].setTextColor(highlighted ? this.ui.onAction : chip.today() ? this.ui.action : this.ui.text);
+            child.setSelected(highlighted);
+            child.setContentDescription(chip.weekday() + " " + chip.dayNumber() + (highlighted ? ", selected" : ""));
+        });
+        rail.setSelectedIndex(selectedIdx, false);
+        rail.setOnSelect(idx -> {
+            if (idx >= 0 && idx < days.size()) {
+                this.selectDay(days.get(idx).date());
+            }
+        });
         bar.addView(rail, new LinearLayout.LayoutParams(0, -2, 1f));
 
         FrameLayout calendarBtn = new FrameLayout(this);
@@ -2062,55 +2165,20 @@ implements ScoreAdapter.Host {
     }
 
     private void navigation() {
-        // Floating iOS 26 / Glisse Liquid Glass capsule tab bar
-        this.nav = this.ui.row();
-        this.nav.setBackground(this.ui.floatingBarBg());
-        this.nav.setClipToOutline(true);
-        this.ui.elevateGlass(this.nav, 14.0f);
-        this.nav.setPadding(this.ui.dp(6.0f), this.ui.dp(5.0f), this.ui.dp(6.0f), this.ui.dp(5.0f));
-        String[] labels = new String[]{"Scores", "Standings", "Settings"};
-        String[] icons = new String[]{"matches", "standings", "preferences"};
-        for (int i = 0; i < labels.length; ++i) {
-            int index = i;
-            boolean selected = i != 1 && this.tab == (i == 0 ? 0 : 1);
-            LinearLayout item = this.ui.column();
-            item.setGravity(Gravity.CENTER);
-            item.setMinimumHeight(this.ui.dp(52.0f));
-            item.setPadding(this.ui.dp(8.0f), this.ui.dp(6.0f), this.ui.dp(8.0f), this.ui.dp(6.0f));
-            if (selected) {
-                this.ui.clickableDrawable(item, this.ui.glassLensBg(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
-            } else {
-                this.ui.clickable((View)item, 0, Ui.PILL_RADIUS);
-                LiquidGlass.attachPress(item, true);
-            }
-            item.setFocusable(true);
-            item.setSelected(selected);
-            item.setContentDescription((CharSequence)(labels[i] + (selected ? ", selected" : "")));
-
-            View icon = new Ui.Icon((Context)this, icons[i], selected ? this.ui.action : this.ui.muted);
-            item.addView(icon, new LinearLayout.LayoutParams(this.ui.dp(20.0f), this.ui.dp(20.0f)));
-
-            TextView label = this.ui.text(labels[i], 11, selected ? this.ui.action : this.ui.muted, selected);
-            label.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.topMargin = this.ui.dp(3.0f);
-            item.addView((View)label, lp);
-
-            item.setOnClickListener(v -> {
-                if (index == 1) this.openStandings();
-                else this.select(index == 0 ? 0 : 1, this.group, this.dayOffset);
-            });
-            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(0, -2, 1.0f);
-            if (i > 0) itemLp.setMarginStart(this.ui.dp(4.0f));
-            this.nav.addView((View)item, (ViewGroup.LayoutParams)itemLp);
-        }
+        // Floating iOS 26 / Glisse Liquid Glass capsule tab bar with draggable refracting hood
+        this.nav = this.ui.bottomNavBar(this.tab == 0 ? 0 : 2, index -> {
+            if (index == 1) this.openStandings();
+            else this.select(index == 0 ? 0 : 1, this.group, this.dayOffset);
+        });
         FrameLayout.LayoutParams navParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         navParams.setMargins(this.ui.dp(16.0f), 0, this.ui.dp(16.0f), this.ui.dp(10.0f));
         this.stage.addView((View)this.nav, navParams);
     }
 
+    @SuppressWarnings("deprecation")
     private void openStandings() {
         this.startActivity(new Intent(this, StandingsActivity.class).putExtra("group", this.group));
+        this.overridePendingTransition(0, 0);
     }
 
     private void message(String title, String text) {

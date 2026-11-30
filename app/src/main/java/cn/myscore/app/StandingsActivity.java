@@ -55,6 +55,8 @@ public final class StandingsActivity extends Activity {
     private Ui ui;
     private StandingsBoard board;
     private LinearLayout shell, content;
+    private LiquidGlass.LensBar sportLensBar;
+    private HorizontalScrollView sportsScroll;
     private TextView info;
     private FrameLayout refresh;
     private ScrollView scroll;
@@ -98,6 +100,8 @@ public final class StandingsActivity extends Activity {
     private void build() {
         ui.applyWindow(this);
         FrameLayout root = new FrameLayout(this);
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -115,6 +119,8 @@ public final class StandingsActivity extends Activity {
             }
         };
         shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setClipChildren(false);
+        shell.setClipToPadding(false);
         root.addView(shell, new FrameLayout.LayoutParams(-1, -1, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         setContentView(root);
         root.requestApplyInsets();
@@ -130,28 +136,57 @@ public final class StandingsActivity extends Activity {
         bar.addView(refresh);
         shell.addView(bar, new LinearLayout.LayoutParams(-1, -2));
 
-        HorizontalScrollView sports = new HorizontalScrollView(this);
-        sports.setHorizontalScrollBarEnabled(false);
-        LinearLayout menu = ui.row();
-        menu.setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(10));
+        sportsScroll = new HorizontalScrollView(this);
+        sportsScroll.setHorizontalScrollBarEnabled(false);
+        sportsScroll.setClipChildren(false);
+        sportsScroll.setClipToPadding(false);
+        sportsScroll.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
+        sportLensBar = ui.pillStripTrack();
         for (int index = 0; index < SPORTS.length; index++) {
             String sportId = SPORTS[index];
-            TextView chip = ui.chip(LABELS.get(index), false, () -> selectSport(sportId, true));
+            TextView chip = Ui.singleLine(ui.text(LABELS.get(index), 13, ui.muted, false));
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinHeight(ui.dp(36));
+            chip.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6));
+            chip.setFocusable(true);
+            chip.setOnClickListener(v -> selectSport(sportId, true));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            if (index > 0) lp.setMarginStart(ui.dp(8));
-            menu.addView(chip, lp);
+            if (index > 0) lp.setMarginStart(ui.dp(4));
+            sportLensBar.addView(chip, lp);
             sportTabs.put(sportId, chip);
         }
-        sports.addView(menu, new HorizontalScrollView.LayoutParams(-2, -2));
-        shell.addView(sports, new LinearLayout.LayoutParams(-1, -2));
+        sportLensBar.setHoverStyler((idx, child, highlighted) -> {
+            if (idx < 0 || idx >= SPORTS.length || !(child instanceof TextView tv)) return;
+            String sportId = SPORTS[idx];
+            int accent = ui.sportAccent(sportId, "");
+            tv.setTextColor(highlighted ? Color.WHITE : ui.muted);
+            tv.setTypeface(highlighted ? ui.medium : ui.regular);
+            tv.setSelected(highlighted);
+            if (highlighted) {
+                sportLensBar.setRestingWellColor(Ui.alpha(accent, ui.dark ? 214 : 226), accent);
+            }
+        });
+        sportLensBar.setOnSelect(idx -> {
+            if (idx >= 0 && idx < SPORTS.length) {
+                selectSport(SPORTS[idx], true);
+            }
+        });
+        sportsScroll.addView(sportLensBar, new HorizontalScrollView.LayoutParams(-2, -2));
+        shell.addView(sportsScroll, new LinearLayout.LayoutParams(-1, -2));
         shell.addView(ui.divider());
 
         scroll = new ScrollView(this);
+        scroll.setClipChildren(false);
+        scroll.setClipToPadding(false);
         LinearLayout reading = ui.column();
-        reading.setPaddingRelative(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(28));
+        reading.setClipChildren(false);
+        reading.setClipToPadding(false);
+        reading.setPaddingRelative(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(96));
         info = Ui.singleLine(ui.text("", 11, ui.dim, false));
         info.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         content = ui.column();
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
         reading.addView(content, new LinearLayout.LayoutParams(-1, -2));
         scroll.addView(reading, new ScrollView.LayoutParams(-1, -2));
         shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -162,6 +197,25 @@ public final class StandingsActivity extends Activity {
                 main.post(() -> { if (!isDestroyed()) render(false); });
             }
         });
+
+        LiquidGlass.LensBar bottomNav = ui.bottomNavBar(1, index -> {
+            if (index == 1) return;
+            openMainTab(index == 0 ? 0 : 1);
+        });
+        int navWidth = Ui.isPad(this) ? ui.dp(420) : -1;
+        FrameLayout.LayoutParams navParams = new FrameLayout.LayoutParams(navWidth, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        navParams.setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(10));
+        root.addView(bottomNav, navParams);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void openMainTab(int mainTab) {
+        Intent intent = new Intent(this, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("tab", mainTab);
+        startActivity(intent);
+        finish();
+        overridePendingTransition(0, 0);
     }
 
     private FrameLayout action(String icon, String label, Runnable listener) {
@@ -182,7 +236,10 @@ public final class StandingsActivity extends Activity {
     private HorizontalScrollView tabs(List<String> labels, int selectedIndex, IntConsumer select) {
         HorizontalScrollView strip = new HorizontalScrollView(this);
         strip.setHorizontalScrollBarEnabled(false);
-        LinearLayout row = ui.segmentedTrack();
+        strip.setClipChildren(false);
+        strip.setClipToPadding(false);
+        strip.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        LiquidGlass.LensBar row = ui.segmentedTrack();
         for (int index = 0; index < labels.size(); index++) {
             int item = index;
             TextView tab = ui.tab(labels.get(index), index == selectedIndex, () -> select.accept(item));
@@ -191,6 +248,8 @@ public final class StandingsActivity extends Activity {
             row.addView(tab, lp);
             if (index == selectedIndex) reveal(tab);
         }
+        row.setSelectedIndex(selectedIndex, false);
+        row.setOnSelect(select::accept);
         strip.addView(row, new HorizontalScrollView.LayoutParams(-2, -2));
         return strip;
     }
@@ -212,12 +271,33 @@ public final class StandingsActivity extends Activity {
         long now = System.currentTimeMillis();
         shown = store.hot(sport, now);
         failed = false;
+        int sportIndex = 0;
+        for (int i = 0; i < SPORTS.length; i++) {
+            if (SPORTS[i].equals(sport)) {
+                sportIndex = i;
+                break;
+            }
+        }
         for (Map.Entry<String, TextView> entry : sportTabs.entrySet()) {
             boolean on = entry.getKey().equals(sport);
-            int accent = ui.sportAccent(entry.getKey(), "");
-            ui.styleChip(entry.getValue(), on, accent, Color.WHITE);
+            TextView tv = entry.getValue();
+            tv.setSelected(on);
+            tv.setTextColor(on ? Color.WHITE : ui.muted);
+            tv.setTypeface(on ? ui.medium : ui.regular);
         }
-        reveal(sportTabs.get(sport));
+        if (sportLensBar != null) {
+            int accent = ui.sportAccent(sport, "");
+            sportLensBar.setRestingWellColor(Ui.alpha(accent, ui.dark ? 214 : 226), accent);
+            sportLensBar.setSelectedIndex(sportIndex, resetScroll);
+            sportLensBar.markSnapshotDirty();
+        }
+        View target = sportTabs.get(sport);
+        if (target != null && sportsScroll != null) {
+            sportsScroll.post(() -> {
+                int left = Math.max(0, target.getLeft() - ui.dp(24));
+                sportsScroll.smoothScrollTo(left, 0);
+            });
+        }
         shell.requestLayout();
         if (shown == null || !shown.fresh(now)) load(false);
         render(resetScroll);

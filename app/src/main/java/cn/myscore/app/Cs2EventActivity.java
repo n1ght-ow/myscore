@@ -475,9 +475,13 @@ public final class Cs2EventActivity extends Activity {
     }
 
     private void tabs(LinearLayout host, List<String> labels, int current, IntConsumer selection) {
+        host.setClipChildren(false);
         HorizontalScrollView bar = new HorizontalScrollView(this);
         bar.setHorizontalScrollBarEnabled(false);
-        LinearLayout row = ui.segmentedTrack();
+        bar.setClipChildren(false);
+        bar.setClipToPadding(false);
+        bar.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        LiquidGlass.LensBar row = ui.segmentedTrack();
         for (int index = 0; index < labels.size(); index++) {
             int item = index;
             TextView tab = ui.tab(labels.get(index), item == current, () -> { if (item != current) selection.accept(item); });
@@ -486,9 +490,11 @@ public final class Cs2EventActivity extends Activity {
             row.addView(tab, lp);
             if (item == current) tab.post(() -> bar.scrollTo(Math.max(0, tab.getRight() - bar.getWidth()), 0));
         }
+        row.setSelectedIndex(current, false);
+        row.setOnSelect(item -> { if (item != current) selection.accept(item); });
         bar.addView(row, new HorizontalScrollView.LayoutParams(-2, -2));
         host.addView(bar, new LinearLayout.LayoutParams(-1, -2));
-        ui.gap(host, 10);
+        ui.gap(host, 6);
     }
 
     private void message(String label) { content.addView(ui.text(label, 12, ui.muted, false)); }

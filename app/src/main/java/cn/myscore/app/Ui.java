@@ -649,17 +649,102 @@ final class Ui {
         clickableDrawable(chip, bg, PILL_RADIUS);
     }
 
-    /** Liquid Glass segmented control track (glisse .lg-segmented). */
-    LinearLayout segmentedTrack() {
-        LinearLayout bar = row();
+    /** Draggable Liquid Glass segmented control track with top-layer refracting clear lens (glisse .lg-segmented). */
+    LiquidGlass.LensBar segmentedTrack() {
+        LiquidGlass.LensBar bar = new LiquidGlass.LensBar(c, dark, LiquidGlass.LensBar.Kind.SEGMENTED, text, muted);
         bar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        bar.setCommitDelayMs(115L);
         bar.setBackground(new LiquidGlass.GlassDrawable(
             density(), dark, segmentTrackFill, Color.TRANSPARENT, glassEdge, fieldRimShine * 0.72f,
             LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS)));
         return bar;
     }
 
-    /** Liquid Glass pill tab — works inside both horizontal scrolling rows and segmented tracks. */
+    /** Draggable Liquid Glass pill strip for sport/competition switchers (glisse TabBar/Segmented lens). */
+    LiquidGlass.LensBar pillStripTrack() {
+        LiquidGlass.LensBar bar = new LiquidGlass.LensBar(c, dark, LiquidGlass.LensBar.Kind.PILL_STRIP, onAction, muted);
+        bar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        bar.setBackground(new LiquidGlass.GlassDrawable(
+            density(), dark, segmentTrackFill, Color.TRANSPARENT, glassEdge, fieldRimShine * 0.78f,
+            LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS)));
+        return bar;
+    }
+
+    /** Draggable Liquid Glass 7-day date selector rail with clear top-layer refracting droplet. */
+    LiquidGlass.LensBar dateRailTrack() {
+        LiquidGlass.LensBar bar = new LiquidGlass.LensBar(c, dark, LiquidGlass.LensBar.Kind.DATE_RAIL, onAction, muted);
+        bar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        bar.setCornerRadiusDp(15f);
+        bar.setBackground(new LiquidGlass.GlassDrawable(
+            density(), dark, fieldGlassFill, Color.TRANSPARENT, glassEdge, fieldRimShine * 0.80f,
+            LiquidGlass.RimStyle.ALONG, dp(18)));
+        return bar;
+    }
+
+    /**
+     * Shared floating iOS 26 / Glisse Liquid Glass capsule bottom navigation bar ("顶层透明罩子").
+     * Used identically in MainActivity (Scores / Settings) and StandingsActivity (Standings).
+     */
+    LiquidGlass.LensBar bottomNavBar(int activeIndex, java.util.function.IntConsumer onSelect) {
+        LiquidGlass.LensBar bar = new LiquidGlass.LensBar(c, dark, LiquidGlass.LensBar.Kind.TAB_BAR, action, text);
+        bar.setBackground(floatingBarBg());
+        elevateGlass(bar, 14f);
+        bar.setPadding(dp(6), dp(5), dp(6), dp(5));
+        bar.setCommitDelayMs(115L);
+
+        String[] labels = new String[]{"Scores", "Standings", "Settings"};
+        String[] icons = new String[]{"matches", "standings", "preferences"};
+        Icon[] iconViews = new Icon[labels.length];
+        TextView[] labelViews = new TextView[labels.length];
+
+        for (int i = 0; i < labels.length; i++) {
+            boolean selected = i == activeIndex;
+            LinearLayout item = column();
+            item.setGravity(Gravity.CENTER);
+            item.setMinimumHeight(dp(52));
+            item.setPadding(dp(8), dp(6), dp(8), dp(6));
+            item.setFocusable(true);
+            item.setSelected(selected);
+            item.setContentDescription(labels[i] + (selected ? ", selected" : ""));
+
+            Icon glyph = new Icon(c, icons[i], selected ? action : muted);
+            item.addView(glyph, new LinearLayout.LayoutParams(dp(20), dp(20)));
+            iconViews[i] = glyph;
+
+            TextView lbl = text(labels[i], 11, selected ? action : muted, selected);
+            lbl.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = dp(3);
+            item.addView(lbl, lp);
+            labelViews[i] = lbl;
+
+            int idx = i;
+            item.setOnClickListener(v -> {
+                bar.setSelectedIndex(idx, true);
+                if (onSelect != null) onSelect.accept(idx);
+            });
+
+            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (i > 0) itemLp.setMarginStart(dp(4));
+            bar.addView(item, itemLp);
+        }
+
+        bar.setHoverStyler((index, child, highlighted) -> {
+            if (index >= 0 && index < iconViews.length) {
+                iconViews[index].set(icons[index], highlighted ? action : muted);
+                labelViews[index].setTextColor(highlighted ? action : muted);
+                labelViews[index].setTypeface(highlighted ? medium : regular);
+                child.setSelected(highlighted);
+            }
+        });
+        bar.setSelectedIndex(activeIndex, false);
+        bar.setOnSelect(index -> {
+            if (onSelect != null) onSelect.accept(index);
+        });
+        return bar;
+    }
+
+    /** Liquid Glass pill tab — works inside both horizontal scrolling rows and draggable LensBar tracks. */
     TextView tab(String label, boolean selected, Runnable action) {
         String display = EnglishDisplay.text(label);
         TextView tab = new DisplayText(c);
@@ -685,10 +770,25 @@ final class Ui {
         tab.setSelected(selected);
         tab.setTextColor(selected ? text : muted);
         tab.setTypeface(selected ? medium : regular);
-        applyTabStyle(tab, selected);
+        if (tab.getParent() instanceof LiquidGlass.LensBar bar) {
+            tab.setBackground(null);
+            tab.setElevation(0f);
+            if (selected) {
+                int idx = bar.indexOfChild(tab);
+                if (idx >= 0) bar.setSelectedIndex(idx, true);
+            }
+            bar.markSnapshotDirty();
+        } else {
+            applyTabStyle(tab, selected);
+        }
     }
 
     private void applyTabStyle(TextView tab, boolean selected) {
+        if (tab.getParent() instanceof LiquidGlass.LensBar) {
+            tab.setBackground(null);
+            tab.setElevation(0f);
+            return;
+        }
         if (selected) {
             clickableDrawable(tab, glassLensBg(PILL_RADIUS), PILL_RADIUS);
             elevateGlass(tab, dark ? 2f : 3f);

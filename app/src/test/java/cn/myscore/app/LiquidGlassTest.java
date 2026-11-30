@@ -113,4 +113,57 @@ public final class LiquidGlassTest {
         assertTrue(wideCard > 1f && wideCard < smallChip);
         assertFalse(Float.isNaN(LiquidGlass.SpringMath.pressScale(0f, 0f, 4f)));
     }
+
+    @Test
+    public void lensNearestIndexSnapsToClosestItemCenter() {
+        float[] centers = new float[]{40f, 130f, 260f, 380f};
+        assertEquals(0, LiquidGlass.LensMath.nearestIndex(-10f, centers));
+        assertEquals(0, LiquidGlass.LensMath.nearestIndex(84f, centers));
+        assertEquals(1, LiquidGlass.LensMath.nearestIndex(86f, centers));
+        assertEquals(2, LiquidGlass.LensMath.nearestIndex(200f, centers));
+        assertEquals(3, LiquidGlass.LensMath.nearestIndex(999f, centers));
+        assertEquals(-1, LiquidGlass.LensMath.nearestIndex(50f, new float[0]));
+    }
+
+    @Test
+    public void lensClampCenterAppliesElasticRubberBandPastEdges() {
+        assertEquals(150f, LiquidGlass.LensMath.clampCenter(150f, 50f, 300f, 24f), 1e-4f);
+        float pastLeft = LiquidGlass.LensMath.clampCenter(-50f, 50f, 300f, 24f);
+        assertTrue("Left overscroll should stay slightly left of minCenter", pastLeft < 50f);
+        assertTrue("Left overscroll should stay bounded by maxRubberPx", pastLeft > 50f - 24f);
+
+        float pastRight = LiquidGlass.LensMath.clampCenter(500f, 50f, 300f, 24f);
+        assertTrue("Right overscroll should stay slightly right of maxCenter", pastRight > 300f);
+        assertTrue("Right overscroll should stay bounded by maxRubberPx", pastRight < 300f + 24f);
+    }
+
+    @Test
+    public void lensInterpolateWidthMorphsSmoothlyBetweenVariableChips() {
+        float[] centers = new float[]{50f, 150f, 290f};
+        float[] widths = new float[]{60f, 120f, 80f};
+        assertEquals(60f, LiquidGlass.LensMath.interpolateWidth(20f, centers, widths), 1e-4f);
+        assertEquals(90f, LiquidGlass.LensMath.interpolateWidth(100f, centers, widths), 1e-4f);
+        assertEquals(100f, LiquidGlass.LensMath.interpolateWidth(220f, centers, widths), 1e-4f);
+        assertEquals(80f, LiquidGlass.LensMath.interpolateWidth(400f, centers, widths), 1e-4f);
+    }
+
+    @Test
+    public void lensDragAndRestSpringsConvergeCleanly() {
+        LiquidGlass.SpringMath.State slide = new LiquidGlass.SpringMath.State(40f);
+        slide.target = 280f;
+        for (int i = 0; i < 60; i++) {
+            LiquidGlass.SpringMath.advance(slide, 1f / 60f,
+                LiquidGlass.LensMath.DRAG_SLIDE_K, LiquidGlass.LensMath.DRAG_SLIDE_C);
+        }
+        assertEquals(280f, slide.value, 0.5f);
+
+        LiquidGlass.SpringMath.State lift = new LiquidGlass.SpringMath.State(1f);
+        lift.target = 0f;
+        for (int i = 0; i < 90; i++) {
+            LiquidGlass.SpringMath.advance(lift, 1f / 60f,
+                LiquidGlass.LensMath.REST_LIFT_K, LiquidGlass.LensMath.REST_LIFT_C);
+        }
+        assertEquals(0f, lift.value, 0.01f);
+        assertTrue(lift.settled());
+    }
 }

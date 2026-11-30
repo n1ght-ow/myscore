@@ -1,6 +1,9 @@
 package cn.myscore.app;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -9,6 +12,8 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -18,8 +23,15 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.view.Choreographer;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 /**
  * Apple iOS 26 Liquid Glass optical renderer and spring press physics,
@@ -752,6 +764,839 @@ final class LiquidGlass {
             glow.velocity = 0f;
             v.setScaleX(1f);
             v.setScaleY(1f);
+        }
+    }
+
+    /**
+     * Pure draggable-lens geometry & spring parameters ported from 0kzh/glisse (src/internal/segments.tsx).
+     * Decoupled from Android Views so JVM unit tests can verify nearest-item snap, edge rubber-banding,
+     * and variable-width lens interpolation deterministically.
+     */
+    static final class LensMath {
+        // Exact spring parameters from glisse src/internal/segments.tsx (REST & DRAG)
+        static final float REST_SLIDE_K = 1024.0f;
+        static final float REST_SLIDE_C = 58.9f;
+        static final float REST_LIFT_K = 676.0f;
+        static final float REST_LIFT_C = 47.8f;
+
+        static final float DRAG_SLIDE_K = 2500.0f;
+        static final float DRAG_SLIDE_C = 94.0f;
+        static final float DRAG_LIFT_K = 576.0f;
+        static final float DRAG_LIFT_C = 44.2f;
+
+        static final float WIDTH_K = 900.0f;
+        static final float WIDTH_C = 56.0f;
+
+        static final float UNDER_THRESHOLD = 0.5f;
+
+        private LensMath() {}
+
+        /** Finds the item index whose horizontal center is closest to the lens center. */
+        static int nearestIndex(float lensCenterX, float[] centers) {
+            if (centers == null || centers.length == 0) return -1;
+            int best = 0;
+            float bestDist = Math.abs(lensCenterX - centers[0]);
+            for (int i = 1; i < centers.length; i++) {
+                float dist = Math.abs(lensCenterX - centers[i]);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        /** Clamps a dragged lens center between first and last item centers, with optional elastic edge resistance. */
+        static float clampCenter(float targetX, float minCenter, float maxCenter, float maxRubberPx) {
+            if (maxCenter <= minCenter) return minCenter;
+            if (targetX < minCenter) {
+                float over = minCenter - targetX;
+                return minCenter - (maxRubberPx * over) / (over + Math.max(1f, maxRubberPx * 2.5f));
+            }
+            if (targetX > maxCenter) {
+                float over = targetX - maxCenter;
+                return maxCenter + (maxRubberPx * over) / (over + Math.max(1f, maxRubberPx * 2.5f));
+            }
+            return targetX;
+        }
+
+        /** Smoothly interpolates lens width across variable-width items as the lens glides between them. */
+        static float interpolateWidth(float lensCenterX, float[] centers, float[] widths) {
+            if (centers == null || widths == null || centers.length == 0 || centers.length != widths.length) return 0f;
+            if (centers.length == 1 || lensCenterX <= centers[0]) return widths[0];
+            int last = centers.length - 1;
+            if (lensCenterX >= centers[last]) return widths[last];
+            for (int i = 0; i < last; i++) {
+                float c0 = centers[i];
+                float c1 = centers[i + 1];
+                if (lensCenterX >= c0 && lensCenterX <= c1) {
+                    float span = Math.max(1e-4f, c1 - c0);
+                    float t = (lensCenterX - c0) / span;
+                    return widths[i] + (widths[i + 1] - widths[i]) * t;
+                }
+            }
+            return widths[last];
+        }
+    }
+
+    /**
+     * Interactive Apple iOS 26 / Glisse Liquid Glass draggable lens switcher ("顶层透明罩子").
+     *
+     * Renders a top-layer transparent optical glass droplet over a horizontal strip of items:
+     * - Touching or dragging lifts the clear glass hood above the bar edges (clipChildren=false)
+     * - Optically refracts and splits underlying icons/text with chromatic RGB dispersion along the curved rim
+     * - Follows finger drag freely with glisse spring physics (and auto-scrolls inside HorizontalScrollView)
+     * - Dynamically highlights the item underneath and snaps smoothly to the nearest item on release
+     */
+    static final class LensBar extends LinearLayout implements Choreographer.FrameCallback {
+        enum Kind { TAB_BAR, SEGMENTED, PILL_STRIP, DATE_RAIL }
+
+        interface OnSelectListener { void onSelect(int index); }
+        interface HoverStyler { void style(int index, View child, boolean highlighted); }
+
+        private static final String LENS_REFRACT_AGSL =
+            "uniform shader uContent;\n" +
+            "uniform float4 uLensRect;\n" +
+            "uniform float4 uParams;\n" +    // cornerRadius, density, lift, dark
+            "uniform float4 uTouch;\n" +     // touchX, touchY, active, tintStrength
+            "uniform float4 uTint;\n" +      // r, g, b, a
+            "float sdRoundBox(float2 p, float2 b, float r) {\n" +
+            "    float2 q = abs(p) - b + float2(r);\n" +
+            "    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;\n" +
+            "}\n" +
+            "half4 main(float2 fragCoord) {\n" +
+            "    float2 center = 0.5 * (uLensRect.xy + uLensRect.zw);\n" +
+            "    float2 halfSize = 0.5 * (uLensRect.zw - uLensRect.xy);\n" +
+            "    float r = min(uParams.x, min(halfSize.x, halfSize.y));\n" +
+            "    float density = max(1.0, uParams.y);\n" +
+            "    float lift = clamp(uParams.z, 0.0, 1.0);\n" +
+            "    float dark = uParams.w;\n" +
+            "    float2 p = fragCoord - center;\n" +
+            "    float sd = sdRoundBox(p, halfSize, r);\n" +
+            "    float mask = 1.0 - smoothstep(-1.1, 1.1, sd);\n" +
+            "    if (mask <= 0.001) return half4(0.0);\n" +
+            "    float depthDp = max(0.0, -sd) / density;\n" +
+            "    float2 q = abs(p) - halfSize + float2(r);\n" +
+            "    float2 g = (max(q.x, q.y) > 0.0)\n" +
+            "        ? normalize(max(q, 0.0) + float2(1e-5))\n" +
+            "        : ((q.x > q.y) ? float2(1.0, 0.0) : float2(0.0, 1.0));\n" +
+            "    float2 n = g * float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);\n" +
+            "    // Central slight optical magnification + Glisse curved-bezel outward pull & RGB chromatic split\n" +
+            "    float zoom = 1.0 - 0.055 * lift;\n" +
+            "    float2 basePos = center + p * zoom;\n" +
+            "    float edgeBand = clamp(1.0 - depthDp / 10.5, 0.0, 1.0);\n" +
+            "    float rimCurve = edgeBand * edgeBand * edgeBand;\n" +
+            "    float pullPx = rimCurve * 7.2 * density * lift;\n" +
+            "    float dispPx = rimCurve * 3.8 * density * lift;\n" +
+            "    half4 sR = uContent.eval(basePos - n * (pullPx + dispPx));\n" +
+            "    half4 sG = uContent.eval(basePos - n * pullPx);\n" +
+            "    half4 sB = uContent.eval(basePos - n * max(0.0, pullPx - dispPx * 0.9));\n" +
+            "    half outA = max(sG.a, max(sR.a, sB.a));\n" +
+            "    half3 refracted = half3(sR.r, sG.g, sB.b);\n" +
+            "    half luma = dot(refracted, half3(0.299, 0.587, 0.114));\n" +
+            "    refracted = mix(half3(luma), refracted, half(1.0 + 0.24 * lift));\n" +
+            "    // Clear Liquid Glass dome film + top sheen + bottom caustic\n" +
+            "    float ny = p.y / max(1.0, halfSize.y);\n" +
+            "    float topSheen = clamp(1.0 - (ny + 1.0) * 0.65, 0.0, 1.0);\n" +
+            "    float bottomCaustic = clamp((ny - 0.35) / 0.65, 0.0, 1.0) * clamp(1.0 - depthDp / 9.0, 0.0, 1.0);\n" +
+            "    float bodyA = (dark > 0.5 ? 0.11 : 0.22) * (0.45 + 0.55 * lift);\n" +
+            "    half3 glassRgb = half3(0.95, 0.98, 1.0) * half(bodyA);\n" +
+            "    glassRgb += half3(1.0) * half(topSheen * topSheen * (dark > 0.5 ? 0.12 : 0.20) * lift);\n" +
+            "    glassRgb += half3(0.94, 0.98, 1.0) * half(bottomCaustic * (dark > 0.5 ? 0.11 : 0.17) * lift);\n" +
+            "    glassRgb = mix(glassRgb, half3(uTint.rgb) * half(bodyA + 0.10), half(uTouch.w * (1.0 - lift * 0.78)));\n" +
+            "    // Directional diagonal + horizontal along-rim specular bevel\n" +
+            "    float facing = abs(n.x + n.y);\n" +
+            "    float rimW = 1.5 * sqrt(max(1.0, facing));\n" +
+            "    float diagRim = 0.0;\n" +
+            "    if (depthDp < rimW) {\n" +
+            "        diagRim = pow(min(1.0, facing), 1.35) * (1.0 - pow(depthDp / rimW, 1.5));\n" +
+            "    }\n" +
+            "    float vertRim = 0.0;\n" +
+            "    if (depthDp < 7.0) {\n" +
+            "        float vFace = min(1.0, abs(n.y));\n" +
+            "        float edge = depthDp < 1.35 ? (1.0 - pow(depthDp / 1.35, 1.5)) : 0.0;\n" +
+            "        float inner = 0.28 * exp(-depthDp / 2.2);\n" +
+            "        vertRim = vFace * (edge + inner);\n" +
+            "    }\n" +
+            "    float rim = clamp(diagRim * 0.88 + vertRim * 0.65, 0.0, 1.0) * (0.40 + 0.60 * lift) * (dark > 0.5 ? 0.88 : 0.96);\n" +
+            "    // Subtle iridescent prism along curved glass edge\n" +
+            "    float prismBand = clamp(1.0 - abs(depthDp - 1.6) / 1.9, 0.0, 1.0) * lift;\n" +
+            "    half3 prism = half3(prismBand * max(0.0, -n.x) * 0.18, prismBand * 0.05, prismBand * max(0.0, n.x) * 0.20);\n" +
+            "    // Moving specular bloom under finger\n" +
+            "    float td = length(fragCoord - uTouch.xy) / max(1.0, max(halfSize.x, halfSize.y) * 1.45);\n" +
+            "    float bloom = exp(-td * td * 2.5) * uTouch.z * (dark > 0.5 ? 0.16 : 0.20);\n" +
+            "    float hairline = depthDp < 0.8 ? (1.0 - depthDp / 0.8) * (dark > 0.5 ? 0.34 : 0.42) : 0.0;\n" +
+            "    half3 spec = half3(1.0) * half(rim + hairline + bloom) + prism;\n" +
+            "    float glassA = clamp(bodyA + rim * 0.62 + hairline + bloom, 0.0, 0.96);\n" +
+            "    float contentMix = smoothstep(0.02, 0.18, lift);\n" +
+            "    half3 finalRgb = refracted * half(contentMix) + glassRgb * half(1.0 - outA * contentMix * 0.40) + spec;\n" +
+            "    half finalA = clamp(max(outA * half(contentMix), half(glassA)), half(0.0), half(1.0));\n" +
+            "    return half4(finalRgb * half(mask), finalA * half(mask));\n" +
+            "}\n";
+
+        private final float density;
+        private final boolean dark;
+        private final Kind kind;
+        private final int activeInk;
+        private final int inactiveInk;
+
+        private float growXDp;
+        private float growYDp;
+        private float cornerRadiusDp = 999f;
+        private int restingWellColor;
+        private int restingWellTint = Color.TRANSPARENT;
+        private long commitDelayMs = 0L;
+
+        private OnSelectListener onSelect;
+        private HoverStyler hoverStyler;
+
+        private int selectedIndex = -1;
+        private int hoverIndex = -1;
+        private boolean initialized = false;
+        private boolean scheduled = false;
+        private long lastFrameNanos = 0L;
+
+        private final SpringMath.State slideX = new SpringMath.State(0f);
+        private final SpringMath.State lensW = new SpringMath.State(0f);
+        private final SpringMath.State lift = new SpringMath.State(0f);
+        private float slideK = LensMath.REST_SLIDE_K;
+        private float slideC = LensMath.REST_SLIDE_C;
+        private float liftK = LensMath.REST_LIFT_K;
+        private float liftC = LensMath.REST_LIFT_C;
+
+        private boolean gestureActive = false;
+        private boolean dragging = false;
+        private float downRawX = 0f;
+        private float downLocalX = 0f;
+        private float downLocalY = 0f;
+        private float anchorCenterX = 0f;
+        private int pressedIndex = -1;
+        private float touchLocalX = 0f;
+        private float touchLocalY = 0f;
+        private float lastRawX = 0f;
+
+        private float[] centers = new float[0];
+        private float[] widths = new float[0];
+
+        private final RectF wellRect = new RectF();
+        private final RectF lensRect = new RectF();
+        private final Path lensPath = new Path();
+        private final Paint wellPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint wellRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint lensPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fallbackGlassPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fallbackRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint chromaRedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint chromaCyanPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        private Bitmap childSnapshot;
+        private Canvas snapshotCanvas;
+        private BitmapShader snapshotShader;
+        private boolean snapshotDirty = true;
+        private Object runtimeShader;
+        private Runnable pendingCommit;
+
+        LensBar(Context context, boolean dark, Kind kind, int activeInk, int inactiveInk) {
+            super(context);
+            this.density = context.getResources().getDisplayMetrics().density;
+            this.dark = dark;
+            this.kind = kind;
+            this.activeInk = activeInk;
+            this.inactiveInk = inactiveInk;
+
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            setClipToPadding(false);
+
+            switch (kind) {
+                case TAB_BAR -> {
+                    growXDp = 22f;
+                    growYDp = 14f;
+                    restingWellColor = dark ? Color.argb(46, 255, 255, 255) : Color.argb(232, 255, 255, 255);
+                }
+                case DATE_RAIL -> {
+                    growXDp = 10f;
+                    growYDp = 9f;
+                    cornerRadiusDp = 15f;
+                    restingWellColor = dark ? Color.argb(214, 0, 145, 255) : Color.argb(226, 0, 136, 255);
+                }
+                case PILL_STRIP -> {
+                    growXDp = 14f;
+                    growYDp = 10f;
+                    restingWellColor = dark ? Color.argb(214, 0, 145, 255) : Color.argb(226, 0, 136, 255);
+                }
+                default -> { // SEGMENTED
+                    growXDp = 14f;
+                    growYDp = 10f;
+                    restingWellColor = dark ? Color.argb(56, 255, 255, 255) : Color.argb(242, 255, 255, 255);
+                }
+            }
+
+            wellRimPaint.setStyle(Paint.Style.STROKE);
+            wellRimPaint.setStrokeWidth(Math.max(1f, 1.15f * density));
+            fallbackRimPaint.setStyle(Paint.Style.STROKE);
+            fallbackRimPaint.setStrokeWidth(Math.max(1f, 1.35f * density));
+            chromaRedPaint.setColorFilter(new PorterDuffColorFilter(Color.argb(115, 255, 70, 90), PorterDuff.Mode.SRC_ATOP));
+            chromaCyanPaint.setColorFilter(new PorterDuffColorFilter(Color.argb(115, 55, 215, 255), PorterDuff.Mode.SRC_ATOP));
+        }
+
+        void setOnSelect(OnSelectListener listener) { this.onSelect = listener; }
+        void setHoverStyler(HoverStyler styler) { this.hoverStyler = styler; }
+        void setCommitDelayMs(long delayMs) { this.commitDelayMs = Math.max(0L, delayMs); }
+        void setCornerRadiusDp(float dp) { this.cornerRadiusDp = dp; invalidate(); }
+
+        void setRestingWellColor(int fillColor, int tintColor) {
+            this.restingWellColor = fillColor;
+            this.restingWellTint = tintColor;
+            invalidate();
+        }
+
+        void setSelectedIndex(int index, boolean animate) {
+            if (index < 0) {
+                selectedIndex = -1;
+                hoverIndex = -1;
+                invalidate();
+                return;
+            }
+            selectedIndex = index;
+            if (!gestureActive) {
+                setHoverIndex(index, false);
+                syncGeometry();
+                if (index < centers.length) {
+                    if (!animate || !initialized) {
+                        slideX.value = slideX.target = centers[index];
+                        slideX.velocity = 0f;
+                        lensW.value = lensW.target = widths[index];
+                        lensW.velocity = 0f;
+                        initialized = true;
+                        invalidate();
+                    } else {
+                        slideK = LensMath.REST_SLIDE_K;
+                        slideC = LensMath.REST_SLIDE_C;
+                        slideX.target = centers[index];
+                        lensW.target = widths[index];
+                        startFrames();
+                    }
+                }
+            }
+        }
+
+        void markSnapshotDirty() {
+            snapshotDirty = true;
+            invalidate();
+        }
+
+        @Override
+        public void addView(View child, int index, ViewGroup.LayoutParams params) {
+            super.addView(child, index, params);
+            if (kind == Kind.SEGMENTED) {
+                child.setBackground(null);
+                child.setElevation(0f);
+            }
+            snapshotDirty = true;
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            ViewParent p = getParent();
+            for (int depth = 0; depth < 2 && p instanceof ViewGroup vg; depth++) {
+                vg.setClipChildren(false);
+                vg.setClipToPadding(false);
+                if (depth == 0 && vg instanceof android.widget.HorizontalScrollView) {
+                    int minV = Math.round(6f * density);
+                    if (vg.getPaddingTop() < minV || vg.getPaddingBottom() < minV) {
+                        vg.setPadding(
+                            vg.getPaddingLeft(),
+                            Math.max(minV, vg.getPaddingTop()),
+                            vg.getPaddingRight(),
+                            Math.max(minV, vg.getPaddingBottom()));
+                    }
+                }
+                p = vg.getParent();
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            if (pendingCommit != null) {
+                removeCallbacks(pendingCommit);
+                pendingCommit = null;
+            }
+            if (scheduled) {
+                Choreographer.getInstance().removeFrameCallback(this);
+                scheduled = false;
+            }
+            releaseSnapshot();
+            super.onDetachedFromWindow();
+        }
+
+        private void releaseSnapshot() {
+            if (childSnapshot != null) {
+                childSnapshot.recycle();
+                childSnapshot = null;
+            }
+            snapshotCanvas = null;
+            snapshotShader = null;
+            snapshotDirty = true;
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w != oldw || h != oldh) {
+                releaseSnapshot();
+            }
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            syncGeometry();
+            if (selectedIndex < 0) {
+                // Auto-detect initial selected child for callers using ui.segmentedTrack() + ui.tab()
+                for (int i = 0; i < getChildCount(); i++) {
+                    if (getChildAt(i).isSelected()) {
+                        selectedIndex = i;
+                        break;
+                    }
+                }
+            }
+            if (selectedIndex >= 0 && selectedIndex < centers.length && !gestureActive) {
+                if (!initialized) {
+                    slideX.value = slideX.target = centers[selectedIndex];
+                    slideX.velocity = 0f;
+                    lensW.value = lensW.target = widths[selectedIndex];
+                    lensW.velocity = 0f;
+                    initialized = true;
+                    hoverIndex = selectedIndex;
+                } else if (changed && slideX.settled()) {
+                    slideX.value = slideX.target = centers[selectedIndex];
+                    lensW.value = lensW.target = widths[selectedIndex];
+                }
+            }
+            snapshotDirty = true;
+        }
+
+        private void syncGeometry() {
+            int count = getChildCount();
+            if (centers.length != count) {
+                centers = new float[count];
+                widths = new float[count];
+            }
+            for (int i = 0; i < count; i++) {
+                View child = getChildAt(i);
+                centers[i] = (child.getLeft() + child.getRight()) * 0.5f;
+                widths[i] = Math.max(1f, child.getWidth());
+            }
+        }
+
+        private int indexAt(float x) {
+            syncGeometry();
+            int count = getChildCount();
+            if (count == 0) return -1;
+            for (int i = 0; i < count; i++) {
+                View c = getChildAt(i);
+                if (x >= c.getLeft() && x <= c.getRight()) return i;
+            }
+            return LensMath.nearestIndex(x, centers);
+        }
+
+        private void setHoverIndex(int next, boolean haptic) {
+            if (next == hoverIndex || next < 0 || next >= getChildCount()) return;
+            int prev = hoverIndex;
+            hoverIndex = next;
+            if (haptic) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+            if (hoverStyler != null) {
+                if (prev >= 0 && prev < getChildCount()) hoverStyler.style(prev, getChildAt(prev), false);
+                hoverStyler.style(next, getChildAt(next), true);
+            } else {
+                // Default styler for ui.segmentedTrack() + ui.tab()
+                for (int i = 0; i < getChildCount(); i++) {
+                    View c = getChildAt(i);
+                    if (c instanceof TextView tv) {
+                        boolean on = i == next;
+                        tv.setTextColor(on ? activeInk : inactiveInk);
+                        tv.setTypeface(tv.getTypeface(), on ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+                    }
+                }
+            }
+            snapshotDirty = true;
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            // Intercept touches so dragging freely anywhere across the bar moves the top-layer glass lens.
+            // TalkBack / programmatic child.performClick() still work directly on child views.
+            return getChildCount() > 0;
+        }
+
+        @Override
+        public boolean performClick() {
+            return super.performClick();
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (getChildCount() == 0) return false;
+            syncGeometry();
+            if (centers.length == 0) return false;
+
+            int action = ev.getActionMasked();
+            float localX = ev.getX();
+            float localY = ev.getY();
+            float rawX = ev.getRawX();
+
+            switch (action) {
+                case MotionEvent.ACTION_DOWN -> {
+                    if (pendingCommit != null) {
+                        removeCallbacks(pendingCommit);
+                        pendingCommit = null;
+                    }
+                    gestureActive = true;
+                    dragging = false;
+                    downRawX = rawX;
+                    lastRawX = rawX;
+                    downLocalX = localX;
+                    downLocalY = localY;
+                    touchLocalX = localX;
+                    touchLocalY = localY;
+                    pressedIndex = indexAt(localX);
+                    if (pressedIndex < 0) pressedIndex = Math.max(0, selectedIndex);
+
+                    anchorCenterX = centers[pressedIndex];
+                    // Prevent ScrollView / HorizontalScrollView from stealing the glass hood drag
+                    ViewParent parent = getParent();
+                    if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
+
+                    slideK = LensMath.DRAG_SLIDE_K;
+                    slideC = LensMath.DRAG_SLIDE_C;
+                    liftK = LensMath.DRAG_LIFT_K;
+                    liftC = LensMath.DRAG_LIFT_C;
+
+                    if (!initialized) {
+                        slideX.value = anchorCenterX;
+                        lensW.value = widths[pressedIndex];
+                        initialized = true;
+                    }
+                    slideX.target = anchorCenterX;
+                    lensW.target = widths[pressedIndex];
+                    lift.target = 1f;
+                    setHoverIndex(pressedIndex, false);
+                    updateBackgroundTouch(localX, localY, 1f);
+                    startFrames();
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (!gestureActive) return false;
+                    float dxRaw = rawX - downRawX;
+                    if (!dragging && Math.abs(dxRaw) > 6f * density) {
+                        dragging = true;
+                    }
+                    touchLocalX = localX;
+                    touchLocalY = localY;
+                    if (dragging) {
+                        // Auto-scroll parent HorizontalScrollView smoothly when dragging near its viewport edges
+                        autoScrollParentIfNeeded(rawX);
+                        // localX already includes any HorizontalScrollView scroll offset for 1:1 finger tracking
+                        float fingerTarget = LensMath.clampCenter(
+                            anchorCenterX + (localX - downLocalX),
+                            centers[0], centers[centers.length - 1], 10f * density);
+                        slideX.target = fingerTarget;
+                        lensW.target = LensMath.interpolateWidth(fingerTarget, centers, widths);
+                        int nearest = LensMath.nearestIndex(fingerTarget, centers);
+                        setHoverIndex(nearest, true);
+                    }
+                    lastRawX = rawX;
+                    updateBackgroundTouch(localX, localY, 1f);
+                    startFrames();
+                    return true;
+                }
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!gestureActive) return false;
+                    boolean up = action == MotionEvent.ACTION_UP;
+                    boolean wasDragging = dragging;
+                    gestureActive = false;
+                    dragging = false;
+
+                    float finalCenter = wasDragging
+                        ? LensMath.clampCenter(anchorCenterX + (localX - downLocalX), centers[0], centers[centers.length - 1], 0f)
+                        : (pressedIndex >= 0 && pressedIndex < centers.length ? centers[pressedIndex] : slideX.value);
+                    int targetIdx = wasDragging ? LensMath.nearestIndex(finalCenter, centers) : pressedIndex;
+                    if (targetIdx < 0 || targetIdx >= centers.length) targetIdx = Math.max(0, selectedIndex);
+
+                    boolean nearVertically = localY >= -28f * density && localY <= getHeight() + 28f * density;
+                    boolean commit = up && (wasDragging || nearVertically);
+                    int snapIdx = commit ? targetIdx : Math.max(0, selectedIndex);
+
+                    slideK = LensMath.REST_SLIDE_K;
+                    slideC = LensMath.REST_SLIDE_C;
+                    liftK = LensMath.REST_LIFT_K;
+                    liftC = LensMath.REST_LIFT_C;
+                    slideX.target = centers[snapIdx];
+                    lensW.target = widths[snapIdx];
+                    lift.target = 0f;
+                    setHoverIndex(snapIdx, false);
+                    updateBackgroundTouch(localX, localY, 0f);
+                    startFrames();
+
+                    if (commit) {
+                        int chosen = snapIdx;
+                        boolean changed = chosen != selectedIndex;
+                        selectedIndex = chosen;
+                        performClick();
+                        Runnable fire = () -> {
+                            pendingCommit = null;
+                            if (!isAttachedToWindow()) return;
+                            if (onSelect != null) {
+                                onSelect.onSelect(chosen);
+                            } else if (chosen >= 0 && chosen < getChildCount()) {
+                                getChildAt(chosen).performClick();
+                            }
+                        };
+                        if (commitDelayMs > 0L && (changed || wasDragging)) {
+                            pendingCommit = fire;
+                            postDelayed(fire, commitDelayMs);
+                        } else {
+                            fire.run();
+                        }
+                    }
+                    return true;
+                }
+            }
+            return super.onTouchEvent(ev);
+        }
+
+        private void autoScrollParentIfNeeded(float rawX) {
+            ViewParent p = getParent();
+            if (!(p instanceof HorizontalScrollView hsv)) return;
+            int[] loc = new int[2];
+            hsv.getLocationOnScreen(loc);
+            float relX = rawX - loc[0];
+            float edge = 42f * density;
+            int step = Math.round(10f * density);
+            if (relX < edge && hsv.canScrollHorizontally(-1)) {
+                hsv.scrollBy(-step, 0);
+            } else if (relX > hsv.getWidth() - edge && hsv.canScrollHorizontally(1)) {
+                hsv.scrollBy(step, 0);
+            }
+        }
+
+        private void updateBackgroundTouch(float x, float y, float active) {
+            Drawable bg = getBackground();
+            if (bg instanceof GlassDrawable gd) {
+                gd.setTouchLight(x, y, active);
+            }
+        }
+
+        private void startFrames() {
+            if (!scheduled && isAttachedToWindow()) {
+                scheduled = true;
+                lastFrameNanos = System.nanoTime();
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        }
+
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            scheduled = false;
+            if (!isAttachedToWindow()) return;
+            float dt = Math.min(0.05f, Math.max(0.001f, (frameTimeNanos - lastFrameNanos) / 1_000_000_000f));
+            lastFrameNanos = frameTimeNanos;
+
+            SpringMath.advance(slideX, dt, slideK, slideC);
+            SpringMath.advance(lensW, dt, LensMath.WIDTH_K, LensMath.WIDTH_C);
+            SpringMath.advance(lift, dt, liftK, liftC);
+
+            // Auto-scroll smoothly while holding finger near HorizontalScrollView edge
+            if (gestureActive && dragging) {
+                autoScrollParentIfNeeded(lastRawX);
+            }
+
+            invalidate();
+            if (!slideX.settled() || !lensW.settled() || !lift.settled() || gestureActive) {
+                scheduled = true;
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        }
+
+        private void computeLensRect(RectF out, float liftVal) {
+            float h = Math.max(1f, getHeight() - getPaddingTop() - getPaddingBottom());
+            float cy = getPaddingTop() + h * 0.5f;
+            float velStretch = Math.min(12f * density, Math.abs(slideX.velocity) * 0.0045f) * liftVal;
+            float w = Math.max(24f * density, lensW.value) + growXDp * density * liftVal + velStretch;
+            float lh = h + growYDp * density * liftVal;
+            out.set(slideX.value - w * 0.5f, cy - lh * 0.5f, slideX.value + w * 0.5f, cy + lh * 0.5f);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (!initialized || selectedIndex < 0 || getChildCount() == 0) return;
+
+            float liftVal = Math.max(0f, Math.min(1f, lift.value));
+            // Resting selection well behind items (fades smoothly into top-layer clear lens as lift -> UNDER_THRESHOLD)
+            float restAlpha = Math.max(0f, Math.min(1f, 1f - liftVal / LensMath.UNDER_THRESHOLD));
+            if (restAlpha > 0.01f) {
+                computeLensRect(wellRect, liftVal * 0.25f);
+                float r = Math.min(cornerRadiusDp * density, Math.min(wellRect.width(), wellRect.height()) * 0.5f);
+                wellPaint.setColor(restingWellColor);
+                wellPaint.setAlpha(Math.round(Color.alpha(restingWellColor) * restAlpha));
+                canvas.drawRoundRect(wellRect, r, r, wellPaint);
+
+                int rimBase = dark ? Color.argb(92, 255, 255, 255) : Color.argb(170, 255, 255, 255);
+                wellRimPaint.setShader(new LinearGradient(
+                    wellRect.left, wellRect.top, wellRect.left, wellRect.bottom,
+                    new int[]{
+                        Color.argb(Math.round(Color.alpha(rimBase) * restAlpha), 255, 255, 255),
+                        Color.argb(Math.round(Color.alpha(rimBase) * 0.16f * restAlpha), 255, 255, 255),
+                        Color.argb(Math.round(Color.alpha(rimBase) * 0.65f * restAlpha), 255, 255, 255)
+                    },
+                    new float[]{0f, 0.5f, 1f},
+                    Shader.TileMode.CLAMP));
+                canvas.drawRoundRect(wellRect, r, r, wellRimPaint);
+            }
+        }
+
+        private void ensureChildSnapshot() {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            if (childSnapshot == null || childSnapshot.getWidth() != w || childSnapshot.getHeight() != h) {
+                releaseSnapshot();
+                childSnapshot = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                snapshotCanvas = new Canvas(childSnapshot);
+                snapshotShader = new BitmapShader(childSnapshot, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                snapshotDirty = true;
+            }
+            if (snapshotDirty) {
+                snapshotDirty = false;
+                childSnapshot.eraseColor(Color.TRANSPARENT);
+                super.dispatchDraw(snapshotCanvas);
+            }
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            if (!initialized || selectedIndex < 0 || getChildCount() == 0) {
+                super.dispatchDraw(canvas);
+                return;
+            }
+
+            float liftVal = Math.max(0f, Math.min(1f, lift.value));
+            if (liftVal <= 0.015f) {
+                // At rest: draw children normally, no offscreen bitmap work needed
+                super.dispatchDraw(canvas);
+                return;
+            }
+
+            // Lifted clear Liquid Glass lens ("顶层透明罩子"):
+            // 1) Capture children into lightweight bitmap for optical refraction & RGB dispersion
+            ensureChildSnapshot();
+
+            // 2) Compute expanded lens capsule (protrudes above & below bar edges just like glisse!)
+            computeLensRect(lensRect, liftVal);
+            float r = Math.min(cornerRadiusDp * density, Math.min(lensRect.width(), lensRect.height()) * 0.5f);
+            lensPath.reset();
+            lensPath.addRoundRect(lensRect, r, r, Path.Direction.CW);
+
+            // 3) Draw children OUTSIDE the lens capsule so there is zero double-vision under the refracted glass
+            canvas.save();
+            canvas.clipOutPath(lensPath);
+            super.dispatchDraw(canvas);
+            canvas.restore();
+
+            // 4) Soft floating drop shadow underneath the lifted glass droplet
+            shadowPaint.setColor(Color.argb(Math.round((dark ? 30 : 20) * liftVal), 0, 0, 0));
+            shadowPaint.setShadowLayer(
+                11f * density * liftVal,
+                0f,
+                6f * density * liftVal,
+                Color.argb(Math.round((dark ? 88 : 58) * liftVal), 0, 0, 0));
+            canvas.drawRoundRect(lensRect, r, r, shadowPaint);
+
+            // 5) Draw top-layer transparent refracting optical glass droplet
+            if (Build.VERSION.SDK_INT >= 33 && snapshotShader != null) {
+                drawAgslLens(canvas, lensRect, r, liftVal);
+            } else {
+                drawFallbackLens(canvas, lensRect, r, liftVal);
+            }
+        }
+
+        private void drawAgslLens(Canvas canvas, RectF rect, float radius, float liftVal) {
+            if (Build.VERSION.SDK_INT < 33) return;
+            try {
+                if (runtimeShader == null) {
+                    runtimeShader = new RuntimeShader(LENS_REFRACT_AGSL);
+                }
+                RuntimeShader sh = (RuntimeShader) runtimeShader;
+                sh.setInputShader("uContent", snapshotShader);
+                sh.setFloatUniform("uLensRect", rect.left, rect.top, rect.right, rect.bottom);
+                sh.setFloatUniform("uParams", radius, density, liftVal, dark ? 1f : 0f);
+                float tintStrength = restingWellTint == Color.TRANSPARENT ? 0f : 0.45f;
+                sh.setFloatUniform("uTouch", touchLocalX, touchLocalY, gestureActive ? 1f : liftVal, tintStrength);
+                int t = restingWellTint == Color.TRANSPARENT ? restingWellColor : restingWellTint;
+                sh.setFloatUniform("uTint", Color.red(t) / 255f, Color.green(t) / 255f, Color.blue(t) / 255f, Color.alpha(t) / 255f);
+                lensPaint.setShader(sh);
+                canvas.drawRect(
+                    rect.left - 2f * density,
+                    rect.top - 2f * density,
+                    rect.right + 2f * density,
+                    rect.bottom + 2f * density,
+                    lensPaint);
+            } catch (RuntimeException ignored) {
+                drawFallbackLens(canvas, rect, radius, liftVal);
+            }
+        }
+
+        private void drawFallbackLens(Canvas canvas, RectF rect, float radius, float liftVal) {
+            canvas.save();
+            canvas.clipPath(lensPath);
+            if (childSnapshot != null) {
+                float cx = rect.centerX();
+                float cy = rect.centerY();
+                float zoom = 1f + 0.055f * liftVal;
+                float chromaOffset = 2.0f * density * liftVal;
+
+                // Subtle chromatic RGB rim dispersion passes
+                canvas.save();
+                canvas.scale(zoom, zoom, cx, cy);
+                canvas.drawBitmap(childSnapshot, -chromaOffset, 0f, chromaRedPaint);
+                canvas.drawBitmap(childSnapshot, chromaOffset, 0f, chromaCyanPaint);
+                canvas.drawBitmap(childSnapshot, 0f, 0f, null);
+                canvas.restore();
+            }
+
+            // Clear optical dome gradient sheen
+            fallbackGlassPaint.setShader(new LinearGradient(
+                rect.left, rect.top, rect.left, rect.bottom,
+                new int[]{
+                    Color.argb(Math.round((dark ? 58 : 96) * liftVal), 255, 255, 255),
+                    Color.argb(Math.round((dark ? 18 : 34) * liftVal), 255, 255, 255),
+                    Color.argb(Math.round((dark ? 44 : 74) * liftVal), 240, 248, 255)
+                },
+                new float[]{0f, 0.45f, 1f},
+                Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, radius, radius, fallbackGlassPaint);
+            canvas.restore();
+
+            // Crisp Fresnel specular glass rim
+            fallbackRimPaint.setShader(new LinearGradient(
+                rect.left, rect.top, rect.right, rect.bottom,
+                new int[]{
+                    Color.argb(Math.round((dark ? 225 : 245) * liftVal), 255, 255, 255),
+                    Color.argb(Math.round((dark ? 58 : 85) * liftVal), 255, 255, 255),
+                    Color.argb(Math.round((dark ? 180 : 210) * liftVal), 240, 248, 255)
+                },
+                new float[]{0f, 0.5f, 1f},
+                Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, radius, radius, fallbackRimPaint);
         }
     }
 }

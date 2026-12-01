@@ -1,3 +1,11 @@
+# N1ghtScore 4.17.1 发布构建（2026-12-01）
+
+- 版本 `4.17.1` / versionCode `68`，包名 `cn.myscore.app`，minSdk 28 / targetSdk 35。发布标签 `v4.17.1` 指向 `28dbcc245fc5566a9692b0f21382c0d80e7fdc59`。
+- `MyScore-4.17.1.apk` 共 1,631,841 字节，SHA-256 为 `6ffbfe0cd94a66466cba75dd12e25fe0393abfacdbe6fa50fcd0c9ce8f744f8b`。沿用 4.17.0 的 debug 签名，证书 SHA-256 为 `e363b1a345efd722269f345ef515f36ad8fc02919134ad08c6d2e79899c35646`。
+- [GitHub Release v4.17.1](https://github.com/n1ght-ow/myscore/releases/tag/v4.17.1) 已设为最新正式版。重新下载 APK 和校验文件，核对下载字节、校验文件和 GitHub 附件 digest 均与本地一致。发布产物位于忽略目录 `artifacts/release-4.17.1/`。
+- Clean 构建、304 项 JVM 单测、Lint 和原生 `PullRefreshInstrumentation` 均通过。Lint 为 0 错误 / 51 条警告。
+- API 35 手机模拟器从官方 (4.17.0) APK 覆盖升级，首次安装时间保持一致。设备上的 `base.apk` 与发布附件 SHA-256 一致，升级后的冷启动通过。真机和平板未验收，应用内系统安装确认未执行。
+
 # 手机三页弹性下拉刷新（2026-12-01，本地调试）
 
 - API 35 手机模拟器，1080 × 2400 / 420 dpi。赛程、排名、设置三个滚动视口均从 y=136 px 开始，系统安全区下方直接接正文。三页实测下拉及刷新，分别通过赛程与设置的数据源读取日志、英超榜缓存获取时间更新确认完成。

@@ -1,3 +1,11 @@
+# N1ghtScore 4.17.0 发布构建（2026-12-01）
+
+- 版本 `4.17.0` / versionCode `67`，包名 `cn.myscore.app`，minSdk 28 / targetSdk 35。发布标签 `v4.17.0` 指向 `58948ba975f5b0eed642cae687eac8cc99621950`。
+- `MyScore-4.17.0.apk` 共 1,629,505 字节，SHA-256 为 `c1411501b3e36dc7ee3f2257aa20286b61f9be9b76e3d0efedf5c5176ddb1878`。沿用 4.16.1 的 debug 安装签名，证书 SHA-256 为 `e363b1a345efd722269f345ef515f36ad8fc02919134ad08c6d2e79899c35646`。
+- [GitHub Release v4.17.0](https://github.com/n1ght-ow/myscore/releases/tag/v4.17.0) 已设为最新正式发布。重新下载 APK 与校验文件，核对下载字节、校验文件和 GitHub 附件 digest 均与本地一致。构建、校验文件、发布说明和升级截图位于忽略目录 `artifacts/release-4.17.0/`。
+- Clean 构建通过。304 项 JVM 单测均通过，Lint 0 错误 / 51 条警告，调试 APK 与测试 APK 均构建成功。
+- API 35 手机模拟器（1080 × 2400 / 420 dpi）从已安装的 4.16.1 覆盖升级到 4.17.0，首次安装时间保持一致，安装后的 base.apk 哈希与发布包一致。冷启动后原生 UI 树确认赛程首页已渲染。真机、全路由及系统安装确认未验收。
+
 # 胶囊玻璃绘制与足球筛选（2026-12-01，本地调试）
 
 - 参考 Glisse 的 [光学着色器](https://github.com/0kzh/glisse/blob/e48f8d1481db2c347a898e1480d358168e4f9db6/src/internal/optics.ts) 和 [标签胶囊](https://github.com/0kzh/glisse/blob/e48f8d1481db2c347a898e1480d358168e4f9db6/src/internal/segments.tsx)。原生绘制将底板与抬升层分开，按下时仅采样胶囊覆盖区，折射集中在弧边。

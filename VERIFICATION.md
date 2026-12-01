@@ -1,7 +1,8 @@
 # N1ghtScore 4.17.2 发布构建（2026-12-01）
 
-- 版本 `4.17.2` / versionCode `69`，包名 `cn.myscore.app`，minSdk 28 / targetSdk 35。
+- 版本 `4.17.2` / versionCode `69`，包名 `cn.myscore.app`，minSdk 28 / targetSdk 35。发布标签 `v4.17.2` 指向 `3d1cbfa4443644824c0f8bff0d3f44d9c03a0333`。
 - `MyScore-4.17.2.apk` 共 1,627,125 字节，SHA-256 为 `27ddcb19203a10b04f1ae90febd89d0916674ab1f93213ba947c8aca64d11ea6`。沿用 4.17.1 的 debug 安装签名，证书 SHA-256 为 `e363b1a345efd722269f345ef515f36ad8fc02919134ad08c6d2e79899c35646`。
+- [GitHub Release v4.17.2](https://github.com/n1ght-ow/myscore/releases/tag/v4.17.2) 已设为最新正式版。重新下载 APK 和校验文件，核对下载字节、校验文件和 GitHub 附件 digest 均与本地一致。发布产物位于忽略目录 `artifacts/release-4.17.2/`。
 - Clean 构建、304 项 JVM 单测、Lint 和原生 `PullRefreshInstrumentation` 均通过。Lint 为 0 错误 / 51 条警告，调试 APK 与 Android 测试 APK 均构建成功。
 - API 35 手机模拟器从官方 4.17.1 APK 覆盖升级，首次安装时间保持不变。设备上的 `base.apk` 与发布包 SHA-256 一致，升级后的冷启动通过。真机、真实弱网和应用内系统安装确认未执行。
 

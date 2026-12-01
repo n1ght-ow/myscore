@@ -75,6 +75,13 @@ public final class PullRefreshInstrumentation extends Instrumentation {
         layout.finishRefresh();
         check(!layout.isRefreshing(), "completion releases the refresh state");
         scroll.scrollTo(0, 0);
+        layout.setRefreshEnabled(false);
+        pull(layout, ui, x, y, MotionEvent.ACTION_UP);
+        check(requests[0] == 1 && !layout.isRefreshing(), "a locked operation cannot be refreshed");
+        check(scroll.createAccessibilityNodeInfo().getActionList().stream()
+            .noneMatch(action -> "Refresh".equals(action.getLabel())), "the locked operation hides the refresh action");
+        layout.setRefreshEnabled(true);
+        scroll.scrollTo(0, 0);
         for (var action : scroll.createAccessibilityNodeInfo().getActionList()) {
             if ("Refresh".equals(action.getLabel())) {
                 check(scroll.performAccessibilityAction(action.getId(), null) && requests[0] == 2,

@@ -46,7 +46,7 @@ public final class Cs2EventActivity extends Activity {
     private LinearLayout body, phases, content;
     private TextView eventPicker, source, eventDates;
     private View eventChevron, eventControl;
-    private FrameLayout refresh;
+    private PullRefreshLayout pullRefresh;
     private LocalDate day;
     private Cs2Tournament.Event event;
     private List<Cs2Tournament.Event> catalog = List.of();
@@ -99,17 +99,6 @@ public final class Cs2EventActivity extends Activity {
             return insets;
         });
         root.requestApplyInsets();
-        LinearLayout bar = ui.row();
-        bar.setPaddingRelative(ui.dp(4), 0, ui.dp(4), 0);
-        bar.addView(action("back", "Back", this::finish));
-        TextView title = Ui.singleLine(ui.text("Tournaments", 15, ui.muted, true));
-        bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        refresh = action("refresh", "Refresh tournament", () -> {
-            if (event == null) loadCatalog();
-            else loadGraph();
-        });
-        bar.addView(refresh);
-        root.addView(bar);
         scroll = new ScrollView(this);
         FrameLayout reading = new FrameLayout(this);
         body = new LinearLayout(this) {
@@ -141,8 +130,6 @@ public final class Cs2EventActivity extends Activity {
         picker.addView(topBadgeRow);
         ui.gap(picker, 6);
         eventPicker = ui.display("Choose a tournament", 22, ui.text);
-        eventPicker.setMaxLines(2);
-        eventPicker.setEllipsize(android.text.TextUtils.TruncateAt.END);
         eventPicker.setAccessibilityHeading(true);
         picker.addView(eventPicker, new LinearLayout.LayoutParams(-1, -2));
         ui.gap(picker, 4);
@@ -156,27 +143,16 @@ public final class Cs2EventActivity extends Activity {
         content = ui.column();
         body.addView(content, new LinearLayout.LayoutParams(-1, -2));
         ui.gap(body, 20);
-        source = Ui.singleLine(ui.text("", 11, ui.dim, false));
+        source = ui.text("", 11, ui.dim, false);
         source.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         body.addView(source);
         reading.addView(body, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         scroll.addView(reading, new ScrollView.LayoutParams(-1, -2));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-    }
-
-    private FrameLayout action(String icon, String label, Runnable run) {
-        FrameLayout action = new FrameLayout(this);
-        action.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        FrameLayout circle = new FrameLayout(this);
-        circle.setBackground(ui.glassIconBg(Ui.PILL_RADIUS));
-        circle.addView(new Ui.Icon(this, icon, ui.text), new FrameLayout.LayoutParams(ui.dp(19), ui.dp(19), Gravity.CENTER));
-        action.addView(circle, new FrameLayout.LayoutParams(ui.dp(40), ui.dp(40), Gravity.CENTER));
-        LiquidGlass.attachPress(action, true);
-        action.setContentDescription(label);
-        action.setTooltipText(label);
-        action.setFocusable(true);
-        action.setOnClickListener(view -> run.run());
-        return action;
+        pullRefresh = new PullRefreshLayout(ui, scroll, "Refresh tournament", () -> {
+            if (event == null) loadCatalog();
+            else loadGraph();
+        });
+        root.addView(pullRefresh, new LinearLayout.LayoutParams(-1, 0, 1));
     }
 
     private void loadCatalog() {
@@ -388,13 +364,12 @@ public final class Cs2EventActivity extends Activity {
         eventDates.setText(dates);
         eventDates.setVisibility(dates.isBlank() ? View.GONE : View.VISIBLE);
         boolean busy = graphRequest != null || (event == null && catalogRequest != null);
-        refresh.setEnabled(!busy);
-        refresh.setAlpha(busy ? .45f : 1f);
+        if (!busy) pullRefresh.finishRefresh();
         source.setTextColor(graphFailed || catalogFailed && event == null ? ui.error : ui.muted);
         if (event == null) {
-            source.setText(busy ? "Loading tournaments…" : catalogFailed ? "Could not load tournaments. Try refreshing." : "No tournaments from the source.");
+            source.setText(busy ? "Loading tournaments…" : catalogFailed ? "Could not load tournaments. Pull down from the top to retry." : "No tournaments from the source.");
         } else if (displayed == null) {
-            source.setText(graphFailed ? "Could not load the tournament. Try refreshing." : "Loading tournament…");
+            source.setText(graphFailed ? "Could not load the tournament. Pull down from the top to retry." : "Loading tournament…");
         } else {
             String updated = Formats.instant(displayed.fetched(), "MMM d, HH:mm", "");
             String meta = "5EPlay · Updated " + updated

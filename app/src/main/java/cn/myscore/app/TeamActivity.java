@@ -36,9 +36,11 @@ public final class TeamActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private LinearLayout root;
     private ScoreList list;
+    private PullRefreshLayout pullRefresh, padUpcomingRefresh, padFinishedRefresh;
     private TeamScheduleAdapter adapter;
     private TextView status,error;
     private LinearLayout filterTrack;
+    private View filterStrip;
     private LinearLayout formStrip;
     private LinearLayout padFormStrip;
     private String filter="upcoming";
@@ -76,7 +78,18 @@ public final class TeamActivity extends Activity {
             team=null;
         }
         if(team==null||!team.usable()){finish();return;}
-        if(saved!=null){pendingPosition=saved.getInt("position",-1);pendingPadUpcoming=saved.getInt("pad_upcoming",-1);pendingPadFinished=saved.getInt("pad_finished",-1);filter=saved.getString("filter","all");String pending=saved.getString("pending_subscription","");if(!pending.isEmpty())try{pendingSubscription=Match.fromJson(new JSONObject(pending));}catch(Exception ignored){pendingSubscription=null;}}
+        if(saved!=null){
+            pendingPosition=saved.getInt("position",-1);
+            pendingPadUpcoming=saved.getInt("pad_upcoming",-1);
+            pendingPadFinished=saved.getInt("pad_finished",-1);
+            if(!saved.getBoolean("position_includes_header")){
+                if(pendingPosition>0)pendingPosition++;
+                if(pendingPadFinished>0)pendingPadFinished++;
+            }
+            filter=saved.getString("filter","all");
+            String pending=saved.getString("pending_subscription","");
+            if(!pending.isEmpty())try{pendingSubscription=Match.fromJson(new JSONObject(pending));}catch(Exception ignored){pendingSubscription=null;}
+        }
         repository=new TeamRepository(this);calendarSync=new CalendarSync(this);
         getSharedPreferences("calendar-links",0).registerOnSharedPreferenceChangeListener(calendarListener);
         ui.applyWindow(this);
@@ -104,18 +117,12 @@ public final class TeamActivity extends Activity {
     private void closeNetworkWatch(){try{networkWatch.close();}catch(Exception ignored){}networkWatch=()->{};}
     @Override public void onDestroy(){active=false;getSharedPreferences("calendar-links",0).unregisterOnSharedPreferenceChangeListener(calendarListener);Sheet.dismissAll(this);handler.removeCallbacksAndMessages(null);worker.shutdownNow();calendarWorker.shutdownNow();super.onDestroy();}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)Ui.highRefresh(getWindow());}
-    @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putInt("position",list==null?pendingPosition:list.getFirstVisiblePosition());state.putInt("pad_upcoming",padUpcomingList==null?pendingPadUpcoming:padUpcomingList.getFirstVisiblePosition());state.putInt("pad_finished",padFinishedList==null?pendingPadFinished:padFinishedList.getFirstVisiblePosition());state.putString("filter",filter);if(pendingSubscription!=null)state.putString("pending_subscription",pendingSubscription.json().toString());}
+    @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putInt("position",list==null?pendingPosition:list.getFirstVisiblePosition());state.putBoolean("position_includes_header",true);state.putInt("pad_upcoming",padUpcomingList==null?pendingPadUpcoming:padUpcomingList.getFirstVisiblePosition());state.putInt("pad_finished",padFinishedList==null?pendingPadFinished:padFinishedList.getFirstVisiblePosition());state.putString("filter",filter);if(pendingSubscription!=null)state.putString("pending_subscription",pendingSubscription.json().toString());}
 
     private void build() {
         if(pad){buildPad();return;}
         int accent=ui.sportAccent(team.league,"");
-        LinearLayout appbar=ui.row();
-        appbar.setPadding(ui.dp(4),ui.dp(4),ui.dp(4),ui.dp(2));
-        appbar.addView(iconButton("back","Back",this::finish));
-        TextView title=Ui.singleLine(ui.text(pageName(),16,ui.text,true));title.setGravity(Gravity.CENTER);
-        appbar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        appbar.addView(iconButton("refresh","Refresh schedule",()->load(true)));
-        root.addView(appbar);
+        LinearLayout scheduleContext=ui.column();
 
         // Sport-tinted Team Hero Banner
         LinearLayout hero=ui.column();
@@ -133,8 +140,7 @@ public final class TeamActivity extends Activity {
         names.addView(ui.eyebrow(competitionLabel(),accent));
         ui.gap(names,2);
         TextView name=ui.display(team.name,20,ui.text);
-        name.setMaxLines(2);
-        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setAccessibilityHeading(true);
         names.addView(name);
         LinearLayout.LayoutParams namesParams=new LinearLayout.LayoutParams(0,-2,1);
         namesParams.setMarginStart(ui.dp(14));
@@ -154,20 +160,21 @@ public final class TeamActivity extends Activity {
         hero.addView(formStrip,new LinearLayout.LayoutParams(-1,-2));
 
         LinearLayout.LayoutParams cardParams=new LinearLayout.LayoutParams(-1,-2);
-        cardParams.setMargins(ui.dp(16),ui.dp(6),ui.dp(16),ui.dp(8));
-        root.addView(hero,cardParams);
+        cardParams.setMargins(0,ui.dp(4),0,ui.dp(8));
+        scheduleContext.addView(hero,cardParams);
 
         status=Ui.singleLine(ui.text("",11,ui.dim,false));status.setPadding(ui.dp(4),ui.dp(12),ui.dp(4),ui.dp(4));status.setVisibility(View.GONE);
         error=ui.text("",13,ui.error,false);error.setLineSpacing(ui.dp(4),1);
         error.setBackground(ui.outlined(ui.errorSoft,Ui.alpha(ui.error,80),Ui.CONTROL_RADIUS));error.setPadding(ui.dp(14),ui.dp(12),ui.dp(14),ui.dp(12));
-        LinearLayout.LayoutParams errorParams=new LinearLayout.LayoutParams(-1,-2);errorParams.setMargins(ui.dp(16),0,ui.dp(16),ui.dp(8));
-        error.setVisibility(View.GONE);root.addView(error,errorParams);
+        LinearLayout.LayoutParams errorParams=new LinearLayout.LayoutParams(-1,-2);errorParams.bottomMargin=ui.dp(8);
+        error.setVisibility(View.GONE);scheduleContext.addView(error,errorParams);
 
         filterTrack=ui.segmentedTrack();
-        filterTrack.setVisibility(View.GONE);
+        filterStrip=ui.scrollableSegments(filterTrack);
+        filterStrip.setVisibility(View.GONE);
         LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(-1,-2);
-        fp.setMargins(ui.dp(16),0,ui.dp(16),ui.dp(8));
-        root.addView(filterTrack,fp);
+        fp.bottomMargin=ui.dp(8);
+        scheduleContext.addView(filterStrip,fp);
 
         list=new ScoreList(this);
         list.setDivider(null);list.setDividerHeight(0);list.setClipToPadding(false);list.setVerticalScrollBarEnabled(false);
@@ -180,9 +187,11 @@ public final class TeamActivity extends Activity {
             public boolean isBusy(){return calendarBusy;}
             public void toggleSubscription(Match match){toggleCalendar(match);}
         });
+        list.addHeaderView(scheduleContext,null,false);
         list.addFooterView(status);
         adapter.attach(list);list.setAdapter(adapter);
-        root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        pullRefresh=new PullRefreshLayout(ui,list,"Refresh schedule",()->load(true));
+        root.addView(pullRefresh,new LinearLayout.LayoutParams(-1,0,1));
     }
 
     private LinearLayout buildStandingsPill(int accent) {
@@ -257,18 +266,6 @@ public final class TeamActivity extends Activity {
 
     private void buildPad(){
         int accent=ui.sportAccent(team.league,"");
-        LinearLayout bar=ui.row();bar.setPadding(ui.dp(12),ui.dp(10),ui.dp(16),ui.dp(10));
-        bar.addView(iconButton("back","Back to matches",this::finish));
-        TextView title=Ui.singleLine(ui.text(pageName(),17,ui.text,true));LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(0,-2,1);tp.setMarginStart(ui.dp(6));bar.addView(title,tp);
-        LinearLayout standingsPill=buildStandingsPill(accent);
-        if(standingsPill!=null){
-            LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-2,-2);
-            sp.setMarginEnd(ui.dp(8));
-            bar.addView(standingsPill,sp);
-        }
-        bar.addView(iconButton("refresh","Refresh schedule",()->load(true)));
-        root.addView(bar);root.addView(ui.divider());
-
         LinearLayout heroWrap=ui.column();
         heroWrap.setBackground(ui.heroPanel(accent));
         heroWrap.setPadding(ui.dp(24),ui.dp(16),ui.dp(24),ui.dp(16));
@@ -281,10 +278,12 @@ public final class TeamActivity extends Activity {
         LinearLayout names=ui.column();LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,-2,1);np.setMarginStart(ui.dp(18));
         names.addView(ui.eyebrow(competitionLabel(),accent));
         ui.gap(names,2);
-        TextView name=ui.display(team.name,26,ui.text);name.setMaxLines(2);name.setEllipsize(android.text.TextUtils.TruncateAt.END);names.addView(name);
+        TextView name=ui.display(team.name,26,ui.text);name.setAccessibilityHeading(true);names.addView(name);
         ui.gap(names,6);
         padStatus=Ui.singleLine(ui.text("Loading schedule…",11,ui.muted,false));names.addView(padStatus);
         padError=ui.text("",12,ui.error,false);padError.setLineSpacing(ui.dp(3),1);padError.setVisibility(View.GONE);ui.gap(names,6);names.addView(padError);
+        LinearLayout standingsPill=buildStandingsPill(accent);
+        if(standingsPill!=null)names.addView(standingsPill,new LinearLayout.LayoutParams(-2,-2));
         hero.addView(names,np);
         LinearLayout stats=ui.row();
         stats.setBackground(ui.outlined(ui.tonal,ui.border,Ui.CARD_RADIUS));
@@ -299,7 +298,6 @@ public final class TeamActivity extends Activity {
         heroWrap.addView(hero);
         padFormStrip=ui.column();
         padFormStrip.setVisibility(View.GONE);
-        heroWrap.addView(padFormStrip);
         LinearLayout.LayoutParams hwp=new LinearLayout.LayoutParams(-1,-2);
         hwp.setMargins(ui.dp(20),ui.dp(14),ui.dp(20),ui.dp(10));
         root.addView(heroWrap,hwp);
@@ -340,8 +338,15 @@ public final class TeamActivity extends Activity {
         ScoreList list=new ScoreList(this);
         list.setPadding(ui.dp(20),ui.dp(4),ui.dp(20),ui.dp(24));list.setClipToPadding(false);list.setVerticalScrollBarEnabled(false);
         if(upcoming){padUpcomingList=list;padUpcomingAdapter=padScheduleAdapter();padUpcomingAdapter.attach(list);}
-        else{padFinishedList=list;padFinishedAdapter=padScheduleAdapter();padFinishedAdapter.attach(list);}
-        column.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        else{
+            padFinishedList=list;
+            list.addHeaderView(padFormStrip,null,false);
+            padFinishedAdapter=padScheduleAdapter();
+            padFinishedAdapter.attach(list);
+        }
+        PullRefreshLayout refresh=new PullRefreshLayout(ui,list,"Refresh schedule",()->load(true));
+        if(upcoming)padUpcomingRefresh=refresh;else padFinishedRefresh=refresh;
+        column.addView(refresh,new LinearLayout.LayoutParams(-1,0,1));
         return column;
     }
     private TeamScheduleAdapter padScheduleAdapter(){
@@ -395,7 +400,7 @@ public final class TeamActivity extends Activity {
     }
     private List<TeamScheduleRow> padRows(boolean finished){
         List<TeamScheduleRow> rows=new ArrayList<>();
-        if(result==null){rows.add(TeamScheduleRow.note(busy?"Loading schedule":"Schedule not loaded",busy?"Connecting to the schedule source.":"Tap refresh at the top right to try again."));return rows;}
+        if(result==null){rows.add(TeamScheduleRow.note(busy?"Loading schedule":"Schedule not loaded",busy?"Connecting to the schedule source.":"Pull down from the top to try again."));return rows;}
         if(result.matches.isEmpty()){rows.add(TeamScheduleRow.note("No schedule available",emptyMessage()));return rows;}
         List<Match> live=new ArrayList<>(),upcoming=new ArrayList<>(),done=new ArrayList<>(),other=new ArrayList<>();
         for(Match m:result.matches){if(m.live())live.add(m);else if(m.scheduled()||m.state.equals("delayed"))upcoming.add(m);else if(m.finalised())done.add(m);else other.add(m);}
@@ -411,18 +416,6 @@ public final class TeamActivity extends Activity {
             if(rows.isEmpty())rows.add(TeamScheduleRow.note("No upcoming matches","The source hasn't returned any future fixtures for this team."));
         }
         return rows;
-    }
-
-    private FrameLayout iconButton(String kind,String description,Runnable click) {
-        FrameLayout button=new FrameLayout(this);
-        FrameLayout circle=new FrameLayout(this);
-        circle.setBackground(ui.glassIconBg(Ui.PILL_RADIUS));
-        circle.addView(new Ui.Icon(this,kind,ui.text),new FrameLayout.LayoutParams(ui.dp(20),ui.dp(20),Gravity.CENTER));
-        button.addView(circle,new FrameLayout.LayoutParams(ui.dp(40),ui.dp(40),Gravity.CENTER));
-        LiquidGlass.attachPress(button,true);button.setContentDescription(description);button.setFocusable(true);
-        button.setOnClickListener(v->click.run());
-        button.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));
-        return button;
     }
 
     private void toggleCalendar(Match match) {
@@ -491,6 +484,11 @@ public final class TeamActivity extends Activity {
             handler.post(()-> {
                 if(isDestroyed())return;
                 busy=false;result=next;
+                if(!pendingForce){
+                    if(pullRefresh!=null)pullRefresh.finishRefresh();
+                    if(padUpcomingRefresh!=null)padUpcomingRefresh.finishRefresh();
+                    if(padFinishedRefresh!=null)padFinishedRefresh.finishRefresh();
+                }
                 if(active){render();if(pendingForce)load(false);else schedule();}
             });
         });
@@ -524,10 +522,6 @@ public final class TeamActivity extends Activity {
         if(relaid&&pendingPosition>=0){int position=pendingPosition;pendingPosition=-1;list.post(()->list.setSelection(position));}
     }
 
-    private String pageName() {
-        return "Team Hub";
-    }
-
     private void refreshSubscriptionViews() {
         if(adapter!=null)adapter.refreshSubscriptions();
         if(padUpcomingAdapter!=null)padUpcomingAdapter.refreshSubscriptions();
@@ -556,11 +550,11 @@ public final class TeamActivity extends Activity {
     private List<TeamScheduleRow> buildRows() {
         List<TeamScheduleRow> rows=new ArrayList<>();
         if(result==null) {
-            rows.add(TeamScheduleRow.note(busy?"Loading schedule":"Schedule not loaded",busy?"Connecting to the schedule source.":"Tap refresh at the top right to try again."));
+            rows.add(TeamScheduleRow.note(busy?"Loading schedule":"Schedule not loaded",busy?"Connecting to the schedule source.":"Pull down from the top to try again."));
             return rows;
         }
         if(result.matches.isEmpty()) {
-            if(!result.error.isEmpty())rows.add(TeamScheduleRow.note("Couldn't load schedule",result.error+"\n\nCheck your network, then tap refresh at the top right."));
+            if(!result.error.isEmpty())rows.add(TeamScheduleRow.note("Couldn't load schedule",result.error+"\n\nCheck your network, then pull down from the top."));
             else rows.add(TeamScheduleRow.note("No schedule available",emptyMessage()));
             return rows;
         }
@@ -591,18 +585,18 @@ public final class TeamActivity extends Activity {
     private void updateFilters() {
         if(filterTrack==null)return;
         filterTrack.removeAllViews();
-        if(result==null){filterTrack.setVisibility(View.GONE);return;}
+        if(result==null){filterStrip.setVisibility(View.GONE);return;}
         int upcoming=0,finished=0;
         for(Match m:result.matches) {
             if(m.finalised())finished++;
             else if(m.live()||m.scheduled()||m.state.equals("delayed"))upcoming++;
         }
         if(upcoming==0||finished==0) {
-            filterTrack.setVisibility(View.GONE);
+            filterStrip.setVisibility(View.GONE);
             if(!filter.equals("all"))filter="all";
             return;
         }
-        filterTrack.setVisibility(View.VISIBLE);
+        filterStrip.setVisibility(View.VISIBLE);
         option("Upcoming","upcoming",upcoming,false);
         option("Results","finished",finished,true);
         option("All","all",result.matches.size(),true);
@@ -613,7 +607,7 @@ public final class TeamActivity extends Activity {
         chip.setMinWidth(0);
         chip.setPadding(ui.dp(6),ui.dp(8),ui.dp(6),ui.dp(8));
         chip.setContentDescription(label+" "+count+" "+(count==1?"fixture":"fixtures")+(selected?", selected":", filter schedule"));
-        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,-2,1);
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,-2,1);
         if(gap)params.setMarginStart(ui.dp(4));
         filterTrack.addView(chip,params);
     }

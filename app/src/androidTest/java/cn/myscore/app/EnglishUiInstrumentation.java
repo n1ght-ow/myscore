@@ -12,6 +12,8 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.KeyEvent;
+import android.widget.HorizontalScrollView;
 import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -65,19 +67,29 @@ public final class EnglishUiInstrumentation extends Instrumentation {
         Activity main = launch(new Intent(getTargetContext(), MainActivity.class));
         waitFor(main, "Scores", 5000);
         checkAndCapture(main, "scores");
-        click(main, "Choose date", true);
+        checkScheduleStates(main);
+        boolean tablet = Ui.isPad(main);
+        click(main, tablet ? "Choose date" : "Open calendar date picker", true);
         checkDialog(main, "date");
         closeDialog(main);
         click(main, "Settings", false);
         waitFor(main, "Check for updates", 5000);
         checkAndCapture(main, "settings");
-        boolean tablet = Ui.isPad(main);
-        click(main, tablet ? "Help" : "Theme", false);
-        checkDialog(main, tablet ? "help" : "appearance");
+        click(main, tablet ? "Help" : "Help & data notes", false);
+        checkDialog(main, "help");
         closeDialog(main);
+        runOnMainSync(() -> Sheet.choose(main, "Appearance", null,
+            List.of(new Sheet.Item("Light", "", true), new Sheet.Item("Dark", "", false)), 0, ignored -> {}));
+        checkDialog(main, "choice");
+        closeDialog(main);
+        runOnMainSync(() -> Sheet.confirm(main, "Remove reminder?", "Calendar reminder", "Remove", () -> {}));
+        checkDialog(main, "confirmation");
+        closeDialog(main);
+        checkRefreshEntry(main, "Refresh settings");
         end(main);
         Activity update = launch(new Intent(getTargetContext(), UpdateActivity.class));
         checkAndCapture(update, "update");
+        checkRefreshEntry(update, "Check for updates");
         end(update);
         Team arsenal = new Team();
         arsenal.league = "epl";
@@ -86,7 +98,76 @@ public final class EnglishUiInstrumentation extends Instrumentation {
         Activity team = launch(new Intent(getTargetContext(), TeamActivity.class).putExtra("team", arsenal.json().toString()));
         waitFor(team, "Arsenal", 5000);
         checkAndCapture(team, "team");
+        checkRefreshEntry(team, "Refresh schedule");
         end(team);
+        Activity tournament = launch(new Intent(getTargetContext(), Cs2EventActivity.class));
+        checkAndCapture(tournament, "tournament");
+        checkRefreshEntry(tournament, "Refresh tournament");
+        end(tournament);
+    }
+
+    private void checkRefreshEntry(Activity activity, String label) {
+        boolean[] started = {false};
+        long until = SystemClock.uptimeMillis() + 8000;
+        do {
+            runOnMainSync(() -> {
+                PullRefreshLayout refresh = findRefreshSurface(activity.getWindow().getDecorView());
+                View scroll = refresh.getChildAt(0);
+                for (var action : scroll.createAccessibilityNodeInfo().getActionList()) {
+                    if (label.equals(action.getLabel())) {
+                        started[0] = scroll.performAccessibilityAction(action.getId(), null) && refresh.isRefreshing();
+                        return;
+                    }
+                }
+            });
+            if (!started[0]) SystemClock.sleep(100);
+        } while (!started[0] && SystemClock.uptimeMillis() < until);
+        check(started[0], "native refresh starts for " + label);
+    }
+
+    private void checkScheduleStates(Activity main) throws Exception {
+        var snapshot = MainActivity.class.getDeclaredField("snapshot");
+        var busy = MainActivity.class.getDeclaredField("busy");
+        var loading = MainActivity.class.getDeclaredField("selectionLoading");
+        var render = MainActivity.class.getDeclaredMethod("render", boolean.class);
+        snapshot.setAccessible(true);
+        busy.setAccessible(true);
+        loading.setAccessible(true);
+        render.setAccessible(true);
+        Object original = snapshot.get(main);
+        boolean originalBusy = busy.getBoolean(main), originalLoading = loading.getBoolean(main);
+        try {
+            for (String state : List.of("empty", "loading", "error")) {
+                runOnMainSync(() -> {
+                    try {
+                        Repository.Snapshot fixture = new Repository.Snapshot();
+                        if (state.equals("error")) {
+                            Repository.Batch failed = new Repository.Batch(Competition.find("epl"));
+                            failed.error = "Network connection failed";
+                            fixture.batches.add(failed);
+                        }
+                        snapshot.set(main, fixture);
+                        busy.setBoolean(main, state.equals("loading"));
+                        loading.setBoolean(main, state.equals("loading"));
+                        render.invoke(main, true);
+                    } catch (ReflectiveOperationException failure) {
+                        throw new AssertionError(failure);
+                    }
+                });
+                checkAndCapture(main, "scores-" + state);
+            }
+        } finally {
+            runOnMainSync(() -> {
+                try {
+                    snapshot.set(main, original);
+                    busy.setBoolean(main, originalBusy);
+                    loading.setBoolean(main, originalLoading);
+                    render.invoke(main, true);
+                } catch (ReflectiveOperationException failure) {
+                    throw new AssertionError(failure);
+                }
+            });
+        }
     }
 
     private void details() throws Exception {
@@ -102,9 +183,6 @@ public final class EnglishUiInstrumentation extends Instrumentation {
             waitFor(screen, "Overview", 5000);
             SystemClock.sleep(250);
             checkAndCapture(screen, request.league + "-overview");
-            if (request.league.equals("nba") || request.league.equals("nfl")) {
-                checkCompetitionRoute(screen, request.league, request.group);
-            }
             List<String> tabs = switch (request.league) {
                 case "epl" -> List.of("Lineup", "Stats", "Events");
                 case "nba", "nfl" -> List.of("Players", "Stats", "Events");
@@ -115,16 +193,31 @@ public final class EnglishUiInstrumentation extends Instrumentation {
                 check(canClick(screen, tab), "detail tab " + tab + " for " + request.league);
                 click(screen, tab, false);
                 checkAndCapture(screen, request.league + "-" + tab.toLowerCase(java.util.Locale.ROOT));
+                if (request.league.equals("nba") && tab.equals("Players")) {
+                    runOnMainSync(() -> {
+                        View player = screen.getWindow().getDecorView().findViewWithTag("nba-player-row");
+                        check(player != null && player.performClick(), "NBA player details open");
+                    });
+                    checkDialog(screen, "nba-player");
+                    closeDialog(screen);
+                }
+            }
+            if (request.league.equals("nba") || request.league.equals("nfl")) {
+                click(screen, "Overview", false);
+                checkCompetitionRoute(screen, request.league, request.group);
             }
             end(screen);
         }
     }
 
-    private void checkCompetitionRoute(Activity detail, String competition, String label) {
+    private void checkCompetitionRoute(Activity detail, String competition, String label) throws IOException {
         ActivityMonitor monitor = addMonitor(StandingsActivity.class.getName(), null, false);
         Activity standings;
         try {
-            click(detail, "Current standings", false);
+            runOnMainSync(() -> {
+                View competitionLink = detail.getWindow().getDecorView().findViewWithTag("match-competition");
+                check(competitionLink != null && competitionLink.performClick(), "clicked match standings link");
+            });
             standings = waitForMonitorWithTimeout(monitor, 5000);
         } finally { removeMonitor(monitor); }
         check(standings != null, "match opens the standings destination");
@@ -133,8 +226,19 @@ public final class EnglishUiInstrumentation extends Instrumentation {
             View tab = find(standings.getWindow().getDecorView(), label, false);
             check(tab != null && tab.isSelected(), "selected standings competition " + label);
         });
-        click(standings, "Back", false);
-        check(standings.isFinishing() && !detail.isFinishing(), "back returns to the originating match");
+        checkAndCapture(standings, competition + "-standings");
+        if (android.provider.Settings.Secure.getInt(getTargetContext().getContentResolver(), "navigation_mode", 0) == 2) {
+            int middle = standings.getWindow().getDecorView().getHeight() / 2;
+            try (var input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                getUiAutomation().executeShellCommand("input swipe 1 " + middle + " 300 " + middle + " 330"))) {
+                while (input.read() != -1) { /* Wait for input to finish. */ }
+            }
+        } else {
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        }
+        long deadline = SystemClock.uptimeMillis() + 3000;
+        while (!detail.hasWindowFocus() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(100);
+        check(detail.hasWindowFocus() && !detail.isFinishing(), "system back returns focus to the originating match");
     }
 
     private Activity launch(Intent intent) { return startActivitySync(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
@@ -168,13 +272,35 @@ public final class EnglishUiInstrumentation extends Instrumentation {
         waitForIdleSync();
         SystemClock.sleep(320);
         List<String> leftovers = new ArrayList<>();
-        runOnMainSync(() -> inspect(activity.getWindow().getDecorView(), route, leftovers));
+        runOnMainSync(() -> {
+            View decor = activity.getWindow().getDecorView();
+            for (String title : List.of("Match Center", "Team Hub", "Back", "Back to settings", "Back to matches", "Refresh match details", "Refresh schedule", "Refresh tournament")) {
+                check(find(decor, title, false) == null, route + " removed toolbar item " + title);
+            }
+            View surface = findRefreshSurface(decor);
+            Rect bounds = new Rect();
+            check(surface != null && surface.getGlobalVisibleRect(bounds), route + " visible refresh surface");
+            android.util.Log.i("MyScoreEnglish", route + " refresh bounds " + bounds.toShortString());
+            inspect(decor, route, leftovers);
+        });
         if (!leftovers.isEmpty()) untranslated.add(route + ": " + leftovers);
         capture(activity.getWindow(), route);
         android.util.Log.i("MyScoreEnglish", "Checked " + route);
     }
 
     private void inspect(View view, String route, List<String> leftovers) {
+        if ("detail-data-table".equals(view.getTag())) {
+            HorizontalScrollView metrics = view.findViewWithTag("detail-metrics-scroll");
+            ViewGroup numericRows = (ViewGroup) metrics.getChildAt(0);
+            ViewGroup identityRows = (ViewGroup) ((ViewGroup) view).getChildAt(0);
+            for (int index = 2; index < numericRows.getChildCount(); index += 2) {
+                View numbers = numericRows.getChildAt(index);
+                View identity = identityRows.getChildAt(index);
+                check(numbers.getBackground() == null, route + " uniform numeric row");
+                check(!(identity.getBackground() instanceof android.graphics.drawable.ColorDrawable), route + " uniform identity row");
+                check(numbers.getTop() == identity.getTop() && numbers.getHeight() == identity.getHeight(), route + " aligns both halves of a row");
+            }
+        }
         if (!view.isShown() || !view.getGlobalVisibleRect(new Rect())) return;
         if (containsHan(view.getContentDescription())) leftovers.add("accessibility: " + view.getContentDescription());
         if (view instanceof TextView text && text.getLayout() != null && text.length() > 0) {
@@ -201,7 +327,22 @@ public final class EnglishUiInstrumentation extends Instrumentation {
     private void waitFor(Activity activity, String label, long timeout) {
         long until = SystemClock.uptimeMillis() + timeout;
         while (SystemClock.uptimeMillis() < until && !canClick(activity, label)) SystemClock.sleep(100);
-        check(canClick(activity, label), "loaded " + label);
+        if (canClick(activity, label)) {
+            checks++;
+            return;
+        }
+        runOnMainSync(() -> {
+            List<String> labels = new ArrayList<>();
+            collectLabels(activity.getWindow().getDecorView(), labels);
+            throw new AssertionError("Missing " + label + " on " + activity.getClass().getSimpleName()
+                + " (finishing=" + activity.isFinishing() + "): " + labels);
+        });
+    }
+
+    private static void collectLabels(View view, List<String> labels) {
+        if (labels.size() >= 30 || view.getVisibility() != View.VISIBLE) return;
+        if (view instanceof TextView text && text.length() > 0) labels.add(text.getText().toString());
+        if (view instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) collectLabels(group.getChildAt(i), labels);
     }
 
     private void click(Activity activity, String label, boolean prefix) {
@@ -225,6 +366,15 @@ public final class EnglishUiInstrumentation extends Instrumentation {
 
     private static boolean matches(CharSequence value, String label, boolean prefix) {
         return value != null && (label.contentEquals(value) || prefix && value.toString().startsWith(label));
+    }
+
+    private static PullRefreshLayout findRefreshSurface(View view) {
+        if (view instanceof PullRefreshLayout refresh) return refresh;
+        if (view instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) {
+            PullRefreshLayout refresh = findRefreshSurface(group.getChildAt(i));
+            if (refresh != null) return refresh;
+        }
+        return null;
     }
 
     private void capture(android.view.Window window, String name) throws IOException {

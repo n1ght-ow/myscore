@@ -145,8 +145,7 @@ extends Activity {
     private LinearLayout padLeftHost;
     private LinearLayout padTabs;
     private ScrollView padLeftScroll;
-    private TextView padTitle;
-    private TextView padSubtitle;
+    private PullRefreshLayout pullRefresh, padLeftRefresh;
     private AutoCloseable networkWatch = () -> {};
 
     public void onCreate(Bundle saved) {
@@ -489,6 +488,10 @@ extends Activity {
                 if (this.isDestroyed()) {
                     return;
                 }
+                if (!this.pendingForce) {
+                    this.pullRefresh.finishRefresh();
+                    if (this.padLeftRefresh != null) this.padLeftRefresh.finishRefresh();
+                }
                 this.error = failure;
                 int n = this.failures = failure.isEmpty() ? 0 : this.failures + 1;
                 if (result != null) {
@@ -536,20 +539,6 @@ extends Activity {
             if (enriched.match.updated >= this.match.updated) this.match = enriched.match;
             this.render(true);
         }));
-    }
-
-    private FrameLayout iconButton(String kind, String description, Runnable click) {
-        FrameLayout b = new FrameLayout((Context)this);
-        FrameLayout circle = new FrameLayout((Context)this);
-        circle.setBackground(this.ui.glassIconBg(Ui.PILL_RADIUS));
-        circle.addView((View)new Ui.Icon((Context)this, kind, this.ui.text), (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(20.0f), this.ui.dp(20.0f), Gravity.CENTER));
-        b.addView((View)circle, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(40.0f), this.ui.dp(40.0f), Gravity.CENTER));
-        LiquidGlass.attachPress(b, true);
-        b.setContentDescription((CharSequence)description);
-        b.setFocusable(true);
-        b.setOnClickListener(v -> click.run());
-        b.setLayoutParams((ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(48.0f), this.ui.dp(48.0f)));
-        return b;
     }
 
     private void render(boolean preserve) {
@@ -610,22 +599,6 @@ extends Activity {
     private void buildPadChrome() {
         this.renderedPadLeft = "";
         this.root.removeAllViews();
-        LinearLayout bar = this.ui.row();
-        bar.setPadding(this.ui.dp(10.0f), this.ui.dp(6.0f), this.ui.dp(14.0f), this.ui.dp(6.0f));
-        bar.addView((View)this.iconButton("back", "Back", this::finish));
-        LinearLayout titles = this.ui.column();
-        this.padTitle = Ui.singleLine(this.ui.text("", 19, this.ui.text, true));
-        this.padTitle.setLetterSpacing(-0.02f);
-        titles.addView((View)this.padTitle);
-        this.ui.gap(titles, 3);
-        this.padSubtitle = Ui.singleLine(this.ui.text("", 11, this.ui.muted, false));
-        titles.addView((View)this.padSubtitle);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1.0f);
-        tp.setMarginStart(this.ui.dp(6.0f));
-        bar.addView((View)titles, (ViewGroup.LayoutParams)tp);
-        bar.addView((View)this.iconButton("refresh", "Refresh match details", () -> this.load(true)));
-        this.root.addView((View)bar);
-        this.root.addView(this.ui.divider());
         LinearLayout work = this.ui.row();
         this.padLeftScroll = new ScrollView((Context)this);
         this.padLeftScroll.setFillViewport(true);
@@ -635,26 +608,27 @@ extends Activity {
         this.padLeftHost.setPadding(this.ui.dp(22.0f), this.ui.dp(18.0f), this.ui.dp(22.0f), this.ui.dp(24.0f));
         this.padLeftScroll.addView((View)this.padLeftHost);
         this.trackTouch(this.padLeftScroll);
-        work.addView((View)this.padLeftScroll, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(376.0f), -1));
+        this.padLeftRefresh = new PullRefreshLayout(this.ui, this.padLeftScroll, "Refresh match details", () -> this.load(true));
+        work.addView(this.padLeftRefresh, new LinearLayout.LayoutParams(this.ui.dp(376), -1));
         work.addView(this.padRule());
         LinearLayout reading = this.ui.column();
-        work.addView((View)reading, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -1, 1.0f));
         this.padTabs = this.ui.row();
         this.padTabs.setPadding(this.ui.dp(24.0f), this.ui.dp(10.0f), this.ui.dp(24.0f), this.ui.dp(10.0f));
-        reading.addView((View)this.padTabs);
-        reading.addView(this.ui.divider());
+        reading.addView(this.ui.scrollableSegments(this.padTabs));
         this.scroll = new ScrollView((Context)this);
         this.scroll.setFillViewport(true);
         this.scroll.setVerticalScrollBarEnabled(false);
         this.scroll.setClipToPadding(false);
-        this.scroll.setPadding(this.ui.dp(24.0f), this.ui.dp(14.0f), this.ui.dp(28.0f), this.ui.dp(28.0f));
         this.scroll.setOnScrollChangeListener((v, x, sy, ox, oy) -> {
             this.lastScroll = SystemClock.uptimeMillis();
         });
         this.trackTouch(this.scroll);
         this.body = this.ui.column();
-        this.scroll.addView((View)this.body);
-        reading.addView((View)this.scroll, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, 0, 1.0f));
+        this.body.setPadding(this.ui.dp(24), this.ui.dp(8), this.ui.dp(28), this.ui.dp(28));
+        reading.addView(this.body);
+        this.scroll.addView(reading);
+        this.pullRefresh = new PullRefreshLayout(this.ui, this.scroll, "Refresh match details", () -> this.load(true));
+        work.addView(this.pullRefresh, new LinearLayout.LayoutParams(0, -1, 1f));
         this.root.addView((View)work, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, 0, 1.0f));
         this.buildPadTabs();
         this.chromeBuilt = true;
@@ -717,13 +691,6 @@ extends Activity {
     }
 
     private void updatePadChrome() {
-        if (this.padTitle != null) {
-            this.padTitle.setText((CharSequence)displayText(MatchLabel.of(this.match)));
-        }
-        if (this.padSubtitle != null) {
-            String when = this.match.timeConfirmed ? DetailActivity.time(this.match.start, "M/d HH:mm") : "Time TBD";
-            this.padSubtitle.setText((CharSequence)(when + " · Beijing time"));
-        }
         this.updateTabs();
         // The 404dp dossier is expensive to build. A live score tick usually changes only the
         // reading pane, so rebuild the left pane only when something it renders has changed.
@@ -784,9 +751,8 @@ extends Activity {
         card.setBackground(this.ui.heroPanel(accent));
         card.setPadding(this.ui.dp(18.0f), this.ui.dp(16.0f), this.ui.dp(18.0f), this.ui.dp(16.0f));
         LinearLayout top = this.ui.row();
-        String padEyebrow = !this.match.detail.isBlank() && this.match.group.equals("CS2")
-            ? displayText(this.match.detail)
-            : (this.match.timeConfirmed ? DetailActivity.time(this.match.start, "MMM d · HH:mm") : "Match Center");
+        String when = this.match.timeConfirmed ? DetailActivity.time(this.match.start, "MMM d · HH:mm") : "Time TBD";
+        String padEyebrow = displayText(MatchLabel.of(this.match)) + " · " + when;
         LinearLayout.LayoutParams eyp = new LinearLayout.LayoutParams(0, -2, 1f);
         eyp.setMarginEnd(this.ui.dp(8));
         top.addView(this.ui.eyebrow(padEyebrow, accent), eyp);
@@ -799,8 +765,6 @@ extends Activity {
         this.ui.gap(card, 14);
         if (this.match.group.equals("F1")) {
             TextView title = this.ui.display(displayText(this.match.displayTitle()), 22, this.ui.text);
-            title.setMaxLines(2);
-            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             card.addView((View)title);
         } else {
             card.addView((View)this.padTeamLine(true));
@@ -930,9 +894,7 @@ extends Activity {
             return;
         }
         int y = preserve ? this.scroll.getScrollY() : 0;
-        this.body = this.ui.column();
-        this.scroll.removeAllViews();
-        this.scroll.addView((View)this.body);
+        this.body.removeAllViews();
         this.status = null;
         if (!this.error.isEmpty()) {
             LinearLayout warning = this.panel();
@@ -1126,36 +1088,19 @@ extends Activity {
         return line;
     }
 
-    @SuppressLint(value={"ClickableViewAccessibility"})
     private void buildChrome() {
         this.root.removeAllViews();
-        LinearLayout appbar = this.ui.row();
-        appbar.setPadding(this.ui.dp(4.0f), this.ui.dp(2.0f), this.ui.dp(4.0f), 0);
-        appbar.addView((View)this.iconButton("back", "Back", this::finish));
-        TextView title = Ui.singleLine(this.ui.text("Match Center", 16, this.ui.text, true));
-        title.setGravity(Gravity.CENTER);
-        appbar.addView((View)title, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-        appbar.addView((View)this.iconButton("refresh", "Refresh match details", () -> this.load(true)));
-        this.root.addView((View)appbar);
         this.scroll = new ScrollView((Context)this);
         this.scroll.setFillViewport(true);
         this.scroll.setVerticalScrollBarEnabled(false);
         this.scroll.setOnScrollChangeListener((v, x, sy, ox, oy) -> {
             this.lastScroll = SystemClock.uptimeMillis();
         });
-        this.scroll.setOnTouchListener((v, event) -> {
-            int action = event.getActionMasked();
-            if (action == 0) {
-                this.fingerDown = true;
-            } else if (action == 1 || action == 3) {
-                this.fingerDown = false;
-                this.lastScroll = SystemClock.uptimeMillis();
-            }
-            return false;
-        });
+        this.trackTouch(this.scroll);
         this.content = this.ui.column();
         this.scroll.addView((View)this.content);
-        this.root.addView((View)this.scroll, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, 0, 1.0f));
+        this.pullRefresh = new PullRefreshLayout(this.ui, this.scroll, "Refresh match details", () -> this.load(true));
+        this.root.addView(this.pullRefresh, new LinearLayout.LayoutParams(-1, 0, 1f));
         this.buildScoreHeader();
         this.buildTabs();
         this.body = this.ui.column();
@@ -1528,14 +1473,14 @@ extends Activity {
             });
             label.setPadding(this.ui.dp(6), this.ui.dp(8), this.ui.dp(6), this.ui.dp(8));
             label.setMinWidth(0);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2, 1f);
             if (i > 0) lp.setMarginStart(this.ui.dp(4));
             track.addView(label, lp);
             this.tabLabels[i] = label;
         }
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
         tp.setMargins(this.ui.dp(16), this.ui.dp(6), this.ui.dp(16), this.ui.dp(6));
-        this.content.addView(track, tp);
+        this.content.addView(this.ui.scrollableSegments(track), tp);
         this.updateTabs();
     }
 

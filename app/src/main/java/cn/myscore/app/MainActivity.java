@@ -96,6 +96,7 @@ implements ScoreAdapter.Host {
     private LinearLayout body;
     private LiquidGlass.LensBar nav;
     private PullRefreshLayout pullRefresh;
+    private PullRefreshLayout padFocusRefresh;
     private LinearLayout scoreContext;
     private View cs2EventsAction;
     private CompetitionCapsule scoreFilters;
@@ -255,6 +256,7 @@ implements ScoreAdapter.Host {
                 this.pendingScorePosition++;
             }
             this.pendingPadPosition = state.getInt("pad_position", -1);
+            if (this.pendingPadPosition > 0 && !state.getBoolean("pad_position_includes_header")) this.pendingPadPosition++;
             this.pendingPadFocusScroll = state.getInt("pad_focus_scroll", -1);
             String pending = state.getString("pending_subscription", "");
             if (!pending.isEmpty()) {
@@ -335,6 +337,7 @@ implements ScoreAdapter.Host {
         b.putInt("score_position", saveVisibleScore ? this.scoreList.getFirstVisiblePosition() : this.pendingScorePosition);
         b.putInt("score_top", saveVisibleScore ? firstScoreRow.getTop() : this.pendingScoreTop);
         b.putInt("pad_position", this.padList == null ? this.pendingPadPosition : this.padList.getFirstVisiblePosition());
+        b.putBoolean("pad_position_includes_header", true);
         b.putInt("pad_focus_scroll", this.padFocusScroll == null ? this.pendingPadFocusScroll : this.padFocusScroll.getScrollY());
         if (this.pendingSubscription != null) {
             b.putString("pending_subscription", this.pendingSubscription.json().toString());
@@ -537,6 +540,7 @@ implements ScoreAdapter.Host {
                 if (this.pullRefresh != null && (settingsRefresh || !this.pendingForce)) {
                     this.pullRefresh.finishRefresh();
                 }
+                if (settingsRefresh && this.pad) this.renderedSettings = "";
                 if (this.active) {
                     this.render(true);
                 }
@@ -637,6 +641,7 @@ implements ScoreAdapter.Host {
                 this.padFocusRequest = null;
             }
             this.padFocusBusy = false;
+            if (this.padFocusRefresh != null) this.padFocusRefresh.finishRefresh();
         }
         if (this.pad) {
             // A day/filter change only replaces the list and reading pane. Rebuilding the rail
@@ -972,7 +977,7 @@ implements ScoreAdapter.Host {
             this.scoreAdapter = new ScoreAdapter(this.ui, this);
             this.scoreAdapter.attach(this.scoreList);
             this.scoreList.setAdapter((ListAdapter)this.scoreAdapter);
-            this.addPullRefresh(this.scoreList, "Refresh matches");
+            this.stage.addView(this.pageRefresh(this.scoreList, "Refresh matches"), new FrameLayout.LayoutParams(-1, -1));
             this.renderedScores = "";
             this.updateScoreRows();
         } else {
@@ -983,7 +988,7 @@ implements ScoreAdapter.Host {
             this.body = this.ui.column();
             this.body.setPadding(this.ui.dp(16), this.ui.dp(8), this.ui.dp(16), this.ui.dp(96));
             this.scroll.addView((View)this.body);
-            this.addPullRefresh(this.scroll, "Refresh settings");
+            this.stage.addView(this.pageRefresh(this.scroll, "Refresh settings"), new FrameLayout.LayoutParams(-1, -1));
             this.renderedSettings = "";
             this.settings();
             this.renderedSettings = this.settingsKey();
@@ -991,7 +996,7 @@ implements ScoreAdapter.Host {
         this.navigation();
     }
 
-    private void addPullRefresh(View scrolling, String label) {
+    private PullRefreshLayout pageRefresh(View scrolling, String label) {
         this.pullRefresh = new PullRefreshLayout(this.ui, scrolling, label, () -> {
             if (this.tab == 1) {
                 this.refreshSubscribed();
@@ -999,7 +1004,7 @@ implements ScoreAdapter.Host {
             }
             this.load(true);
         });
-        this.stage.addView(this.pullRefresh, new FrameLayout.LayoutParams(-1, -1));
+        return this.pullRefresh;
     }
 
     private void applyPendingScorePosition(int count) {
@@ -1471,17 +1476,36 @@ implements ScoreAdapter.Host {
         heroTop.addView(heroCopy, hcp);
         hero.addView(heroTop);
         this.ui.gap(hero, 14);
-        LinearLayout heroBtns = this.ui.row();
+        LinearLayout heroBtns = new LinearLayout(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int gap = ui.dp(8);
+                int column = (MeasureSpec.getSize(widthSpec) - gap * (getChildCount() - 1)) / getChildCount();
+                boolean stack = false;
+                for (int i = 0; i < getChildCount(); i++) {
+                    TextView button = (TextView)getChildAt(i);
+                    float needed = button.getPaint().measureText(button.getText().toString())
+                        + button.getCompoundPaddingLeft() + button.getCompoundPaddingRight();
+                    if (needed > column) { stack = true; break; }
+                }
+                setOrientation(stack ? VERTICAL : HORIZONTAL);
+                for (int i = 0; i < getChildCount(); i++) {
+                    LinearLayout.LayoutParams params = (LinearLayout.LayoutParams)getChildAt(i).getLayoutParams();
+                    boolean last = i + 1 == getChildCount();
+                    params.width = stack ? -1 : 0;
+                    params.weight = stack ? 0f : 1f;
+                    params.setMarginEnd(stack || last ? 0 : gap);
+                    params.bottomMargin = stack && !last ? gap : 0;
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
         TextView manageBtn = this.ui.accentButton("Manage", this.ui.primary, this.ui.onPrimary, this::subscribedList);
-        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(0, -2, 1f);
-        mLp.setMarginEnd(this.ui.dp(8));
-        heroBtns.addView(manageBtn, mLp);
         TextView syncBtn = this.ui.accentButton(this.calendarBusy ? "Syncing…" : "Sync Now", this.ui.tonal, this.ui.text, () -> this.syncSubscriptions(true));
-        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, -2, 1f);
-        sLp.setMarginEnd(this.ui.dp(8));
-        heroBtns.addView(syncBtn, sLp);
         TextView calBtn = this.ui.accentButton("Calendar", this.ui.tonal, this.ui.text, this::openCalendar);
-        heroBtns.addView(calBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+        for (TextView button : List.of(manageBtn, syncBtn, calBtn)) {
+            button.setMinHeight(this.ui.dp(48));
+            heroBtns.addView(button, new LinearLayout.LayoutParams(-2, -2));
+        }
         hero.addView(heroBtns);
         this.body.addView(hero);
 
@@ -1503,9 +1527,9 @@ implements ScoreAdapter.Host {
                     this.recreate();
                 }
             });
-            themeTrack.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+            themeTrack.addView(t, new LinearLayout.LayoutParams(-2, -2, 1f));
         }
-        appearance.addView(themeTrack);
+        appearance.addView(this.ui.scrollableSegments(themeTrack));
         this.ui.gap(appearance, 14);
         appearance.addView(this.ui.text("Default score grouping", 13, this.ui.muted, true));
         this.ui.gap(appearance, 8);
@@ -1519,7 +1543,7 @@ implements ScoreAdapter.Host {
                 this.renderedSettings = "";
                 this.render(true);
             }
-        }), new LinearLayout.LayoutParams(0, -2, 1f));
+        }), new LinearLayout.LayoutParams(-2, -2, 1f));
         groupTrack.addView(this.ui.tab("By Status", !byLeague, () -> {
             if (!ScoreFeedOrganizer.GROUP_STATUS.equals(this.groupMode)) {
                 this.groupMode = ScoreFeedOrganizer.GROUP_STATUS;
@@ -1528,8 +1552,8 @@ implements ScoreAdapter.Host {
                 this.renderedSettings = "";
                 this.render(true);
             }
-        }), new LinearLayout.LayoutParams(0, -2, 1f));
-        appearance.addView(groupTrack);
+        }), new LinearLayout.LayoutParams(-2, -2, 1f));
+        appearance.addView(this.ui.scrollableSegments(groupTrack));
         this.body.addView(appearance);
 
         this.section("Calendar & sync");
@@ -1610,7 +1634,7 @@ implements ScoreAdapter.Host {
     }
 
     private void help() {
-        this.message("Help", "Tap the calendar icon on a match card to subscribe; tap the check to unsubscribe. The system calendar reminds you 5 minutes before kickoff. After a subscribed match ends, an app task checks and posts the final result (the app does not need to stay open; on Xiaomi / HyperOS allow calendar access, notifications, autostart, and calendar notifications).\n\nDevice sync: after signing in to the same Xiaomi account with calendar access on phone and tablet, subscriptions and cancellations usually sync through Xiaomi Calendar in about 45 seconds to 3 minutes. Shizuku is not required. Changing the reminder calendar only affects new subscriptions; existing events stay in their original calendar.\n\nNetwork: domestic sources prefer a direct physical-interface path; overseas sources choose among proxy, direct, and the app's HTTPS relay, recovering after network or proxy changes.\n\nSports data comes from ESPN. Browse club football by date and tap a crest for that team's schedule. CS2 comes from 5EPlay: top-tier events (Major / S+ / S) and all Team Spirit matches. Completed matches and details are read once and stop polling; use Refresh to check manually. Failed refreshes back off and keep the last real cache. Missing values are never replaced with zero.");
+        this.message("Help", "Tap the calendar icon on a match card to subscribe; tap the check to unsubscribe. The system calendar reminds you 5 minutes before kickoff. After a subscribed match ends, an app task checks and posts the final result (the app does not need to stay open; on Xiaomi / HyperOS allow calendar access, notifications, autostart, and calendar notifications).\n\nDevice sync: after signing in to the same Xiaomi account with calendar access on phone and tablet, subscriptions and cancellations usually sync through Xiaomi Calendar in about 45 seconds to 3 minutes. Shizuku is not required. Changing the reminder calendar only affects new subscriptions; existing events stay in their original calendar.\n\nNetwork: domestic sources prefer a direct physical-interface path; overseas sources choose among proxy, direct, and the app's HTTPS relay, recovering after network or proxy changes.\n\nSports data comes from ESPN. Browse club football by date and tap a crest for that team's schedule. CS2 comes from 5EPlay: top-tier events (Major / S+ / S) and all Team Spirit matches. Completed matches and details are read once and stop polling. Pull down from the top of a page to check manually. Failed refreshes back off and keep the last real cache. Missing values are never replaced with zero.");
     }
 
     private String calendarName() {
@@ -1995,9 +2019,7 @@ implements ScoreAdapter.Host {
             content.append("\n\n");
         }
         content.append("Sources: ESPN and 5EPlay. Data may be delayed. When a connection fails, the last successful data is kept. Completed matches and details stop updating automatically.");
-        content.append(this.pad ? " Use Refresh in Scores to check manually."
-            : " Pull down from the top of Scores or Settings to check manually.");
-        content.append(" Match details have their own Refresh action.");
+        content.append(" Pull down from the top of Scores, Settings or match details to check manually.");
         Sheet.message(this, "Data sources & connection", content.toString());
     }
 
@@ -2056,6 +2078,8 @@ implements ScoreAdapter.Host {
             return;
         }
         this.root.removeAllViews();
+        this.pullRefresh = null;
+        this.padFocusRefresh = null;
         this.padList = null;
         this.padAdapter = null;
         this.padFocusScroll = null;
@@ -2099,6 +2123,7 @@ implements ScoreAdapter.Host {
             return;
         }
         if (this.tab == 1) {
+            if (this.pullRefresh != null && this.pullRefresh.isRefreshing()) return;
             String key = this.settingsKey();
             if (this.padRail == null || !key.equals(this.renderedSettings)) {
                 this.renderedSettings = key;
@@ -2252,14 +2277,7 @@ implements ScoreAdapter.Host {
         // Narrow tablet: rail + full-height list. Wide tablet: rail + list + reading pane.
         workspace.addView(listPanel, stacked ? new LinearLayout.LayoutParams(-1, -1) : new LinearLayout.LayoutParams(this.ui.dp(listDp), -1));
         LinearLayout header = this.ui.column();
-        header.setPadding(this.ui.dp(18.0f), this.ui.dp(14.0f), this.ui.dp(12.0f), this.ui.dp(4.0f));
-        LinearLayout titleRow = this.ui.row();
-        TextView title = this.ui.text("Scores", 22, this.ui.text, true);
-        title.setLetterSpacing(-0.03f);
-        titleRow.addView((View)title, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-        titleRow.addView((View)this.padIconAction("refresh", "Refresh matches", () -> this.load(true)));
-        header.addView((View)titleRow);
-        this.ui.gap(header, 6);
+        header.setPadding(this.ui.dp(2), this.ui.dp(8), 0, this.ui.dp(4));
         boolean largeDate = this.getResources().getConfiguration().fontScale >= 1.3f;
         LinearLayout dateBlock = this.ui.column();
         LinearLayout dateRow = this.ui.row();
@@ -2303,11 +2321,11 @@ implements ScoreAdapter.Host {
         this.cs2EventsAction = events;
         header.addView(events);
         this.updateCs2EventsAction();
-        listPanel.addView((View)header);
         this.padList = new ScoreList((Context)this);
         this.padList.setPadding(this.ui.dp(16.0f), this.ui.dp(4.0f), this.ui.dp(16.0f), this.ui.dp(24.0f));
         this.padList.setClipToPadding(false);
         this.padList.setVerticalScrollBarEnabled(false);
+        this.padList.addHeaderView(header, null, false);
         this.padAdapter = new PadScoreAdapter(this.ui, new PadScoreAdapter.Host(){
 
             @Override
@@ -2365,7 +2383,7 @@ implements ScoreAdapter.Host {
         }, stacked);
         this.padAdapter.attach(this.padList);
         this.padList.setAdapter((ListAdapter)this.padAdapter);
-        listPanel.addView((View)this.padList, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, 0, 1.0f));
+        listPanel.addView(this.pageRefresh(this.padList, "Refresh matches"), new LinearLayout.LayoutParams(-1, 0, 1f));
         if (stacked) return;
         workspace.addView(this.verticalRule());
         this.padFocusScroll = new Ui.ReadingScroll(this);
@@ -2375,7 +2393,11 @@ implements ScoreAdapter.Host {
         this.padFocusHost = this.ui.column();
         this.padFocusHost.setPadding(this.ui.dp(stacked ? 18 : 28), this.ui.dp(20.0f), this.ui.dp(stacked ? 18 : 28), this.ui.dp(32.0f));
         this.padFocusScroll.addView((View)this.padFocusHost);
-        workspace.addView(this.padFocusScroll, stacked ? new LinearLayout.LayoutParams(-1, 0, 1) : new LinearLayout.LayoutParams(0, -1, 1));
+        this.padFocusRefresh = new PullRefreshLayout(this.ui, this.padFocusScroll, "Refresh match data", () -> {
+            if (this.padSelected == null) this.padFocusRefresh.finishRefresh();
+            else this.loadPadDetail(this.padSelected, true);
+        });
+        workspace.addView(this.padFocusRefresh, new LinearLayout.LayoutParams(0, -1, 1f));
     }
 
     private int padRailWidth() {
@@ -2401,6 +2423,7 @@ implements ScoreAdapter.Host {
             return;
         }
         this.padSelectedId = match.id;
+        if (this.padFocusRefresh != null) this.padFocusRefresh.finishRefresh();
         this.padSelected = match;
         this.padDetail = null;
         this.padError = "";
@@ -2515,6 +2538,7 @@ implements ScoreAdapter.Host {
                     return;
                 }
                 this.padFocusBusy = false;
+                if (this.padFocusRefresh != null) this.padFocusRefresh.finishRefresh();
                 boolean updated = false;
                 if (result != null) {
                     this.padDetail = result;
@@ -2819,11 +2843,6 @@ implements ScoreAdapter.Host {
             ((Ui.Icon)subscribe.getChildAt(0)).set(isSubscribed ? "calendar-check" : "calendar-add", isSubscribed ? this.ui.primary : this.ui.muted);
             actions.addView(subscribe, new LinearLayout.LayoutParams(this.ui.dp(48), this.ui.dp(48)));
         }
-        View gap2 = new View((Context)this);
-        actions.addView(gap2, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(8.0f), 1));
-        FrameLayout refresh = this.padIconAction("refresh", "Refresh match data", () -> this.loadPadDetail(m, true));
-        this.ui.clickable((View)refresh, this.ui.tonal, 24);
-        actions.addView(refresh, new LinearLayout.LayoutParams(this.ui.dp(48), this.ui.dp(48)));
         card.addView((View)actions);
         return card;
     }
@@ -3145,16 +3164,7 @@ implements ScoreAdapter.Host {
         LinearLayout host = this.ui.column();
         host.setPadding(this.ui.dp(stacked ? 20 : 32), this.ui.dp(24.0f), this.ui.dp(stacked ? 20 : 32), this.ui.dp(32.0f));
         scroll.addView((View)host);
-        shell.addView((View)scroll, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -1, 1.0f));
-        LinearLayout titleRow = this.ui.row();
-        TextView title = this.ui.text("Settings", 28, this.ui.text, true);
-        title.setLetterSpacing(-0.04f);
-        titleRow.addView((View)title, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-
-        host.addView((View)titleRow);
-        this.ui.gap(host, 6);
-        host.addView((View)this.ui.text("Manage calendar alerts, appearance, updates, and sources", 13, this.ui.muted, false));
-        this.ui.gap(host, 18);
+        shell.addView(this.pageRefresh(scroll, "Refresh settings"), new LinearLayout.LayoutParams(0, -1, 1f));
         long checked = this.prefs.getLong("calendar_checked", 0L);
         LinearLayout left = this.ui.column(), right = this.ui.column();
         host.addView(this.ui.columns(left, right, 360, 24), new LinearLayout.LayoutParams(-1, -2));
@@ -3283,7 +3293,7 @@ implements ScoreAdapter.Host {
                     this.padSettingSourcesDay = day;
                     this.renderedSettings = "";
                     if (this.active && this.tab == 1) {
-                        this.buildPadScreen();
+                        this.renderPad(true);
                     } else if (this.active && this.tab == 0) {
                         this.updatePadChrome();
                     }

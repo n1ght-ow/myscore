@@ -29,6 +29,7 @@ public final class UpdateActivity extends Activity {
     private Ui ui;private UpdateRepository repository;private UpdateRelease release;
     private TextView headline,description,notes,action,cancel,progressText;private ProgressBar progress;
     private LinearLayout notesCard;
+    private PullRefreshLayout pullRefresh;
     private State state=State.CHECKING;private String error="";private boolean active,working;
     private long operation;private int percent;private boolean waiting;
     private final Handler handler=new Handler(Looper.getMainLooper());
@@ -47,25 +48,19 @@ public final class UpdateActivity extends Activity {
     private void build(){
         LinearLayout root=ui.column();setContentView(root);
         root.setOnApplyWindowInsetsListener((v,insets)->{if(android.os.Build.VERSION.SDK_INT>=30){android.graphics.Insets b=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(b.left+ui.pageInset(),b.top,b.right+ui.pageInset(),b.bottom);}else v.setPadding(insets.getSystemWindowInsetLeft()+ui.pageInset(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight()+ui.pageInset(),insets.getSystemWindowInsetBottom());return insets;});root.requestApplyInsets();
-        LinearLayout header=ui.row();header.setMinimumHeight(ui.dp(52));header.setPadding(ui.dp(4),ui.dp(2),ui.dp(16),ui.dp(2));
-        FrameLayout back=new FrameLayout(this);
-        FrameLayout backCircle=new FrameLayout(this);backCircle.setBackground(ui.glassIconBg(Ui.PILL_RADIUS));
-        backCircle.addView(new Ui.Icon(this,"back",ui.text),new FrameLayout.LayoutParams(ui.dp(20),ui.dp(20),Gravity.CENTER));
-        back.addView(backCircle,new FrameLayout.LayoutParams(ui.dp(40),ui.dp(40),Gravity.CENTER));
-        LiquidGlass.attachPress(back,true);back.setContentDescription("Back to settings");back.setFocusable(true);back.setOnClickListener(v->finish());
-        header.addView(back,new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));header.addView(Ui.singleLine(ui.text("Update",17,ui.text,true)));
-        root.addView(header);root.addView(ui.divider());
         boolean isPad=Ui.isPad(this);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout body=ui.column();body.setPadding(ui.dp(16),ui.dp(18),ui.dp(16),ui.dp(24));
         if(isPad){int side=Math.max(ui.dp(24),(getResources().getDisplayMetrics().widthPixels-ui.dp(560))/2);body.setPadding(side,ui.dp(28),side,ui.dp(28));}
-        scroll.addView(body);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        scroll.addView(body);
+        pullRefresh=new PullRefreshLayout(ui,scroll,"Check for updates",()->check(false));
+        root.addView(pullRefresh,new LinearLayout.LayoutParams(-1,0,1));
 
         LinearLayout mainCard=ui.column();mainCard.setBackground(ui.heroPanel(ui.primary));mainCard.setPadding(ui.dp(20),ui.dp(20),ui.dp(20),ui.dp(20));
         LinearLayout product=ui.row();
         FrameLayout markBox=ui.iconBadge("mark",ui.text,ui.tonal,36,24);
         LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(ui.dp(36),ui.dp(36));mp.setMarginEnd(ui.dp(12));product.addView(markBox,mp);
-        product.addView(Ui.singleLine(ui.display("N1ghtScore",20,ui.text)),new LinearLayout.LayoutParams(0,-2,1));
+        product.addView(ui.display("N1ghtScore",20,ui.text),new LinearLayout.LayoutParams(0,-2,1));
         TextView version=ui.badge("v"+BuildConfig.VERSION_NAME,ui.primarySoft,ui.primary);
         LinearLayout.LayoutParams vp=new LinearLayout.LayoutParams(-2,-2);vp.setMarginStart(ui.dp(8));product.addView(version,vp);
         mainCard.addView(product);ui.gap(mainCard,14);mainCard.addView(ui.divider());ui.gap(mainCard,16);
@@ -137,7 +132,12 @@ public final class UpdateActivity extends Activity {
     }
     private void render(){
         if(headline==null)return;boolean busy=state==State.CHECKING||state==State.VERIFYING||state==State.DOWNLOADING;
-        progress.setVisibility(busy?View.VISIBLE:View.GONE);progress.setIndeterminate(state!=State.DOWNLOADING);progress.setProgress(percent);progressText.setVisibility(state==State.DOWNLOADING?View.VISIBLE:View.GONE);progressText.setText(waiting?"Connecting to the download server…":"Downloaded "+percent+"%");cancel.setVisibility(state==State.DOWNLOADING?View.VISIBLE:View.GONE);action.setEnabled(!busy);action.setAlpha(busy?0.5f:1f);
+        if(state!=State.CHECKING)pullRefresh.finishRefresh();
+        boolean canCheck=state==State.CURRENT||state==State.AVAILABLE||state==State.ERROR&&release==null;
+        pullRefresh.setRefreshEnabled(canCheck);
+        boolean canAct=state==State.AVAILABLE||state==State.READY||state==State.ERROR&&release!=null;
+        action.setVisibility(canAct?View.VISIBLE:View.GONE);
+        progress.setVisibility(busy&&!pullRefresh.isRefreshing()?View.VISIBLE:View.GONE);progress.setIndeterminate(state!=State.DOWNLOADING);progress.setProgress(percent);progressText.setVisibility(state==State.DOWNLOADING?View.VISIBLE:View.GONE);progressText.setText(waiting?"Connecting to the download server…":"Downloaded "+percent+"%");cancel.setVisibility(state==State.DOWNLOADING?View.VISIBLE:View.GONE);
         String summary=release==null?"":release.summary();
         if(EnglishDisplay.hasHan(summary))summary="The original notes are on the release page.";
         notes.setVisibility(state!=State.CURRENT&&!summary.isBlank()?View.VISIBLE:View.GONE);
@@ -145,12 +145,12 @@ public final class UpdateActivity extends Activity {
         if(notesCard!=null)notesCard.setVisibility(notes.getVisibility());
         switch(state){
             case CHECKING->{headline.setText(release==null?"Checking for updates":"Preparing download");description.setText("Connecting to N1ghtScore releases…");action.setText("Please wait");}
-            case CURRENT->{headline.setText("You're up to date");description.setText("No newer release is available.");action.setText("Check again");}
+            case CURRENT->{headline.setText("You're up to date");description.setText("Pull down to check again.");}
             case AVAILABLE->{headline.setText("Version "+release.version+" is available");description.setText(String.format(Locale.US,"Download %.1f MB · Installing over the current app keeps data",release.size/1048576d));action.setText("Download update");}
             case DOWNLOADING->{headline.setText("Downloading "+release.version);description.setText("You can leave this screen. N1ghtScore will keep downloading.");action.setText("Downloading");}
             case VERIFYING->{headline.setText("Verifying update");description.setText("Checking file integrity and app signature…");action.setText("Verifying");}
             case READY->{headline.setText("Update ready");description.setText("Version "+release.version+" · Tap Install update, then confirm the over-install in the system dialog.");action.setText("Install update");}
-            case ERROR->{headline.setText("Update unavailable right now");description.setText(error);action.setText(release==null?"Check again":"Download again");}
+            case ERROR->{headline.setText("Update unavailable right now");description.setText(release==null?error+"\nPull down to check again.":error);action.setText("Download again");}
         }
     }
 }

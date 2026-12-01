@@ -13,6 +13,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -786,6 +787,14 @@ final class Ui {
             int height = bottom - top;
             if (height > 0 && height != oldBottom - oldTop) reserve.accept(height + bottomMargin + dp(8));
         });
+    }
+
+    HorizontalScrollView scrollableSegments(LinearLayout track) {
+        HorizontalScrollView scroll = new HorizontalScrollView(c);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
+        scroll.addView(track, new HorizontalScrollView.LayoutParams(-2, -2));
+        return scroll;
     }
 
     /** Liquid Glass pill tab — works inside both horizontal scrolling rows and draggable LensBar tracks. */

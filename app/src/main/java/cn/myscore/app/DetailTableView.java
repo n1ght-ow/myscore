@@ -20,7 +20,6 @@ final class DetailTableView {
         int rowMinimum=ui.dp(44*scale),headerMinimum=ui.dp((sort!=null?42:38)*scale);
         int headerTint=ui.tonal;
         int sortTint=Ui.alpha(ui.primary,ui.dark?28:18);
-        int zebraTint=Ui.alpha(ui.tonal,ui.dark?85:70);
         String identity=columns.isEmpty()?"":columns.get(0);
         boolean football=football(columns);
         LinearLayout names=ui.column(),numbers=ui.column(),labels=ui.row();labels.setGravity(Gravity.TOP);
@@ -49,12 +48,9 @@ final class DetailTableView {
         int rank=0;
         for(DetailRows.Entry entry:entries){
             names.addView(ui.divider());numbers.addView(ui.divider());
-            boolean even=(rank%2==1);
             View name=identity(entry,++rank);
-            if(even)name.setBackgroundColor(zebraTint);
             identities.add(name);names.addView(name,new LinearLayout.LayoutParams(-1,rowMinimum));
             LinearLayout line=ui.row();
-            if(even)line.setBackgroundColor(zebraTint);
             for(int i=1;i<columns.size();i++){
                 String value=DetailRows.cell(entry.values(),i),shownValue=EnglishDisplay.text(value);boolean selected=columns.get(i).equals(sorted);int color=shownValue.equals("—")?ui.muted:selected?ui.primary:ui.text;
                 if(identity.equals("地图")&&(i==1||i==2)&&DetailRows.cell(entry.values(),3).equals("已结束"))color=ui.scoreColor(value,DetailRows.cell(entry.values(),i==1?2:1),true);
@@ -100,7 +96,7 @@ final class DetailTableView {
                 super.onMeasure(MeasureSpec.makeMeasureSpec(tableWidth,MeasureSpec.EXACTLY),heightSpec);
             }
         };
-        shell.setOrientation(LinearLayout.HORIZONTAL);shell.setGravity(Gravity.TOP);shell.setBackground(ui.panel());shell.setClipToOutline(true);shell.setTag("detail-data-table");
+        shell.setOrientation(LinearLayout.HORIZONTAL);shell.setGravity(Gravity.TOP);shell.setBackground(ui.shape(ui.scheduleSurface,Ui.CARD_RADIUS));shell.setClipToOutline(true);shell.setTag("detail-data-table");
         shell.addView(names,new LinearLayout.LayoutParams(ui.dp(120),-2));shell.addView(rule,new LinearLayout.LayoutParams(ui.dp(1),1));shell.addView(horizontal,new LinearLayout.LayoutParams(0,-2,1));
         horizontal.post(()->horizontal.scrollTo(scrollX,0));if(savedScroll!=null)horizontal.setOnScrollChangeListener((v,x,y,ox,oy)->savedScroll.accept(x));
         if(compactColumns){FrameLayout frame=new FrameLayout(ui.c);frame.addView(shell,new FrameLayout.LayoutParams(-2,-2,Gravity.START));return frame;}

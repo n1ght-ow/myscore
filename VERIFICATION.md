@@ -1,3 +1,19 @@
+# N1ghtScore 4.17.2 发布构建（2026-12-01）
+
+- 版本 `4.17.2` / versionCode `69`，包名 `cn.myscore.app`，minSdk 28 / targetSdk 35。
+- `MyScore-4.17.2.apk` 共 1,627,125 字节，SHA-256 为 `27ddcb19203a10b04f1ae90febd89d0916674ab1f93213ba947c8aca64d11ea6`。沿用 4.17.1 的 debug 安装签名，证书 SHA-256 为 `e363b1a345efd722269f345ef515f36ad8fc02919134ad08c6d2e79899c35646`。
+- Clean 构建、304 项 JVM 单测、Lint 和原生 `PullRefreshInstrumentation` 均通过。Lint 为 0 错误 / 51 条警告，调试 APK 与 Android 测试 APK 均构建成功。
+- API 35 手机模拟器从官方 4.17.1 APK 覆盖升级，首次安装时间保持不变。设备上的 `base.apk` 与发布包 SHA-256 一致，升级后的冷启动通过。真机、真实弱网和应用内系统安装确认未执行。
+
+# 全应用表格与顶栏重构（2026-12-01，本地调试）
+
+- 详情数据表移除了按奇偶行交替的底色。身份轨和数值轨使用同一行高和 `scheduleSurface` 基底，表头、选中排序列及赛事状态层级继续保留。手机 NBA Players 与 CS2 Players、平板 NBA/CS2 表和横向滚动后的数值区均已截图核对。
+- 赛程、排名、比赛详情、球队、CS2 赛事和设置不再显示返回、通用标题和刷新按钮组成的顶栏；比赛内容、球队身份及赛事选择器直接进入正文。更新页也移除了返回标题栏。Android 系统边缘返回手势实测从排名回到原比赛。
+- `PullRefreshLayout` 覆盖赛程、排名、比赛详情、球队、CS2 赛事、设置和更新页；平板详情左右阅读区及球队两列各自接入。先滑回顶部，再下拉才移动内容，短拉回弹，越过阈值松手刷新，更新下载或校验期间禁用下拉。
+- Android 原生坐标确认手机安全区下方内容从 y=136 px 开始，平板从 y=48 px 或对应阅读区顶部开始，没有固定顶栏占位。手机浅色横屏 538 项、手机浅色 2 倍字号 657 项、平板浅色 2 倍字号 637 项、平板深色 686 项逐路由检查通过；覆盖赛程加载/空/错误、各赛事详情标签、球队、赛事、设置、日期/选择/确认弹层、NBA 球员弹层和更新页。来源排序、日期横滑、系统返回仍可用。
+- `PullRefreshInstrumentation` 通过，覆盖短拉、列表中段、横向手势、取消、重复触发、锁定状态及无障碍刷新。304 项 JVM 单测通过，Lint 为 0 错误 / 51 条警告，调试 APK 和 Android 测试 APK 均构建成功。
+- 截图位于 `%TEMP%/myscore-ui-audit/phone-landscape/summary.png`、`%TEMP%/myscore-ui-audit/tablet-final/summary.png` 与 `%TEMP%/myscore-ui-audit/tablet-final/nba-table-uniform-final.png`。平板为 2560 × 1600 / 320 dpi，手机为 1080 × 2400 / 420 dpi。物理设备与真实弱网未验收。
+
 # N1ghtScore 4.17.1 发布构建（2026-12-01）
 
 - 版本 `4.17.1` / versionCode `68`，包名 `cn.myscore.app`，minSdk 28 / targetSdk 35。发布标签 `v4.17.1` 指向 `28dbcc245fc5566a9692b0f21382c0d80e7fdc59`。

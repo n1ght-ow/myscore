@@ -52,7 +52,7 @@ final class PadScoreAdapter extends BaseAdapter {
         rows = next;
         if (!same || (list != null && list.isLayoutRequested())) { notifyDataSetChanged(); return; }
         if (list == null) return;
-        int first = list.getFirstVisiblePosition();
+        int first = list.getFirstVisiblePosition() - list.getHeaderViewsCount();
         for (int i = 0; i < list.getChildCount(); i++) {
             int position = first + i;
             if (position >= 0 && position < rows.size()) getView(position, list.getChildAt(i), list);
@@ -64,7 +64,7 @@ final class PadScoreAdapter extends BaseAdapter {
         if (id.equals(selectedId)) return;
         selectedId = id;
         if (list == null || list.isLayoutRequested()) { notifyDataSetChanged(); return; }
-        int first = list.getFirstVisiblePosition();
+        int first = list.getFirstVisiblePosition() - list.getHeaderViewsCount();
         for (int i = 0; i < list.getChildCount(); i++) {
             int position = first + i;
             if (position >= 0 && position < rows.size()) getView(position, list.getChildAt(i), list);

@@ -23,6 +23,7 @@ final class PullRefreshLayout extends FrameLayout {
     private final int touchSlop, threshold, maxOffset, indicatorSize;
     private float downX, downY, offset;
     private boolean eligible, dragging, refreshing;
+    private boolean refreshEnabled = true;
     private ValueAnimator settle;
 
     PullRefreshLayout(Ui ui, View scrolling, String label, Runnable refresh) {
@@ -52,13 +53,13 @@ final class PullRefreshLayout extends FrameLayout {
         scrolling.setAccessibilityDelegate(new AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
-                if (!refreshing && !scrolling.canScrollVertically(-1)) {
+                if (canStartPull()) {
                     info.addAction(new AccessibilityNodeInfo.AccessibilityAction(actionId, label));
                 }
             }
 
             @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
-                if (action == actionId && !refreshing && !scrolling.canScrollVertically(-1)) {
+                if (action == actionId && canStartPull()) {
                     startRefresh();
                     return true;
                 }
@@ -70,7 +71,7 @@ final class PullRefreshLayout extends FrameLayout {
     @Override public boolean onInterceptTouchEvent(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN -> {
-                eligible = !refreshing && !scrolling.canScrollVertically(-1);
+                eligible = canStartPull();
                 if (eligible && settle != null && settle.isRunning()) {
                     settle.cancel();
                     showOffset(0);
@@ -106,7 +107,7 @@ final class PullRefreshLayout extends FrameLayout {
             case MotionEvent.ACTION_UP -> {
                 if (dragging) {
                     updateDrag(event.getY());
-                    if (offset >= threshold) startRefresh();
+                    if (refreshEnabled && offset >= threshold) startRefresh();
                     else animateTo(0);
                 }
                 dragging = false;
@@ -137,6 +138,14 @@ final class PullRefreshLayout extends FrameLayout {
 
     boolean isRefreshing() {
         return refreshing;
+    }
+
+    void setRefreshEnabled(boolean enabled) {
+        refreshEnabled = enabled;
+    }
+
+    private boolean canStartPull() {
+        return refreshEnabled && !refreshing && !scrolling.canScrollVertically(-1);
     }
 
     void finishRefresh() {

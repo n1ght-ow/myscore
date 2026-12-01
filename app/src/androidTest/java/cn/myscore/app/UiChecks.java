@@ -26,15 +26,15 @@ final class UiChecks {
             require(original.getWindow().getAttributes().preferredDisplayModeId==0,"refresh hint does not force a resolution mode");
         });checks+=2;
         Method render=MainActivity.class.getDeclaredMethod("render",boolean.class);render.setAccessible(true);
-        Field scoreList=field("scoreList"),scoreAdapter=field("scoreAdapter"),headerView=field("headerView");
+        Field scoreList=field("scoreList"),scoreAdapter=field("scoreAdapter"),scoreContext=field("scoreContext");
         test.runOnMainSync(()->{try{
             render.invoke(original,true);
-            Object previousList=scoreList.get(original),previousAdapter=scoreAdapter.get(original),previousHeader=headerView.get(original);
+            Object previousList=scoreList.get(original),previousAdapter=scoreAdapter.get(original),previousContext=scoreContext.get(original);
             View first=((ViewGroup)previousList).getChildAt(0);
             render.invoke(original,true);
             require(scoreList.get(original)==previousList,"automatic update retains the recycled scrolling list");
             require(scoreAdapter.get(original)==previousAdapter,"automatic update retains its adapter");
-            require(headerView.get(original)==previousHeader,"automatic update retains the collapsing header");
+            require(scoreContext.get(original)==previousContext,"automatic update retains the scrolling date and filters");
             require(((ViewGroup)previousList).getChildAt(0)==first,"unchanged data retains visible rows");
         }catch(ReflectiveOperationException e){throw new AssertionError(e);}});checks+=4;
         Object[] filterState=new Object[2];
@@ -77,7 +77,7 @@ final class UiChecks {
         require(recreated!=null,"activity recreates");test.waitForIdleSync();checks++;
         require(hasText(test,recreated,"单场订阅"),"settings remains selected after recreation");checks++;
         test.runOnMainSync(()->click(recreated.getWindow().getDecorView(),"比赛"));test.waitForIdleSync();
-        require(hasText(test,recreated,"N1ghtScore"),"matches remain reachable after recreation");checks++;
+        require(scoreContext.get(recreated) instanceof View view&&view.isShown(),"matches remain reachable after recreation");checks++;
         return checks;
     }
     private static Field field(String name)throws NoSuchFieldException{Field field=MainActivity.class.getDeclaredField(name);field.setAccessible(true);return field;}

@@ -84,6 +84,7 @@ implements ScoreAdapter.Host {
     private final Map<String,Long> prefetchedAt = new HashMap<String,Long>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private int pendingScorePosition = -1;
+    private int pendingScoreTop;
     private int pendingPadPosition = -1;
     private int pendingPadFocusScroll = -1;
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
@@ -94,16 +95,19 @@ implements ScoreAdapter.Host {
     private LinearLayout root;
     private LinearLayout body;
     private LiquidGlass.LensBar nav;
-    private LinearLayout headerView;
+    private PullRefreshLayout pullRefresh;
+    private LinearLayout scoreContext;
     private View cs2EventsAction;
     private CompetitionCapsule scoreFilters;
     private LinearLayout dateSelectorView;
     private LiquidGlass.LensBar dateLensBar;
     private List<LocalDate> dateRailDates = List.of();
-    private LinearLayout feedBarView;
-    private LinearLayout headerLivePill;
-    private TextView headerLiveText;
-    private Ui.Icon headerGroupIcon;
+    private TextView feedStatus;
+    private TextView feedSavedChip;
+    private LinearLayout feedLiveChip;
+    private TextView feedLiveCount;
+    private FrameLayout groupToggle;
+    private Ui.Icon groupToggleIcon;
     private LocalDate headerDay;
     private FrameLayout stage;
     private ScrollView scroll;
@@ -111,8 +115,6 @@ implements ScoreAdapter.Host {
     private ScoreAdapter scoreAdapter;
     private int tab = 0;
     private int dayOffset = 0;
-    private int headerHeight = 0;
-    private int headerOffset = 0;
     private String group = "全部";
     private String lens = ScoreFeedOrganizer.LENS_ALL;
     private String groupMode = ScoreFeedOrganizer.GROUP_COMPETITION;
@@ -246,6 +248,12 @@ implements ScoreAdapter.Host {
             this.lens = state.getString("lens", ScoreFeedOrganizer.LENS_ALL);
             this.padSelectedId = state.getString("pad_selected", "");
             this.pendingScorePosition = state.getInt("score_position", -1);
+            if (state.containsKey("score_top")) {
+                this.pendingScoreTop = state.getInt("score_top");
+            } else if (this.pendingScorePosition > 0) {
+                // Older bundles stored the adapter position before the date controls became a list header.
+                this.pendingScorePosition++;
+            }
             this.pendingPadPosition = state.getInt("pad_position", -1);
             this.pendingPadFocusScroll = state.getInt("pad_focus_scroll", -1);
             String pending = state.getString("pending_subscription", "");
@@ -322,7 +330,10 @@ implements ScoreAdapter.Host {
         b.putString("group", this.group);
         b.putString("lens", this.lens);
         b.putString("pad_selected", this.padSelectedId);
-        b.putInt("score_position", this.scoreList == null ? this.pendingScorePosition : this.scoreList.getFirstVisiblePosition());
+        View firstScoreRow = this.scoreList == null ? null : this.scoreList.getChildAt(0);
+        boolean saveVisibleScore = firstScoreRow != null && this.pendingScorePosition < 0;
+        b.putInt("score_position", saveVisibleScore ? this.scoreList.getFirstVisiblePosition() : this.pendingScorePosition);
+        b.putInt("score_top", saveVisibleScore ? firstScoreRow.getTop() : this.pendingScoreTop);
         b.putInt("pad_position", this.padList == null ? this.pendingPadPosition : this.padList.getFirstVisiblePosition());
         b.putInt("pad_focus_scroll", this.padFocusScroll == null ? this.pendingPadFocusScroll : this.padFocusScroll.getScrollY());
         if (this.pendingSubscription != null) {
@@ -453,16 +464,18 @@ implements ScoreAdapter.Host {
     }
 
     private void load(boolean force) {
+        // Settings uses the source loader on a manual pull, without starting its own polling cycle.
+        boolean settingsRefresh = this.tab == 1;
+        if (!this.active || (settingsRefresh && (this.pullRefresh == null || !this.pullRefresh.isRefreshing()))) {
+            return;
+        }
         this.handler.removeCallbacks(this.settleLoad);
         if (force) {
             Logos.retryFailures();
             this.renderedScores = "";
         }
         this.handler.removeCallbacks(this.tick);
-        if (this.tab == 1 || !this.active) {
-            return;
-        }
-        if (!this.loadedDay.equals(Match.today(System.currentTimeMillis()))) {
+        if (!settingsRefresh && !this.loadedDay.equals(Match.today(System.currentTimeMillis()))) {
             this.loadedDay = Match.today(System.currentTimeMillis());
             this.select(this.tab, this.group, this.dayOffset, true);
             return;
@@ -495,7 +508,7 @@ implements ScoreAdapter.Host {
                     all = all == null ? new Repository.Snapshot() : subset(all, "全部");
                     all.merge(batch);
                     this.rememberAll("全部", f, all);
-                    this.snapshot = subset(all, this.group);
+                    this.snapshot = settingsRefresh ? all : subset(all, this.group);
                     if (!this.partialRenderQueued) {
                         this.partialRenderQueued = true;
                         this.handler.postDelayed(this.renderPartial, 32L);
@@ -520,11 +533,14 @@ implements ScoreAdapter.Host {
                 this.handler.removeCallbacks(this.renderSoon);
                 this.cancelPartialRender();
                 this.rememberAll("全部", f, next);
-                this.snapshot = subset(next, this.group);
+                this.snapshot = settingsRefresh ? next : subset(next, this.group);
+                if (this.pullRefresh != null && (settingsRefresh || !this.pendingForce)) {
+                    this.pullRefresh.finishRefresh();
+                }
                 if (this.active) {
                     this.render(true);
                 }
-                if (this.active) {
+                if (this.active && !settingsRefresh) {
                     if (this.pending) {
                         this.load(false);
                         return;
@@ -566,6 +582,7 @@ implements ScoreAdapter.Host {
         if (!keepScoreRequest && this.scoreRequest != null) {
             this.scoreRequest.cancel(true);
         }
+        if (!keepScoreRequest && this.pullRefresh != null) this.pullRefresh.finishRefresh();
         this.busy = keepScoreRequest;
         this.pending = false;
         if (!keepScoreRequest) this.pendingForce = false;
@@ -583,7 +600,6 @@ implements ScoreAdapter.Host {
         this.tab = nextTab;
         this.group = nextGroup;
         this.dayOffset = offset;
-        this.headerOffset = 0;
         this.lastScoreScroll = 0L;
         if (this.tab == 1) {
             this.selectionLoading = false;
@@ -856,7 +872,7 @@ implements ScoreAdapter.Host {
             this.renderPad(false);
             return;
         }
-        if (this.headerView == null || this.isFinishing() || this.isDestroyed()) {
+        if (this.scoreContext == null || this.isFinishing() || this.isDestroyed()) {
             return;
         }
         this.updateCs2EventsAction();
@@ -868,17 +884,15 @@ implements ScoreAdapter.Host {
                 this.headerDay = this.from();
                 this.dateLensBar.setSelectedIndex(inRail, true);
             } else {
-                int index = this.headerView.indexOfChild(this.dateSelectorView);
+                int index = this.scoreContext.indexOfChild(this.dateSelectorView);
                 if (index >= 0) {
-                    this.headerView.removeView(this.dateSelectorView);
+                    this.scoreContext.removeView(this.dateSelectorView);
                     this.dateSelectorView = this.dateSelector();
-                    this.headerView.addView(this.dateSelectorView, index);
-                    this.headerView.post(this::syncHeaderHeight);
+                    this.scoreContext.addView(this.dateSelectorView, index);
                 }
             }
         }
         this.refreshFeedBar();
-        this.headerView.setTranslationY(0.0f);
     }
 
     private void refreshFilterChips() {
@@ -926,6 +940,13 @@ implements ScoreAdapter.Host {
         boolean scores = this.tab == 0;
         this.root.removeAllViews();
         this.scoreFilters = null;
+        this.scoreContext = null;
+        this.feedStatus = null;
+        this.feedLiveChip = null;
+        this.feedLiveCount = null;
+        this.feedSavedChip = null;
+        this.groupToggle = null;
+        this.groupToggleIcon = null;
         this.dateSelectorView = null;
         this.dateLensBar = null;
         this.dateRailDates = List.of();
@@ -938,123 +959,54 @@ implements ScoreAdapter.Host {
             this.scoreList = new ScoreList((Context)this);
             this.scoreList.setClipToPadding(false);
             this.scoreList.setPadding(this.ui.dp(16), 0, this.ui.dp(16), this.ui.dp(152));
-            this.scoreList.setOnScrollPixels(this::onScoreScroll);
+            this.scoreList.setOnScrollPixels(delta -> this.lastScoreScroll = SystemClock.uptimeMillis());
+            this.scoreContext = this.ui.column();
+            this.dateSelectorView = this.dateSelector();
+            this.scoreContext.addView(this.dateSelectorView);
+            this.addFeedBar(this.scoreContext);
+            this.cs2EventsAction = this.cs2EventsAction();
+            this.cs2EventsAction.setPadding(0, 0, 0, this.ui.dp(6));
+            this.scoreContext.addView(this.cs2EventsAction);
+            this.updateCs2EventsAction();
+            this.scoreList.addHeaderView(this.scoreContext, null, false);
             this.scoreAdapter = new ScoreAdapter(this.ui, this);
             this.scoreAdapter.attach(this.scoreList);
             this.scoreList.setAdapter((ListAdapter)this.scoreAdapter);
-            this.stage.addView((View)this.scoreList, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
+            this.addPullRefresh(this.scoreList, "Refresh matches");
+            this.renderedScores = "";
+            this.updateScoreRows();
         } else {
             this.scroll = new ScrollView((Context)this);
             this.scroll.setFillViewport(true);
             this.scroll.setClipToPadding(false);
             this.scroll.setVerticalScrollBarEnabled(false);
-            this.scroll.setPadding(0, this.ui.dp(50.0f), 0, 0);
             this.body = this.ui.column();
-            this.body.setPadding(this.ui.dp(16), this.ui.dp(4), this.ui.dp(16), this.ui.dp(96));
+            this.body.setPadding(this.ui.dp(16), this.ui.dp(8), this.ui.dp(16), this.ui.dp(96));
             this.scroll.addView((View)this.body);
-            this.stage.addView((View)this.scroll, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
-            this.scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
-                if (this.headerHeight <= 0) {
-                    return;
-                }
-                int delta = y - oy;
-                if (delta > 0) {
-                    this.headerOffset = Math.min(this.headerHeight, this.headerOffset + delta);
-                } else if (delta < 0) {
-                    this.headerOffset = 0;
-                } else {
-                    return;
-                }
-                this.headerView.setTranslationY((float)(-this.headerOffset));
-            });
-        }
-        this.headerView = this.ui.column();
-        this.headerView.setClipChildren(false);
-        this.headerView.setClipToPadding(false);
-        this.headerView.setBackgroundColor(this.ui.scheduleBackground);
-        this.header(this.headerView);
-        if (scores) {
-            this.dateSelectorView = this.dateSelector();
-            this.headerView.addView(this.dateSelectorView);
-            this.feedBarView = this.ui.row();
-            this.feedBarView.setPadding(this.ui.dp(16.0f), this.ui.dp(2.0f), this.ui.dp(16.0f), this.ui.dp(8.0f));
-            this.headerView.addView(this.feedBarView);
-            View events = this.cs2EventsAction();
-            events.setPadding(this.ui.dp(16.0f), 0, this.ui.dp(16.0f), this.ui.dp(6.0f));
-            this.cs2EventsAction = events;
-            this.headerView.addView(events);
-            this.updateCs2EventsAction();
-            this.refreshFeedBar();
-        }
-        this.stage.addView((View)this.headerView, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -2, 48));
-        this.headerHeight = this.measureHeader();
-        this.headerOffset = 0;
-        this.headerView.setTranslationY(0.0f);
-        if (scores) {
-            this.scoreList.setPadding(this.ui.dp(16), this.headerHeight, this.ui.dp(16), this.ui.dp(152));
-            this.renderedScores = "";
-            this.updateScoreRows();
-        } else {
-            this.scroll.setPadding(0, this.headerHeight, 0, 0);
+            this.addPullRefresh(this.scroll, "Refresh settings");
             this.renderedSettings = "";
             this.settings();
             this.renderedSettings = this.settingsKey();
         }
         this.navigation();
-        this.headerView.post(this::syncHeaderHeight);
     }
 
-    private int measureHeader() {
-        int width = this.root.getWidth() - this.root.getPaddingLeft() - this.root.getPaddingRight();
-        if (width <= 0) {
-            width = this.getResources().getDisplayMetrics().widthPixels;
-        }
-        this.headerView.measure(View.MeasureSpec.makeMeasureSpec((int)width, (int)0x40000000), View.MeasureSpec.makeMeasureSpec((int)0, (int)0));
-        return Math.max(0, this.headerView.getMeasuredHeight());
-    }
-
-    private void syncHeaderHeight() {
-        if (this.headerView == null || this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        int height = this.headerView.getHeight();
-        if (height <= 0) {
-            return;
-        }
-        this.headerHeight = height;
-        if (this.tab == 0 && this.scoreList != null) {
-            if (this.scoreList.getPaddingTop() != height) {
-                this.scoreList.setPadding(this.scoreList.getPaddingLeft(), height,
-                    this.scoreList.getPaddingRight(), this.scoreList.getPaddingBottom());
+    private void addPullRefresh(View scrolling, String label) {
+        this.pullRefresh = new PullRefreshLayout(this.ui, scrolling, label, () -> {
+            if (this.tab == 1) {
+                this.refreshSubscribed();
+                this.render(true);
             }
-        } else if (this.scroll != null && this.scroll.getPaddingTop() != height) {
-            this.scroll.setPadding(0, height, 0, 0);
-        }
-        this.headerView.setTranslationY((float)(-Math.min(this.headerOffset, height)));
-    }
-
-    private void onScoreScroll(int delta) {
-        this.lastScoreScroll = SystemClock.uptimeMillis();
-        if (this.headerView == null || this.headerHeight <= 0) {
-            return;
-        }
-        if (delta > 0) {
-            int next = Math.min(this.headerHeight, this.headerOffset + delta);
-            if (next != this.headerOffset) {
-                this.headerOffset = next;
-                this.headerView.setTranslationY((float)(-this.headerOffset));
-            }
-        } else if (delta < 0 && this.headerOffset != 0) {
-            this.headerOffset = 0;
-            this.headerView.setTranslationY(0.0f);
-        }
+            this.load(true);
+        });
+        this.stage.addView(this.pullRefresh, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private void applyPendingScorePosition(int count) {
         if (this.pendingScorePosition < 0 || this.scoreList == null || count <= 0) return;
-        int position = Math.min(this.pendingScorePosition, Math.max(0, this.scoreList.getCount() - 1));
+        int position = Math.min(this.pendingScorePosition, this.scoreList.getCount() - 1);
         this.pendingScorePosition = -1;
-        this.scoreList.post(() -> this.scoreList.setSelection(position));
+        this.scoreList.setSelectionFromTop(position, this.pendingScoreTop);
     }
     private void applyPendingPadPosition(int count) {
         if (this.pendingPadPosition < 0 || this.padList == null || count <= 0) return;
@@ -1206,71 +1158,22 @@ implements ScoreAdapter.Host {
         return key.toString();
     }
 
-    private void header(LinearLayout parent) {
-        LinearLayout header = this.ui.row();
-        header.setMinimumHeight(this.ui.dp(52.0f));
-        header.setPadding(this.ui.dp(16), this.ui.dp(4), this.ui.dp(8), this.ui.dp(4));
-        if (this.tab == 0) {
-            FrameLayout brandBox = new FrameLayout(this);
-            brandBox.setBackground(this.ui.shape(this.ui.scheduleControl, 10));
-            Ui.Icon mark = new Ui.Icon((Context)this, "mark", this.ui.action);
-            brandBox.addView(mark, new FrameLayout.LayoutParams(this.ui.dp(18.0f), this.ui.dp(18.0f), Gravity.CENTER));
-            LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(this.ui.dp(34.0f), this.ui.dp(34.0f));
-            mp.setMarginEnd(this.ui.dp(10.0f));
-            header.addView(brandBox, mp);
-        }
-        TextView heading = Ui.singleLine(this.ui.display(this.tab == 0 ? "N1ghtScore" : "Settings", 20, this.ui.text));
-        header.addView((View)heading, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-        if (this.tab == 0) {
-            // Live counter pill (toggles Live-only lens)
-            this.headerLivePill = this.ui.row();
-            this.headerLivePill.setPadding(this.ui.dp(10.0f), this.ui.dp(5.0f), this.ui.dp(10.0f), this.ui.dp(5.0f));
-            View dot = new View(this);
-            dot.setBackground(this.ui.shape(this.ui.live, Ui.PILL_RADIUS));
-            LinearLayout.LayoutParams dp = new LinearLayout.LayoutParams(this.ui.dp(6), this.ui.dp(6));
-            dp.setMarginEnd(this.ui.dp(5));
-            this.headerLivePill.addView(dot, dp);
-            this.headerLiveText = Ui.singleLine(this.ui.text("LIVE", 11, this.ui.live, true));
-            this.headerLivePill.addView(this.headerLiveText);
-            this.headerLivePill.setFocusable(true);
-            this.headerLivePill.setOnClickListener(v -> this.toggleLens(ScoreFeedOrganizer.LENS_LIVE));
-            this.headerLivePill.setVisibility(View.GONE);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            lp.setMarginEnd(this.ui.dp(6.0f));
-            header.addView(this.headerLivePill, lp);
-
-            // Toggle competition vs status grouping.
-            FrameLayout groupToggle = new FrameLayout(this);
-            boolean byLeague = ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode);
-            this.headerGroupIcon = new Ui.Icon(this, byLeague ? "layers" : "clock", this.ui.text);
-            groupToggle.addView(this.headerGroupIcon, new FrameLayout.LayoutParams(this.ui.dp(18.0f), this.ui.dp(18.0f), Gravity.CENTER));
-            this.ui.clickable(groupToggle, 0, Ui.PILL_RADIUS);
-            groupToggle.setContentDescription(byLeague ? "Grouped by competition · Tap to group by status" : "Grouped by status · Tap to group by competition");
-            groupToggle.setTooltipText(byLeague ? "Grouped by competition" : "Grouped by status");
-            groupToggle.setFocusable(true);
-            groupToggle.setOnClickListener(v -> this.toggleGroupMode());
-            LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(this.ui.dp(48), this.ui.dp(48));
-            header.addView(groupToggle, gp);
-
-            FrameLayout refresh = this.headerAction("refresh", "Refresh matches", () -> this.load(true));
-            refresh.setLayoutParams(new LinearLayout.LayoutParams(this.ui.dp(48), this.ui.dp(48)));
-            header.addView(refresh);
-        }
-        parent.addView((View)header);
-    }
-
     private void toggleGroupMode() {
         this.groupMode = ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode)
             ? ScoreFeedOrganizer.GROUP_STATUS : ScoreFeedOrganizer.GROUP_COMPETITION;
         this.prefs.edit().putString("feed_group_mode", this.groupMode).apply();
-        if (this.headerGroupIcon != null) {
-            boolean byLeague = ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode);
-            this.headerGroupIcon.set(byLeague ? "layers" : "clock", this.ui.text);
-        }
+        this.bindGroupToggle();
         this.renderedScores = "";
         this.updateScoreRows();
         Toast.makeText(this, ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode)
             ? "Grouped by competition" : "Grouped by match status", Toast.LENGTH_SHORT).show();
+    }
+
+    private void bindGroupToggle() {
+        boolean byLeague = ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode);
+        this.groupToggleIcon.set(byLeague ? "layers" : "clock", this.ui.text);
+        this.groupToggle.setContentDescription(byLeague ? "Grouped by competition · Tap to group by status" : "Grouped by status · Tap to group by competition");
+        this.groupToggle.setTooltipText(byLeague ? "Grouped by competition" : "Grouped by status");
     }
 
     private void toggleLens(String target) {
@@ -1280,50 +1183,91 @@ implements ScoreAdapter.Host {
         this.updateScoreRows();
     }
 
+    private void addFeedBar(LinearLayout parent) {
+        LinearLayout bar = this.ui.row();
+        bar.setPadding(0, this.ui.dp(2), 0, this.ui.dp(8));
+        this.feedStatus = this.ui.text("", 11, this.ui.scheduleMuted, false);
+        bar.addView(this.feedStatus, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        this.groupToggle = new FrameLayout(this);
+        this.groupToggleIcon = new Ui.Icon(this, "layers", this.ui.text);
+        this.groupToggle.addView(this.groupToggleIcon, new FrameLayout.LayoutParams(this.ui.dp(18), this.ui.dp(18), Gravity.CENTER));
+        this.ui.clickable(this.groupToggle, 0, Ui.PILL_RADIUS);
+        this.groupToggle.setFocusable(true);
+        this.groupToggle.setOnClickListener(v -> this.toggleGroupMode());
+        this.bindGroupToggle();
+        bar.addView(this.groupToggle, new LinearLayout.LayoutParams(this.ui.dp(48), this.ui.dp(48)));
+
+        this.feedLiveChip = this.ui.row();
+        this.feedLiveChip.setPadding(this.ui.dp(10), this.ui.dp(4), this.ui.dp(10), this.ui.dp(4));
+        View dot = new View(this);
+        dot.setBackground(this.ui.shape(this.ui.live, Ui.PILL_RADIUS));
+        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(this.ui.dp(6), this.ui.dp(6));
+        dotParams.setMarginEnd(this.ui.dp(5));
+        this.feedLiveChip.addView(dot, dotParams);
+        this.feedLiveCount = Ui.singleLine(this.ui.text("", 11, this.ui.live, true));
+        this.feedLiveChip.addView(this.feedLiveCount);
+        this.feedLiveChip.setFocusable(true);
+        this.feedLiveChip.setOnClickListener(v -> this.toggleLens(ScoreFeedOrganizer.LENS_LIVE));
+        this.feedLiveChip.setVisibility(View.GONE);
+        LinearLayout.LayoutParams liveParams = new LinearLayout.LayoutParams(-2, -2);
+        liveParams.setMarginStart(this.ui.dp(8));
+        bar.addView(this.feedLiveChip, liveParams);
+
+        this.feedSavedChip = Ui.singleLine(this.ui.text("", 11, this.ui.action, true));
+        this.feedSavedChip.setPadding(this.ui.dp(10), this.ui.dp(4), this.ui.dp(10), this.ui.dp(4));
+        this.feedSavedChip.setFocusable(true);
+        this.feedSavedChip.setOnClickListener(v -> this.toggleLens(ScoreFeedOrganizer.LENS_SAVED));
+        this.feedSavedChip.setVisibility(View.GONE);
+        LinearLayout.LayoutParams savedParams = new LinearLayout.LayoutParams(-2, -2);
+        savedParams.setMarginStart(this.ui.dp(8));
+        bar.addView(this.feedSavedChip, savedParams);
+        parent.addView(bar);
+    }
+
     private void refreshFeedBar() {
-        if (this.feedBarView == null || this.tab != 0) return;
+        if (this.feedStatus == null || this.tab != 0) return;
         List<Match> all = this.snapshot.matches();
         ScoreFeedOrganizer.FeedSummary summary = ScoreFeedOrganizer.summarize(all, this.subscribed);
 
-        if (this.headerLivePill != null && this.headerLiveText != null) {
-            if (summary.live() > 0) {
-                boolean activeLive = ScoreFeedOrganizer.LENS_LIVE.equals(this.lens);
-                this.headerLivePill.setVisibility(View.VISIBLE);
-                this.headerLiveText.setText(summary.live() + " LIVE");
-                this.headerLiveText.setTextColor(activeLive ? android.graphics.Color.WHITE : this.ui.live);
-                this.ui.clickableDrawable(this.headerLivePill,
+        if (summary.live() > 0) {
+            boolean activeLive = ScoreFeedOrganizer.LENS_LIVE.equals(this.lens);
+            String liveLabel = summary.live() + " LIVE";
+            if (!liveLabel.contentEquals(this.feedLiveCount.getText())) this.feedLiveCount.setText(liveLabel);
+            if (this.feedLiveChip.getVisibility() != View.VISIBLE || this.feedLiveChip.isSelected() != activeLive) {
+                this.feedLiveChip.setSelected(activeLive);
+                this.feedLiveCount.setTextColor(activeLive ? android.graphics.Color.WHITE : this.ui.live);
+                this.ui.clickableDrawable(this.feedLiveChip,
                     activeLive ? this.ui.glassTinted(this.ui.live, Ui.PILL_RADIUS)
                         : this.ui.glassField(Ui.PILL_RADIUS),
                     Ui.PILL_RADIUS);
-            } else {
-                this.headerLivePill.setVisibility(View.GONE);
-                if (ScoreFeedOrganizer.LENS_LIVE.equals(this.lens)) this.lens = ScoreFeedOrganizer.LENS_ALL;
+                this.feedLiveChip.setVisibility(View.VISIBLE);
             }
+        } else {
+            this.feedLiveChip.setVisibility(View.GONE);
+            if (ScoreFeedOrganizer.LENS_LIVE.equals(this.lens)) this.lens = ScoreFeedOrganizer.LENS_ALL;
         }
 
-        this.feedBarView.removeAllViews();
         long latest = 0L;
         for (Repository.Batch b : this.snapshot.batches) latest = Math.max(latest, b.fetched);
-        String modeHint = ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode) ? "By league" : "By status";
         String syncText = latest > 0L ? "Synced " + MainActivity.formatInstant(latest, "HH:mm") : (this.busy ? "Syncing…" : "Ready");
-        String statusLine = matchCount(all.size()) + " · " + modeHint + " · " + syncText;
-        TextView info = this.ui.text(statusLine, 11, this.snapshot.failed() ? this.ui.warn : this.ui.scheduleMuted, false);
-        this.feedBarView.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
+        String statusLine = matchCount(all.size()) + " · " + syncText;
+        if (!statusLine.contentEquals(this.feedStatus.getText())) this.feedStatus.setText(statusLine);
+        this.feedStatus.setTextColor(this.snapshot.failed() ? this.ui.warn : this.ui.scheduleMuted);
 
         if (summary.saved() > 0 || ScoreFeedOrganizer.LENS_SAVED.equals(this.lens)) {
             boolean savedOn = ScoreFeedOrganizer.LENS_SAVED.equals(this.lens);
-            TextView savedChip = Ui.singleLine(this.ui.text("Saved " + summary.saved(), 11, savedOn ? this.ui.onAction : this.ui.action, true));
-            savedChip.setPadding(this.ui.dp(10), this.ui.dp(4), this.ui.dp(10), this.ui.dp(4));
-            this.ui.clickableDrawable(savedChip,
-                savedOn ? this.ui.glassTinted(this.ui.action, Ui.PILL_RADIUS)
-                    : this.ui.glassField(Ui.PILL_RADIUS),
-                Ui.PILL_RADIUS);
-            savedChip.setFocusable(true);
-            savedChip.setOnClickListener(v -> this.toggleLens(ScoreFeedOrganizer.LENS_SAVED));
-            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-2, -2);
-            sp.setMarginStart(this.ui.dp(8));
-            this.feedBarView.addView(savedChip, sp);
-        }
+            String savedLabel = "Saved " + summary.saved();
+            if (!savedLabel.contentEquals(this.feedSavedChip.getText())) this.feedSavedChip.setText(savedLabel);
+            if (this.feedSavedChip.getVisibility() != View.VISIBLE || this.feedSavedChip.isSelected() != savedOn) {
+                this.feedSavedChip.setSelected(savedOn);
+                this.feedSavedChip.setTextColor(savedOn ? this.ui.onAction : this.ui.action);
+                this.ui.clickableDrawable(this.feedSavedChip,
+                    savedOn ? this.ui.glassTinted(this.ui.action, Ui.PILL_RADIUS)
+                        : this.ui.glassField(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+                this.feedSavedChip.setVisibility(View.VISIBLE);
+            }
+        } else this.feedSavedChip.setVisibility(View.GONE);
     }
 
     private View cs2EventsAction() {
@@ -1348,18 +1292,6 @@ implements ScoreAdapter.Host {
         int visibility = this.tab == 0 && this.group.equals("CS2") ? View.VISIBLE : View.GONE;
         if (this.cs2EventsAction.getVisibility() == visibility) return;
         this.cs2EventsAction.setVisibility(visibility);
-        if (!this.pad && this.headerView != null) this.headerView.post(this::syncHeaderHeight);
-    }
-
-    private FrameLayout headerAction(String kind, String description, Runnable click) {
-        FrameLayout button = new FrameLayout((Context)this);
-        button.addView((View)new Ui.Icon((Context)this, kind, this.ui.text), (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(18.0f), this.ui.dp(18.0f), 17));
-        this.ui.clickable((View)button, 0, 24);
-        button.setContentDescription((CharSequence)description);
-        button.setFocusable(true);
-        button.setOnClickListener(v -> click.run());
-        button.setLayoutParams((ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(44.0f), this.ui.dp(44.0f)));
-        return button;
     }
 
     /** Modern interactive 7-day horizontal date rail with draggable Liquid Glass lens + calendar modal shortcut. */
@@ -1371,7 +1303,7 @@ implements ScoreAdapter.Host {
         LinearLayout bar = this.ui.row();
         bar.setClipChildren(false);
         bar.setClipToPadding(false);
-        bar.setPadding(this.ui.dp(16), this.ui.dp(4), this.ui.dp(16), this.ui.dp(4));
+        bar.setPadding(0, this.ui.dp(4), 0, this.ui.dp(4));
 
         LiquidGlass.LensBar rail = this.ui.dateRailTrack();
         this.dateLensBar = rail;
@@ -2062,7 +1994,10 @@ implements ScoreAdapter.Host {
             }
             content.append("\n\n");
         }
-        content.append("Sources: ESPN and 5EPlay. Data may be delayed. When a connection fails, the last successful data is kept. Completed matches and details are read once and stop updating automatically; use Refresh to check manually.");
+        content.append("Sources: ESPN and 5EPlay. Data may be delayed. When a connection fails, the last successful data is kept. Completed matches and details stop updating automatically.");
+        content.append(this.pad ? " Use Refresh in Scores to check manually."
+            : " Pull down from the top of Scores or Settings to check manually.");
+        content.append(" Match details have their own Refresh action.");
         Sheet.message(this, "Data sources & connection", content.toString());
     }
 

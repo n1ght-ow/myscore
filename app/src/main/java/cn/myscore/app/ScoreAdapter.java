@@ -49,7 +49,7 @@ final class ScoreAdapter extends BaseAdapter {
         rows = next;
         if (!same || (list != null && list.isLayoutRequested())) { notifyDataSetChanged(); return true; }
         if (list == null) return false;
-        int first = list.getFirstVisiblePosition();
+        int first = list.getFirstVisiblePosition() - list.getHeaderViewsCount();
         for (int i = 0; i < list.getChildCount(); i++) {
             int position = first + i;
             if (position >= 0 && position < rows.size()) getView(position, list.getChildAt(i), list);

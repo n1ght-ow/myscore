@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
@@ -75,7 +76,7 @@ public final class StandingsInstrumentation extends Instrumentation {
                 if (label.equals("FA Cup") || label.equals("Carabao Cup")) cycleCup(label);
                 if (label.equals("CS2")) inspectCs2();
             }
-            click(activity, "Back");
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             awaitHome(home);
             result.putString("stream", "\nPASS: " + checks + " native standings checks (" + theme + ").\n");
         } catch (Throwable failure) {
@@ -92,7 +93,7 @@ public final class StandingsInstrumentation extends Instrumentation {
         Activity team;
         try {
             long deadline = SystemClock.uptimeMillis() + 45_000;
-            if (!hasTeamLink()) click(activity, "Refresh standings");
+            if (!hasTeamLink()) refreshStandings();
             while (!hasTeamLink() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(150);
             runOnMainSync(() -> {
                 View row = linkedTeamOnMain();
@@ -114,6 +115,20 @@ public final class StandingsInstrumentation extends Instrumentation {
         boolean[] found = new boolean[1];
         runOnMainSync(() -> found[0] = linkedTeamOnMain() != null);
         return found[0];
+    }
+
+    private void refreshStandings() throws ReflectiveOperationException {
+        var field = StandingsActivity.class.getDeclaredField("scroll");
+        field.setAccessible(true);
+        View scroll = (View) field.get(activity);
+        runOnMainSync(() -> {
+            for (var action : scroll.createAccessibilityNodeInfo().getActionList()) {
+                if ("Refresh standings".equals(action.getLabel())) {
+                    check(scroll.performAccessibilityAction(action.getId(), null), "request a standings refresh");
+                    return;
+                }
+            }
+        });
     }
 
     private View linkedTeamOnMain() {

@@ -91,14 +91,16 @@ public final class TabletRegressionInstrumentation extends Instrumentation {
     private void tabletNavigation(Activity activity)throws Exception{
         if(!field("pad").getBoolean(activity)){
             Method select=MainActivity.class.getDeclaredMethod("select",int.class,String.class,int.class);select.setAccessible(true);
-            Object list=field("scoreList").get(activity),header=field("headerView").get(activity);
+            Object list=field("scoreList").get(activity),scoreContext=field("scoreContext").get(activity);
             int day=field("dayOffset").getInt(activity);String original=(String)field("group").get(activity);
-            for(String group:new String[]{"NBA","NFL","F1","CS2","足球","全部"}){
+            for(String group:new String[]{"NBA","NFL","F1","CS2","epl","全部"}){
                 runOnMainSync(()->{try{
                     select.invoke(activity,0,group,day);
                     require(list!=null&&field("scoreList").get(activity)==list,"compact window retains its list while switching sport");
-                    require(field("headerView").get(activity)==header,"compact window retains its header while switching sport");
-                    View selected=findDescription((View)header,group+"，已选中");require(selected!=null&&selected.isSelected(),"compact filter follows "+group);
+                    require(field("scoreContext").get(activity)==scoreContext,"compact window retains its date and filters while switching sport");
+                    String label=switch(group){case "F1"->"Formula 1";case "CS2"->"Counter-Strike 2";case "epl"->"Premier League";case "全部"->"All";default->group;};
+                    View selected=findDescription((View)field("scoreFilters").get(activity),label);
+                    require(selected!=null&&selected.isSelected(),"compact filter follows "+group);
                 }catch(Exception e){throw new AssertionError(e);}});waitForIdleSync();
             }
             runOnMainSync(()->{try{select.invoke(activity,0,original,day);}catch(Exception e){throw new AssertionError(e);}});return;

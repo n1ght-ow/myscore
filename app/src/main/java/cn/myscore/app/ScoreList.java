@@ -9,8 +9,8 @@ import android.widget.AbsListView;
 import android.widget.ListView;
 
 /**
- * Platform list with view recycling. The compact header overlay follows pixel deltas without
- * rebuilding the screen, so a ten-second score refresh never replaces the scrolling container.
+ * Platform list with view recycling and scroll tracking so automatic score updates can wait
+ * until scrolling settles.
  */
 final class ScoreList extends ListView {
     interface OnScrollPixels { void onScroll(int deltaPixels); }
@@ -39,7 +39,6 @@ final class ScoreList extends ListView {
                 if(child==null){scrollTracker.reset();return;}
                 int delta=scrollTracker.update(first,child.getTop(),child.getHeight(),getHeight(),
                         !layingOut&&scrollState!=AbsListView.OnScrollListener.SCROLL_STATE_IDLE);
-                // Update the sibling header before drawing starts, never from dispatchDraw.
                 if(delta!=0&&listener!=null)listener.onScroll(delta);
             }
         });

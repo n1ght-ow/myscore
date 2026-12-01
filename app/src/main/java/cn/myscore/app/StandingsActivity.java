@@ -50,7 +50,7 @@ public final class StandingsActivity extends Activity {
     private LinearLayout shell, content;
     private CompetitionCapsule sportFilters;
     private TextView info;
-    private FrameLayout refresh;
+    private PullRefreshLayout pullRefresh;
     private ScrollView scroll;
     private String selected;
     private StandingsStore store;
@@ -107,22 +107,10 @@ public final class StandingsActivity extends Activity {
             }
         };
         shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setClipChildren(false);
         shell.setClipToPadding(false);
         root.addView(shell, new FrameLayout.LayoutParams(-1, -1, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         setContentView(root);
         root.requestApplyInsets();
-
-        LinearLayout bar = ui.row();
-        bar.setPaddingRelative(ui.dp(4), 0, ui.dp(4), 0);
-        bar.addView(action("back", "Back", this::finish));
-        TextView title = Ui.singleLine(ui.text("Standings", 17, ui.text, true));
-        title.setGravity(Gravity.CENTER);
-        title.setAccessibilityHeading(true);
-        bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        refresh = action("refresh", "Refresh standings", this::load);
-        bar.addView(refresh);
-        shell.addView(bar, new LinearLayout.LayoutParams(-1, -2));
 
         scroll = new ScrollView(this);
         scroll.setClipChildren(false);
@@ -131,14 +119,15 @@ public final class StandingsActivity extends Activity {
         reading.setClipChildren(false);
         reading.setClipToPadding(false);
         reading.setPaddingRelative(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(152));
-        info = Ui.singleLine(ui.text("", 11, ui.dim, false));
+        info = ui.text("", 11, ui.dim, false);
         info.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         content = ui.column();
         content.setClipChildren(false);
         content.setClipToPadding(false);
         reading.addView(content, new LinearLayout.LayoutParams(-1, -2));
         scroll.addView(reading, new ScrollView.LayoutParams(-1, -2));
-        shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        pullRefresh = new PullRefreshLayout(ui, scroll, "Refresh standings", () -> load(true));
+        shell.addView(pullRefresh, new LinearLayout.LayoutParams(-1, 0, 1));
         content.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             boolean next = comparison() && right - left >= ui.dp(740 * Math.max(1, getResources().getConfiguration().fontScale));
             if (next != wide) {
@@ -230,9 +219,8 @@ public final class StandingsActivity extends Activity {
         generation++;
         if (request != null) request.cancel(true);
         request = null;
+        pullRefresh.finishRefresh();
     }
-
-    private void load() { load(true); }
 
     private void load(boolean force) {
         if (request != null) return;
@@ -279,6 +267,7 @@ public final class StandingsActivity extends Activity {
     private void complete(int token, StandingsStore.Snapshot received) {
         if (isDestroyed() || isFinishing() || token != generation) return;
         request = null;
+        pullRefresh.finishRefresh();
         failed = received == null;
         if (failed) { updateInfo(); return; }
         Standings previous = shown == null ? null : shown.data();
@@ -289,11 +278,9 @@ public final class StandingsActivity extends Activity {
 
     private void updateInfo() {
         boolean busy = request != null;
-        refresh.setEnabled(!busy);
-        refresh.setAlpha(busy ? 0.45f : 1f);
         info.setTextColor(failed ? ui.error : ui.muted);
         if (shown == null) {
-            info.setText(failed ? "Unable to load standings. Refresh to try again." : "Loading standings...");
+            info.setText(failed ? "Unable to load standings. Pull down to try again." : "Loading standings...");
             return;
         }
         List<String> details = new ArrayList<>();

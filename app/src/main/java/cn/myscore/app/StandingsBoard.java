@@ -74,8 +74,7 @@ final class StandingsBoard {
         for (Standings.Row row : peersRows) rankWidth = Math.max(rankWidth, width(rankPaint, row.rank()));
         rankWidth += ui.dp(8);
 
-        int headerTint = ui.tonal;
-        int zebraTint = Ui.alpha(ui.tonal, ui.dark ? 85 : 65);
+        int headerTint = ui.scheduleControl;
         LinearLayout labelRow = ui.row();
         labelRow.setBackgroundColor(headerTint);
         for (int index = 0; index < order.size(); index++) {
@@ -107,10 +106,9 @@ final class StandingsBoard {
             int parsedRank = parseRank(row.rank(), rowIndex + 1);
             ScoreFeedOrganizer.Zone rowZone = ScoreFeedOrganizer.standingsZone(competition, section.title(), parsedRank, totalRows);
             if (rowZone != ScoreFeedOrganizer.Zone.NONE) seenZones.add(rowZone);
-            boolean even = (rowIndex++ % 2 == 1);
+            rowIndex++;
             View name = identity(row.name(), row.rank(), row.logo(), crests, ranks, rankWidth, row.subtitle(), false,
                 row.opensTeam(competition), rowZone);
-            if (even) name.setBackgroundColor(zebraTint);
             boolean linked = teamLink(name, competition, row);
             List<String> announcement = new ArrayList<>();
             if (!row.rank().isBlank()) announcement.add(rankA11y + " " + row.rank());
@@ -118,7 +116,6 @@ final class StandingsBoard {
             if (!row.subtitle().isBlank()) announcement.add(StandingsEnglish.text(row.subtitle()));
             addRow(names, nameRows, name);
             LinearLayout numbers = ui.row();
-            if (even) numbers.setBackgroundColor(zebraTint);
             for (int index = 0; index < order.size(); index++) {
                 int column = order.get(index);
                 String value = value(row, column);
@@ -172,7 +169,7 @@ final class StandingsBoard {
         };
         grid.setGravity(Gravity.TOP);
         grid.setTag("standings-table");
-        grid.setBackground(ui.panel());
+        grid.setBackground(ui.scheduleCard(false, false));
         grid.setClipToOutline(true);
         grid.setPaddingRelative(0, 0, ui.dp(6), ui.dp(4));
         grid.addView(names, new LinearLayout.LayoutParams(-2, -2));

@@ -80,10 +80,9 @@ final class ScoreFeedOrganizer {
     static List<Match> filter(List<Match> matches, String sport, String lens, Set<String> subscribedIds) {
         List<Match> out = new ArrayList<>();
         if (matches == null) return out;
-        boolean allSport = sport == null || sport.isEmpty() || "全部".equals(sport);
         for (Match m : matches) {
             if (m == null) continue;
-            if (!allSport && !sport.equals(m.group)) continue;
+            if (!Competition.matchesFilter(sport, m.league, m.group)) continue;
             if (LENS_LIVE.equals(lens) && !m.live()) continue;
             if (LENS_SAVED.equals(lens) && (subscribedIds == null || !subscribedIds.contains(m.id))) continue;
             out.add(m);

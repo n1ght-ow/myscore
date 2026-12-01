@@ -155,8 +155,9 @@ final class PadScoreAdapter extends BaseAdapter {
             root.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
             actionPill = ui.row();
             actionPill.setPadding(ui.dp(9), ui.dp(4), ui.dp(7), ui.dp(4));
-            ui.clickableDrawable(actionPill, ui.glassField(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
-            actionText = ui.text("", 11, ui.text, true);
+            actionPill.setMinimumHeight(ui.dp(48));
+            ui.clickable(actionPill, Color.TRANSPARENT, 8);
+            actionText = ui.text("", 11, ui.scheduleAccent, true);
             actionPill.addView(actionText);
             actionPill.addView(new Ui.Icon(ui.c, "chevron", ui.muted), new LinearLayout.LayoutParams(ui.dp(12), ui.dp(12)));
             actionPill.setFocusable(true);
@@ -190,7 +191,7 @@ final class PadScoreAdapter extends BaseAdapter {
             root.setPadding(0, 0, 0, ui.dp(8));
             card = ui.column();
             card.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
-            ui.clickableDrawable(card, ui.panel(), Ui.CARD_RADIUS);
+            ui.clickableDrawable(card, ui.scheduleCard(false, false), Ui.CARD_RADIUS);
             card.setFocusable(true);
             LinearLayout top = ui.row();
             time = Ui.singleLine(ui.text("", 11, ui.muted, true));
@@ -260,7 +261,7 @@ final class PadScoreAdapter extends BaseAdapter {
             root.setPadding(0, 0, 0, ui.dp(8));
             card = ui.column();
             card.setPadding(ui.dp(14), ui.dp(11), ui.dp(14), ui.dp(11));
-            ui.clickableDrawable(card, ui.panel(), Ui.CARD_RADIUS);
+            ui.clickableDrawable(card, ui.scheduleCard(false, false), Ui.CARD_RADIUS);
             card.setFocusable(true);
             card.setOnClickListener(v -> {
                 if (match == null) return;
@@ -274,7 +275,7 @@ final class PadScoreAdapter extends BaseAdapter {
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ui.dp(6), ui.dp(6));
             dlp.setMarginEnd(ui.dp(6));
             meta.addView(accentDot, dlp);
-            league = Ui.singleLine(ui.text("", 11, ui.muted, true));
+            league = ui.text("", 11, ui.scheduleMuted, false);
             meta.addView(league, new LinearLayout.LayoutParams(0, -2, 1f));
             state = Ui.singleLine(ui.text("", 11, ui.primary, true));
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, -2);
@@ -287,11 +288,11 @@ final class PadScoreAdapter extends BaseAdapter {
             homeCrest = Logos.crest(ui, 22, false);
             homeSlot = crestSlot(homeCrest);
             homeRow.addView(homeSlot, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
-            home = Ui.singleLine(ui.text("", 14, ui.text, true));
+            home = ui.text("", 14, ui.text, true);
             LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0, -2, 1f);
             hp.setMarginStart(ui.dp(8));
             homeRow.addView(home, hp);
-            homeRecord = Ui.singleLine(ui.text("", 10, ui.dim, false));
+            homeRecord = Ui.singleLine(ui.text("", 10, ui.scheduleMuted, false));
             LinearLayout.LayoutParams hrp = new LinearLayout.LayoutParams(-2, -2);
             hrp.setMarginStart(ui.dp(6));
             homeRow.addView(homeRecord, hrp);
@@ -307,11 +308,11 @@ final class PadScoreAdapter extends BaseAdapter {
             awayCrest = Logos.crest(ui, 22, false);
             awaySlot = crestSlot(awayCrest);
             awayRow.addView(awaySlot, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
-            away = Ui.singleLine(ui.text("", 14, ui.text, true));
+            away = ui.text("", 14, ui.text, true);
             LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, -2, 1f);
             ap.setMarginStart(ui.dp(8));
             awayRow.addView(away, ap);
-            awayRecord = Ui.singleLine(ui.text("", 10, ui.dim, false));
+            awayRecord = Ui.singleLine(ui.text("", 10, ui.scheduleMuted, false));
             LinearLayout.LayoutParams arp = new LinearLayout.LayoutParams(-2, -2);
             arp.setMarginStart(ui.dp(6));
             awayRow.addView(awayRecord, arp);
@@ -342,7 +343,7 @@ final class PadScoreAdapter extends BaseAdapter {
 
         private FrameLayout crestSlot(Logos.Crest crest) {
             FrameLayout frame = new FrameLayout(ui.c);
-            frame.setBackground(ui.shape(ui.tonal, 8));
+            frame.setBackground(ui.shape(ui.scheduleControl, 8));
             frame.addView(crest.box, new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
             return frame;
         }
@@ -355,7 +356,7 @@ final class PadScoreAdapter extends BaseAdapter {
             accentDot.setBackground(ui.shape(ui.sportAccent(value.league, value.group), Ui.PILL_RADIUS));
             String meta = ScoreAdapter.cardContext(value, row.hideCompetition);
             league.setText(EnglishDisplay.text(meta));
-            accentDot.setVisibility(row.hideCompetition && meta.isEmpty() ? View.GONE : View.VISIBLE);
+            accentDot.setVisibility(row.hideCompetition ? View.GONE : View.VISIBLE);
             String st = live && !value.status.isBlank() ? value.status
                 : value.scheduled() && value.timeConfirmed ? value.time()
                 : Rules.stateLabel(value.state);
@@ -407,13 +408,7 @@ final class PadScoreAdapter extends BaseAdapter {
     private int applyCardStyle(LinearLayout card, boolean active, boolean live, int previous) {
         int next = (active ? 2 : 0) + (live ? 1 : 0);
         if (next == previous) return previous;
-        if (active) {
-            ui.clickableDrawable(card, ui.heroPanel(ui.action), Ui.CARD_RADIUS);
-        } else if (live) {
-            ui.clickableDrawable(card, ui.liveCardBg(), Ui.CARD_RADIUS);
-        } else {
-            ui.clickableDrawable(card, ui.panel(), Ui.CARD_RADIUS);
-        }
+        ui.clickableDrawable(card, ui.scheduleCard(live, active), Ui.CARD_RADIUS);
         card.setSelected(active);
         return next;
     }

@@ -3,9 +3,7 @@ package cn.myscore.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Color;
 import android.graphics.Rect;
-import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -19,9 +17,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -30,8 +26,6 @@ import java.util.stream.Collectors;
 
 public final class StandingsActivity extends Activity {
     private static final String[] SPORTS = {"epl", "ucl", "fa", "efl", "nba", "nfl", "f1", "cs2"};
-    private static final List<String> LABELS = List.of(
-        "Premier League", "Champions League", "FA Cup", "Carabao Cup", "NBA", "NFL", "F1", "CS2");
     private static final int CS2_PAGE_SIZE = 30;
     private static final String EXTRA_COMPETITION = "competition";
 
@@ -50,13 +44,11 @@ public final class StandingsActivity extends Activity {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
-    private final Map<String, TextView> sportTabs = new LinkedHashMap<>();
     private Bundle selections = new Bundle();
     private Ui ui;
     private StandingsBoard board;
     private LinearLayout shell, content;
-    private LiquidGlass.LensBar sportLensBar;
-    private HorizontalScrollView sportsScroll;
+    private CompetitionCapsule sportFilters;
     private TextView info;
     private FrameLayout refresh;
     private ScrollView scroll;
@@ -86,22 +78,18 @@ public final class StandingsActivity extends Activity {
             restoredPosition = saved.getInt("scroll");
         }
         build();
-        selectSport(sportTabs.containsKey(initial) ? initial : SPORTS[0], false);
+        selectSport(competitionLinkLabel(initial).isBlank() ? SPORTS[0] : initial, false);
     }
 
     private static String initialSport(String group) {
-        if ("NBA".equals(group)) return "nba";
-        if ("NFL".equals(group)) return "nfl";
-        if ("F1".equals(group)) return "f1";
-        if ("CS2".equals(group)) return "cs2";
-        return "epl";
+        return CompetitionCapsule.standingsFor(group);
     }
 
     private void build() {
-        ui.applyWindow(this);
+        ui.applyScheduleWindow(this);
         FrameLayout root = new FrameLayout(this);
         root.setClipChildren(false);
-        root.setClipToPadding(false);
+        root.setClipToPadding(true);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -136,52 +124,13 @@ public final class StandingsActivity extends Activity {
         bar.addView(refresh);
         shell.addView(bar, new LinearLayout.LayoutParams(-1, -2));
 
-        sportsScroll = new HorizontalScrollView(this);
-        sportsScroll.setHorizontalScrollBarEnabled(false);
-        sportsScroll.setClipChildren(false);
-        sportsScroll.setClipToPadding(false);
-        sportsScroll.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
-        sportLensBar = ui.pillStripTrack();
-        for (int index = 0; index < SPORTS.length; index++) {
-            String sportId = SPORTS[index];
-            TextView chip = Ui.singleLine(ui.text(LABELS.get(index), 13, ui.muted, false));
-            chip.setGravity(Gravity.CENTER);
-            chip.setMinHeight(ui.dp(36));
-            chip.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6));
-            chip.setFocusable(true);
-            chip.setOnClickListener(v -> selectSport(sportId, true));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            if (index > 0) lp.setMarginStart(ui.dp(4));
-            sportLensBar.addView(chip, lp);
-            sportTabs.put(sportId, chip);
-        }
-        sportLensBar.setHoverStyler((idx, child, highlighted) -> {
-            if (idx < 0 || idx >= SPORTS.length || !(child instanceof TextView tv)) return;
-            String sportId = SPORTS[idx];
-            int accent = ui.sportAccent(sportId, "");
-            tv.setTextColor(highlighted ? Color.WHITE : ui.muted);
-            tv.setTypeface(highlighted ? ui.medium : ui.regular);
-            tv.setSelected(highlighted);
-            if (highlighted) {
-                sportLensBar.setRestingWellColor(Ui.alpha(accent, ui.dark ? 214 : 226), accent);
-            }
-        });
-        sportLensBar.setOnSelect(idx -> {
-            if (idx >= 0 && idx < SPORTS.length) {
-                selectSport(SPORTS[idx], true);
-            }
-        });
-        sportsScroll.addView(sportLensBar, new HorizontalScrollView.LayoutParams(-2, -2));
-        shell.addView(sportsScroll, new LinearLayout.LayoutParams(-1, -2));
-        shell.addView(ui.divider());
-
         scroll = new ScrollView(this);
         scroll.setClipChildren(false);
         scroll.setClipToPadding(false);
         LinearLayout reading = ui.column();
         reading.setClipChildren(false);
         reading.setClipToPadding(false);
-        reading.setPaddingRelative(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(96));
+        reading.setPaddingRelative(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(152));
         info = Ui.singleLine(ui.text("", 11, ui.dim, false));
         info.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         content = ui.column();
@@ -202,10 +151,10 @@ public final class StandingsActivity extends Activity {
             if (index == 1) return;
             openMainTab(index == 0 ? 0 : 1);
         });
-        int navWidth = Ui.isPad(this) ? ui.dp(420) : -1;
-        FrameLayout.LayoutParams navParams = new FrameLayout.LayoutParams(navWidth, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        navParams.setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(10));
-        root.addView(bottomNav, navParams);
+        sportFilters = new CompetitionCapsule(ui, false, sport -> selectSport(sport, true));
+        ui.placeBottomNavigation(root, scroll, bottomNav, sportFilters, bottom ->
+            reading.setPaddingRelative(reading.getPaddingStart(), reading.getPaddingTop(),
+                reading.getPaddingEnd(), bottom));
     }
 
     @SuppressWarnings("deprecation")
@@ -271,33 +220,7 @@ public final class StandingsActivity extends Activity {
         long now = System.currentTimeMillis();
         shown = store.hot(sport, now);
         failed = false;
-        int sportIndex = 0;
-        for (int i = 0; i < SPORTS.length; i++) {
-            if (SPORTS[i].equals(sport)) {
-                sportIndex = i;
-                break;
-            }
-        }
-        for (Map.Entry<String, TextView> entry : sportTabs.entrySet()) {
-            boolean on = entry.getKey().equals(sport);
-            TextView tv = entry.getValue();
-            tv.setSelected(on);
-            tv.setTextColor(on ? Color.WHITE : ui.muted);
-            tv.setTypeface(on ? ui.medium : ui.regular);
-        }
-        if (sportLensBar != null) {
-            int accent = ui.sportAccent(sport, "");
-            sportLensBar.setRestingWellColor(Ui.alpha(accent, ui.dark ? 214 : 226), accent);
-            sportLensBar.setSelectedIndex(sportIndex, resetScroll);
-            sportLensBar.markSnapshotDirty();
-        }
-        View target = sportTabs.get(sport);
-        if (target != null && sportsScroll != null) {
-            sportsScroll.post(() -> {
-                int left = Math.max(0, target.getLeft() - ui.dp(24));
-                sportsScroll.smoothScrollTo(left, 0);
-            });
-        }
+        sportFilters.select(sport, resetScroll);
         shell.requestLayout();
         if (shown == null || !shown.fresh(now)) load(false);
         render(resetScroll);

@@ -57,6 +57,7 @@ final class Ui {
     final int live, liveSoft, info, infoSoft, warn, warnSoft, navBg;
     // Glisse Liquid Glass optical tokens
     final int glassFill, fieldGlassFill, floatingFill, sidebarFill, glassEdge, segmentTrackFill, glassShadow;
+    final int scheduleBackground, scheduleSurface, scheduleControl, scheduleSelection, scheduleAccent, scheduleMuted;
     final float rimShine, fieldRimShine;
 
     private static Typeface interRegular, interMedium, interBold;
@@ -84,6 +85,12 @@ final class Ui {
         regular = interRegular == null ? REGULAR : interRegular;
         medium = interMedium == null ? MEDIUM : interMedium;
         heavy = interBold == null ? BOLD : interBold;
+        scheduleBackground = dark ? 0xff10151e : 0xfff2f5f9;
+        scheduleSurface = dark ? 0xff1a222f : Color.WHITE;
+        scheduleControl = dark ? 0xff222d3d : 0xffe7edf5;
+        scheduleSelection = dark ? 0xff294261 : 0xffd9e8fa;
+        scheduleAccent = dark ? 0xff9accff : 0xff16548e;
+        scheduleMuted = dark ? 0xffa2afc2 : 0xff526279;
 
         if (dark) {
             // Glisse dark tokens (styles.css [data-theme="dark"])
@@ -176,6 +183,21 @@ final class Ui {
         window.setBackgroundDrawable(windowBackdrop());
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false);
+        }
+    }
+
+    void applyScheduleWindow(android.app.Activity activity) {
+        applyWindow(activity);
+        android.view.Window window = activity.getWindow();
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(scheduleBackground));
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            window.setNavigationBarContrastEnforced(false);
+        }
+        if (android.os.Build.VERSION.SDK_INT < 30) {
+            View decor = window.getDecorView();
+            decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
     }
 
@@ -495,9 +517,11 @@ final class Ui {
 
     /** Floating iOS 26 Liquid Glass capsule background for the bottom tab bar. */
     Drawable floatingBarBg() {
+        int fill = dark ? alpha(floatingFill, 198) : Color.argb(208, 237, 243, 251);
+        int edge = dark ? glassEdge : alpha(scheduleMuted, 74);
         return new LiquidGlass.GlassDrawable(
-            density(), dark, floatingFill, Color.TRANSPARENT, glassEdge, fieldRimShine * 1.12f,
-            LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS));
+            density(), dark, fill, Color.TRANSPARENT, edge,
+            fieldRimShine * 0.8f, LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS));
     }
 
     /** Active lens pill inside the floating Liquid Glass tab bar or segmented control. */
@@ -507,11 +531,9 @@ final class Ui {
             LiquidGlass.RimStyle.ALONG, dp(radius));
     }
 
-    /** Translucent frosted Liquid Glass header bar with crisp bottom specular lip. */
-    Drawable headerGlassBg() {
-        return new LiquidGlass.GlassDrawable(
-            density(), dark, alpha(floatingFill, dark ? 196 : 204), Color.TRANSPARENT, line, rimShine,
-            LiquidGlass.RimStyle.BOTTOM_EDGE, 0f);
+    Drawable scheduleCard(boolean live, boolean selected) {
+        int fill = selected ? scheduleSelection : scheduleSurface;
+        return shape(live ? blend(fill, this.live, dark ? 0.08f : 0.05f) : fill, CARD_RADIUS);
     }
 
     /** Tablet navigation sidebar Liquid Glass surface (glisse --lg-sidebar-glass). */
@@ -660,24 +682,13 @@ final class Ui {
         return bar;
     }
 
-    /** Draggable Liquid Glass pill strip for sport/competition switchers (glisse TabBar/Segmented lens). */
-    LiquidGlass.LensBar pillStripTrack() {
-        LiquidGlass.LensBar bar = new LiquidGlass.LensBar(c, dark, LiquidGlass.LensBar.Kind.PILL_STRIP, onAction, muted);
-        bar.setPadding(dp(4), dp(4), dp(4), dp(4));
-        bar.setBackground(new LiquidGlass.GlassDrawable(
-            density(), dark, segmentTrackFill, Color.TRANSPARENT, glassEdge, fieldRimShine * 0.78f,
-            LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS)));
-        return bar;
-    }
-
     /** Draggable Liquid Glass 7-day date selector rail with clear top-layer refracting droplet. */
     LiquidGlass.LensBar dateRailTrack() {
-        LiquidGlass.LensBar bar = new LiquidGlass.LensBar(c, dark, LiquidGlass.LensBar.Kind.DATE_RAIL, onAction, muted);
+        LiquidGlass.LensBar bar = new LiquidGlass.LensBar(c, dark, LiquidGlass.LensBar.Kind.DATE_RAIL, scheduleAccent, scheduleMuted);
         bar.setPadding(dp(4), dp(4), dp(4), dp(4));
         bar.setCornerRadiusDp(15f);
-        bar.setBackground(new LiquidGlass.GlassDrawable(
-            density(), dark, fieldGlassFill, Color.TRANSPARENT, glassEdge, fieldRimShine * 0.80f,
-            LiquidGlass.RimStyle.ALONG, dp(18)));
+        bar.setBackground(shape(scheduleSurface, 18));
+        bar.setTonalSelection(scheduleSelection, 0);
         return bar;
     }
 
@@ -742,6 +753,39 @@ final class Ui {
             if (onSelect != null) onSelect.accept(index);
         });
         return bar;
+    }
+
+    /** Centers both glass capsules and reserves their measured height at the end of scrolling content. */
+    void placeBottomNavigation(FrameLayout host, View backdrop, LiquidGlass.LensBar navigation,
+                               CompetitionCapsule filters, java.util.function.IntConsumer reserve) {
+        navigation.setBackdropSource(backdrop, navigation, scheduleBackground);
+        if (filters != null) filters.setBackdropSource(backdrop, scheduleBackground);
+        LinearLayout dock = new LinearLayout(c) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int available = MeasureSpec.getSize(widthSpec);
+                int capsuleWidth = Math.min(dp(352), Math.round(available * 0.82f));
+                navigation.getLayoutParams().width = capsuleWidth;
+                if (filters != null) filters.getLayoutParams().width = capsuleWidth;
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        dock.setOrientation(LinearLayout.VERTICAL);
+        dock.setGravity(Gravity.CENTER_HORIZONTAL);
+        dock.setClipChildren(false);
+        dock.setClipToPadding(false);
+        if (filters != null) dock.addView(filters, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-2, -2);
+        if (filters != null) barParams.topMargin = dp(8);
+        dock.addView(navigation, barParams);
+
+        int bottomMargin = dp(10);
+        FrameLayout.LayoutParams dockParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        dockParams.setMargins(dp(12), 0, dp(12), bottomMargin);
+        host.addView(dock, dockParams);
+        dock.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int height = bottom - top;
+            if (height > 0 && height != oldBottom - oldTop) reserve.accept(height + bottomMargin + dp(8));
+        });
     }
 
     /** Liquid Glass pill tab — works inside both horizontal scrolling rows and draggable LensBar tracks. */

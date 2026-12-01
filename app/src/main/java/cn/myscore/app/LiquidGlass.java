@@ -854,85 +854,60 @@ final class LiquidGlass {
         interface OnSelectListener { void onSelect(int index); }
         interface HoverStyler { void style(int index, View child, boolean highlighted); }
 
-        private static final String LENS_REFRACT_AGSL =
-            "uniform shader uContent;\n" +
-            "uniform float4 uLensRect;\n" +
-            "uniform float4 uParams;\n" +    // cornerRadius, density, lift, dark
-            "uniform float4 uTouch;\n" +     // touchX, touchY, active, tintStrength
-            "uniform float4 uTint;\n" +      // r, g, b, a
-            "float sdRoundBox(float2 p, float2 b, float r) {\n" +
-            "    float2 q = abs(p) - b + float2(r);\n" +
-            "    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;\n" +
-            "}\n" +
-            "half4 main(float2 fragCoord) {\n" +
-            "    float2 center = 0.5 * (uLensRect.xy + uLensRect.zw);\n" +
-            "    float2 halfSize = 0.5 * (uLensRect.zw - uLensRect.xy);\n" +
-            "    float r = min(uParams.x, min(halfSize.x, halfSize.y));\n" +
-            "    float density = max(1.0, uParams.y);\n" +
-            "    float lift = clamp(uParams.z, 0.0, 1.0);\n" +
-            "    float dark = uParams.w;\n" +
-            "    float2 p = fragCoord - center;\n" +
-            "    float sd = sdRoundBox(p, halfSize, r);\n" +
-            "    float mask = 1.0 - smoothstep(-1.1, 1.1, sd);\n" +
-            "    if (mask <= 0.001) return half4(0.0);\n" +
-            "    float depthDp = max(0.0, -sd) / density;\n" +
-            "    float2 q = abs(p) - halfSize + float2(r);\n" +
-            "    float2 g = (max(q.x, q.y) > 0.0)\n" +
-            "        ? normalize(max(q, 0.0) + float2(1e-5))\n" +
-            "        : ((q.x > q.y) ? float2(1.0, 0.0) : float2(0.0, 1.0));\n" +
-            "    float2 n = g * float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);\n" +
-            "    // Central slight optical magnification + Glisse curved-bezel outward pull & RGB chromatic split\n" +
-            "    float zoom = 1.0 - 0.055 * lift;\n" +
-            "    float2 basePos = center + p * zoom;\n" +
-            "    float edgeBand = clamp(1.0 - depthDp / 10.5, 0.0, 1.0);\n" +
-            "    float rimCurve = edgeBand * edgeBand * edgeBand;\n" +
-            "    float pullPx = rimCurve * 7.2 * density * lift;\n" +
-            "    float dispPx = rimCurve * 3.8 * density * lift;\n" +
-            "    half4 sR = uContent.eval(basePos - n * (pullPx + dispPx));\n" +
-            "    half4 sG = uContent.eval(basePos - n * pullPx);\n" +
-            "    half4 sB = uContent.eval(basePos - n * max(0.0, pullPx - dispPx * 0.9));\n" +
-            "    half outA = max(sG.a, max(sR.a, sB.a));\n" +
-            "    half3 refracted = half3(sR.r, sG.g, sB.b);\n" +
-            "    half luma = dot(refracted, half3(0.299, 0.587, 0.114));\n" +
-            "    refracted = mix(half3(luma), refracted, half(1.0 + 0.24 * lift));\n" +
-            "    // Clear Liquid Glass dome film + top sheen + bottom caustic\n" +
-            "    float ny = p.y / max(1.0, halfSize.y);\n" +
-            "    float topSheen = clamp(1.0 - (ny + 1.0) * 0.65, 0.0, 1.0);\n" +
-            "    float bottomCaustic = clamp((ny - 0.35) / 0.65, 0.0, 1.0) * clamp(1.0 - depthDp / 9.0, 0.0, 1.0);\n" +
-            "    float bodyA = (dark > 0.5 ? 0.11 : 0.22) * (0.45 + 0.55 * lift);\n" +
-            "    half3 glassRgb = half3(0.95, 0.98, 1.0) * half(bodyA);\n" +
-            "    glassRgb += half3(1.0) * half(topSheen * topSheen * (dark > 0.5 ? 0.12 : 0.20) * lift);\n" +
-            "    glassRgb += half3(0.94, 0.98, 1.0) * half(bottomCaustic * (dark > 0.5 ? 0.11 : 0.17) * lift);\n" +
-            "    glassRgb = mix(glassRgb, half3(uTint.rgb) * half(bodyA + 0.10), half(uTouch.w * (1.0 - lift * 0.78)));\n" +
-            "    // Directional diagonal + horizontal along-rim specular bevel\n" +
-            "    float facing = abs(n.x + n.y);\n" +
-            "    float rimW = 1.5 * sqrt(max(1.0, facing));\n" +
-            "    float diagRim = 0.0;\n" +
-            "    if (depthDp < rimW) {\n" +
-            "        diagRim = pow(min(1.0, facing), 1.35) * (1.0 - pow(depthDp / rimW, 1.5));\n" +
-            "    }\n" +
-            "    float vertRim = 0.0;\n" +
-            "    if (depthDp < 7.0) {\n" +
-            "        float vFace = min(1.0, abs(n.y));\n" +
-            "        float edge = depthDp < 1.35 ? (1.0 - pow(depthDp / 1.35, 1.5)) : 0.0;\n" +
-            "        float inner = 0.28 * exp(-depthDp / 2.2);\n" +
-            "        vertRim = vFace * (edge + inner);\n" +
-            "    }\n" +
-            "    float rim = clamp(diagRim * 0.88 + vertRim * 0.65, 0.0, 1.0) * (0.40 + 0.60 * lift) * (dark > 0.5 ? 0.88 : 0.96);\n" +
-            "    // Subtle iridescent prism along curved glass edge\n" +
-            "    float prismBand = clamp(1.0 - abs(depthDp - 1.6) / 1.9, 0.0, 1.0) * lift;\n" +
-            "    half3 prism = half3(prismBand * max(0.0, -n.x) * 0.18, prismBand * 0.05, prismBand * max(0.0, n.x) * 0.20);\n" +
-            "    // Moving specular bloom under finger\n" +
-            "    float td = length(fragCoord - uTouch.xy) / max(1.0, max(halfSize.x, halfSize.y) * 1.45);\n" +
-            "    float bloom = exp(-td * td * 2.5) * uTouch.z * (dark > 0.5 ? 0.16 : 0.20);\n" +
-            "    float hairline = depthDp < 0.8 ? (1.0 - depthDp / 0.8) * (dark > 0.5 ? 0.34 : 0.42) : 0.0;\n" +
-            "    half3 spec = half3(1.0) * half(rim + hairline + bloom) + prism;\n" +
-            "    float glassA = clamp(bodyA + rim * 0.62 + hairline + bloom, 0.0, 0.96);\n" +
-            "    float contentMix = smoothstep(0.02, 0.18, lift);\n" +
-            "    half3 finalRgb = refracted * half(contentMix) + glassRgb * half(1.0 - outA * contentMix * 0.40) + spec;\n" +
-            "    half finalA = clamp(max(outA * half(contentMix), half(glassA)), half(0.0), half(1.0));\n" +
-            "    return half4(finalRgb * half(mask), finalA * half(mask));\n" +
-            "}\n";
+        // Glisse's optic separates bezel displacement from directional rim lighting.
+        private static final String LENS_REFRACT_AGSL = """
+            uniform shader uContent;
+            uniform float4 uLensRect;
+            uniform float4 uParams;  // corner radius, density, lift, dark
+            uniform float4 uTouch;   // x, y, pressure, tint strength
+            uniform float4 uTint;
+
+            half4 main(float2 point) {
+                float2 center = (uLensRect.xy + uLensRect.zw) * 0.5;
+                float2 size = (uLensRect.zw - uLensRect.xy) * 0.5;
+                float2 p = point - center;
+                float density = uParams.y;
+                float lift = uParams.z;
+                float dark = uParams.w;
+                float2 corner = abs(p) - size + min(uParams.x, min(size.x, size.y));
+                float distance = length(max(corner, 0.0)) + min(max(corner.x, corner.y), 0.0)
+                    - min(uParams.x, min(size.x, size.y));
+                float mask = 1.0 - smoothstep(-0.65, 0.65, distance);
+                if (mask <= 0.0) return half4(0.0);
+
+                float2 outward = max(corner.x, corner.y) > 0.0
+                    ? normalize(max(corner, 0.0))
+                    : (corner.x > corner.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+                outward *= float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+                float depth = max(-distance, 0.0) / density;
+                float bezel = clamp(depth / 11.0, 0.0, 1.0);
+                float bend = 9.5 * density * lift * (1.0 - sqrt(bezel * (2.0 - bezel)));
+                float2 samplePoint = center + p * (1.0 - 0.034 * lift) - outward * bend;
+                float2 split = outward * bend * 0.12;
+                half4 red = uContent.eval(samplePoint - split);
+                half4 green = uContent.eval(samplePoint);
+                half4 blue = uContent.eval(samplePoint + split);
+                half alpha = max(red.a, max(green.a, blue.a));
+                half3 color = min(half3(red.r, green.g, blue.b), half3(alpha));
+
+                // The clear center carries little tint. A separate key and fill give the bevel depth.
+                float top = clamp(0.5 - p.y / max(1.0, size.y) * 0.5, 0.0, 1.0);
+                half filmAlpha = half((mix(0.11, 0.055, dark) + top * top * 0.045) * lift);
+                half3 filmTone = mix(half3(0.93, 0.96, 1.0), half3(uTint.rgb), half(uTouch.w));
+                half4 base = half4(color, alpha) + (1.0 - alpha) * half4(filmTone * filmAlpha, filmAlpha);
+
+                float key = max(0.0, dot(outward, float2(-0.707, -0.707)));
+                float fill = max(0.0, dot(outward, float2(0.707, 0.707)));
+                float line = 1.0 - smoothstep(0.0, 1.2, depth);
+                float glow = 1.0 - smoothstep(0.0, 4.4, depth);
+                float specular = (0.12 + 0.62 * key + 0.45 * fill)
+                    * (line * 0.68 + glow * glow * 0.26);
+                float pointer = 1.0 - smoothstep(0.0, max(size.x, size.y) * 1.3, length(point - uTouch.xy));
+                half light = half(clamp((specular + pointer * uTouch.z * glow * 0.06) * lift, 0.0, 0.84));
+                half3 rimColor = mix(half3(1.0, 0.98, 0.95), half3(0.84, 0.93, 1.0), half(fill));
+                return (base * (1.0 - light) + half4(rimColor * light, light)) * half(mask);
+            }
+            """;
 
         private final float density;
         private final boolean dark;
@@ -944,7 +919,8 @@ final class LiquidGlass {
         private float growYDp;
         private float cornerRadiusDp = 999f;
         private int restingWellColor;
-        private int restingWellTint = Color.TRANSPARENT;
+        private boolean tonalSelection;
+        private float restingInsetY;
         private long commitDelayMs = 0L;
 
         private OnSelectListener onSelect;
@@ -993,9 +969,37 @@ final class LiquidGlass {
         private Bitmap childSnapshot;
         private Canvas snapshotCanvas;
         private BitmapShader snapshotShader;
+        private View backdropContent;
+        private View backdropViewport;
+        private int backdropColor;
+        private Bitmap backdropPixels;
+        private final Paint backdropPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final int[] viewportLocation = new int[2];
+        private final int[] contentLocation = new int[2];
+        private final int[] lensLocation = new int[2];
+        private int snapshotBackdropLeft, snapshotBackdropTop;
+        private boolean backdropCaptured;
+        private boolean backdropVisible;
         private boolean snapshotDirty = true;
         private Object runtimeShader;
+        private boolean lensShaderUnavailable;
         private Runnable pendingCommit;
+        private View tooltipAnchor;
+        private final Runnable showPressedTooltip = () -> {
+            if (gestureActive && !dragging && pressedIndex >= 0 && pressedIndex < getChildCount()) {
+                View item = getChildAt(pressedIndex);
+                if (item.performLongClick()) tooltipAnchor = item;
+            }
+        };
+
+        private void dismissPressedTooltip() {
+            removeCallbacks(showPressedTooltip);
+            if (tooltipAnchor == null) return;
+            CharSequence label = tooltipAnchor.getTooltipText();
+            tooltipAnchor.setTooltipText(null);
+            tooltipAnchor.setTooltipText(label);
+            tooltipAnchor = null;
+        }
 
         LensBar(Context context, boolean dark, Kind kind, int activeInk, int inactiveInk) {
             super(context);
@@ -1015,7 +1019,7 @@ final class LiquidGlass {
                 case TAB_BAR -> {
                     growXDp = 22f;
                     growYDp = 14f;
-                    restingWellColor = dark ? Color.argb(46, 255, 255, 255) : Color.argb(232, 255, 255, 255);
+                    restingWellColor = dark ? Color.argb(46, 255, 255, 255) : Color.argb(25, 28, 60, 107);
                 }
                 case DATE_RAIL -> {
                     growXDp = 10f;
@@ -1043,14 +1047,22 @@ final class LiquidGlass {
             chromaCyanPaint.setColorFilter(new PorterDuffColorFilter(Color.argb(115, 55, 215, 255), PorterDuff.Mode.SRC_ATOP));
         }
 
+        void setBackdropSource(View content, View viewport, int color) {
+            backdropContent = content;
+            backdropViewport = viewport;
+            backdropColor = color;
+            backdropPaint.setAlpha(88);
+        }
+
         void setOnSelect(OnSelectListener listener) { this.onSelect = listener; }
         void setHoverStyler(HoverStyler styler) { this.hoverStyler = styler; }
         void setCommitDelayMs(long delayMs) { this.commitDelayMs = Math.max(0L, delayMs); }
         void setCornerRadiusDp(float dp) { this.cornerRadiusDp = dp; invalidate(); }
 
-        void setRestingWellColor(int fillColor, int tintColor) {
+        void setTonalSelection(int fillColor, float verticalInsetDp) {
             this.restingWellColor = fillColor;
-            this.restingWellTint = tintColor;
+            this.tonalSelection = true;
+            this.restingInsetY = verticalInsetDp * density;
             invalidate();
         }
 
@@ -1102,6 +1114,7 @@ final class LiquidGlass {
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
+            if (kind == Kind.TAB_BAR) return;
             ViewParent p = getParent();
             for (int depth = 0; depth < 2 && p instanceof ViewGroup vg; depth++) {
                 vg.setClipChildren(false);
@@ -1122,6 +1135,7 @@ final class LiquidGlass {
 
         @Override
         protected void onDetachedFromWindow() {
+            dismissPressedTooltip();
             if (pendingCommit != null) {
                 removeCallbacks(pendingCommit);
                 pendingCommit = null;
@@ -1131,6 +1145,9 @@ final class LiquidGlass {
                 scheduled = false;
             }
             releaseSnapshot();
+            backdropPixels = null;
+            backdropCaptured = false;
+            backdropVisible = false;
             super.onDetachedFromWindow();
         }
 
@@ -1149,6 +1166,7 @@ final class LiquidGlass {
             super.onSizeChanged(w, h, oldw, oldh);
             if (w != oldw || h != oldh) {
                 releaseSnapshot();
+                backdropCaptured = false;
             }
         }
 
@@ -1255,11 +1273,13 @@ final class LiquidGlass {
 
             switch (action) {
                 case MotionEvent.ACTION_DOWN -> {
+                    dismissPressedTooltip();
                     if (pendingCommit != null) {
                         removeCallbacks(pendingCommit);
                         pendingCommit = null;
                     }
                     gestureActive = true;
+                    backdropCaptured = false;
                     dragging = false;
                     downRawX = rawX;
                     lastRawX = rawX;
@@ -1271,6 +1291,9 @@ final class LiquidGlass {
                     if (pressedIndex < 0) pressedIndex = Math.max(0, selectedIndex);
 
                     anchorCenterX = centers[pressedIndex];
+                    if (getChildAt(pressedIndex).getTooltipText() != null) {
+                        postDelayed(showPressedTooltip, android.view.ViewConfiguration.getLongPressTimeout());
+                    }
                     // Prevent ScrollView / HorizontalScrollView from stealing the glass hood drag
                     ViewParent parent = getParent();
                     if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
@@ -1298,21 +1321,11 @@ final class LiquidGlass {
                     float dxRaw = rawX - downRawX;
                     if (!dragging && Math.abs(dxRaw) > 6f * density) {
                         dragging = true;
+                        dismissPressedTooltip();
                     }
                     touchLocalX = localX;
                     touchLocalY = localY;
-                    if (dragging) {
-                        // Auto-scroll parent HorizontalScrollView smoothly when dragging near its viewport edges
-                        autoScrollParentIfNeeded(rawX);
-                        // localX already includes any HorizontalScrollView scroll offset for 1:1 finger tracking
-                        float fingerTarget = LensMath.clampCenter(
-                            anchorCenterX + (localX - downLocalX),
-                            centers[0], centers[centers.length - 1], 10f * density);
-                        slideX.target = fingerTarget;
-                        lensW.target = LensMath.interpolateWidth(fingerTarget, centers, widths);
-                        int nearest = LensMath.nearestIndex(fingerTarget, centers);
-                        setHoverIndex(nearest, true);
-                    }
+                    if (dragging) updateDraggedLens();
                     lastRawX = rawX;
                     updateBackgroundTouch(localX, localY, 1f);
                     startFrames();
@@ -1320,6 +1333,7 @@ final class LiquidGlass {
                 }
                 case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (!gestureActive) return false;
+                    removeCallbacks(showPressedTooltip);
                     boolean up = action == MotionEvent.ACTION_UP;
                     boolean wasDragging = dragging;
                     gestureActive = false;
@@ -1373,19 +1387,31 @@ final class LiquidGlass {
             return super.onTouchEvent(ev);
         }
 
-        private void autoScrollParentIfNeeded(float rawX) {
-            ViewParent p = getParent();
-            if (!(p instanceof HorizontalScrollView hsv)) return;
-            int[] loc = new int[2];
-            hsv.getLocationOnScreen(loc);
-            float relX = rawX - loc[0];
-            float edge = 42f * density;
-            int step = Math.round(10f * density);
-            if (relX < edge && hsv.canScrollHorizontally(-1)) {
-                hsv.scrollBy(-step, 0);
-            } else if (relX > hsv.getWidth() - edge && hsv.canScrollHorizontally(1)) {
-                hsv.scrollBy(step, 0);
+        private void updateDraggedLens() {
+            float center = LensMath.clampCenter(anchorCenterX + touchLocalX - downLocalX,
+                centers[0], centers[centers.length - 1], 10f * density);
+            slideX.target = center;
+            lensW.target = LensMath.interpolateWidth(center, centers, widths);
+            setHoverIndex(LensMath.nearestIndex(center, centers), true);
+        }
+
+        private void autoScrollParentIfNeeded(float dt) {
+            if (!(getParent() instanceof HorizontalScrollView scroller)) return;
+            int[] location = new int[2];
+            scroller.getLocationOnScreen(location);
+            float x = lastRawX - location[0];
+            float edge = 32f * density;
+            int step = Math.max(1, Math.round(dt * 420f * density));
+            int previous = scroller.getScrollX();
+            if (x < edge) {
+                scroller.scrollBy(-step, 0);
+            } else if (x > scroller.getWidth() - edge) {
+                scroller.scrollBy(step, 0);
             }
+            int delta = scroller.getScrollX() - previous;
+            if (delta == 0) return;
+            touchLocalX += delta;
+            updateDraggedLens();
         }
 
         private void updateBackgroundTouch(float x, float y, float active) {
@@ -1416,7 +1442,7 @@ final class LiquidGlass {
 
             // Auto-scroll smoothly while holding finger near HorizontalScrollView edge
             if (gestureActive && dragging) {
-                autoScrollParentIfNeeded(lastRawX);
+                autoScrollParentIfNeeded(dt);
             }
 
             invalidate();
@@ -1445,10 +1471,12 @@ final class LiquidGlass {
             float restAlpha = Math.max(0f, Math.min(1f, 1f - liftVal / LensMath.UNDER_THRESHOLD));
             if (restAlpha > 0.01f) {
                 computeLensRect(wellRect, liftVal * 0.25f);
+                wellRect.inset(0, restingInsetY);
                 float r = Math.min(cornerRadiusDp * density, Math.min(wellRect.width(), wellRect.height()) * 0.5f);
                 wellPaint.setColor(restingWellColor);
                 wellPaint.setAlpha(Math.round(Color.alpha(restingWellColor) * restAlpha));
                 canvas.drawRoundRect(wellRect, r, r, wellPaint);
+                if (tonalSelection) return;
 
                 int rimBase = dark ? Color.argb(92, 255, 255, 255) : Color.argb(170, 255, 255, 255);
                 wellRimPaint.setShader(new LinearGradient(
@@ -1464,6 +1492,32 @@ final class LiquidGlass {
             }
         }
 
+        private void captureBackdrop() {
+            // Capture only the strip covered by the dock. Keep it fixed in window coordinates as the tabs scroll.
+            backdropCaptured = true;
+            backdropVisible = false;
+            if (backdropContent == null || !backdropContent.isAttachedToWindow()) return;
+            int width = backdropViewport.getWidth();
+            int height = backdropViewport.getHeight();
+            if (width == 0 || height == 0) return;
+            if (backdropPixels == null || backdropPixels.getWidth() != width || backdropPixels.getHeight() != height) {
+                backdropPixels = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            }
+            backdropPixels.eraseColor(backdropColor);
+            backdropViewport.getLocationInWindow(viewportLocation);
+            backdropContent.getLocationInWindow(contentLocation);
+            Canvas capture = new Canvas(backdropPixels);
+            capture.translate(contentLocation[0] - viewportLocation[0], contentLocation[1] - viewportLocation[1]);
+            capture.clipRect(0, 0, backdropContent.getWidth(), backdropContent.getHeight());
+            capture.translate(-backdropContent.getScrollX(), -backdropContent.getScrollY());
+            try {
+                backdropContent.draw(capture);
+                backdropVisible = true;
+            } catch (RuntimeException ignored) {
+                // Some drawable types cannot be drawn into a software bitmap. Keep the icon lens in that case.
+            }
+        }
+
         private void ensureChildSnapshot() {
             int w = getWidth();
             int h = getHeight();
@@ -1475,9 +1529,24 @@ final class LiquidGlass {
                 snapshotShader = new BitmapShader(childSnapshot, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
                 snapshotDirty = true;
             }
+            if (!backdropCaptured && backdropViewport != null) {
+                captureBackdrop();
+                snapshotDirty = true;
+            }
+            if (backdropVisible) {
+                getLocationInWindow(lensLocation);
+                int left = viewportLocation[0] - lensLocation[0];
+                int top = viewportLocation[1] - lensLocation[1];
+                snapshotDirty |= snapshotBackdropLeft != left || snapshotBackdropTop != top;
+                snapshotBackdropLeft = left;
+                snapshotBackdropTop = top;
+            }
             if (snapshotDirty) {
                 snapshotDirty = false;
                 childSnapshot.eraseColor(Color.TRANSPARENT);
+                if (backdropVisible) {
+                    snapshotCanvas.drawBitmap(backdropPixels, snapshotBackdropLeft, snapshotBackdropTop, backdropPaint);
+                }
                 super.dispatchDraw(snapshotCanvas);
             }
         }
@@ -1522,7 +1591,8 @@ final class LiquidGlass {
             canvas.drawRoundRect(lensRect, r, r, shadowPaint);
 
             // 5) Draw top-layer transparent refracting optical glass droplet
-            if (Build.VERSION.SDK_INT >= 33 && snapshotShader != null) {
+            if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated() && snapshotShader != null
+                && !lensShaderUnavailable) {
                 drawAgslLens(canvas, lensRect, r, liftVal);
             } else {
                 drawFallbackLens(canvas, lensRect, r, liftVal);
@@ -1539,9 +1609,9 @@ final class LiquidGlass {
                 sh.setInputShader("uContent", snapshotShader);
                 sh.setFloatUniform("uLensRect", rect.left, rect.top, rect.right, rect.bottom);
                 sh.setFloatUniform("uParams", radius, density, liftVal, dark ? 1f : 0f);
-                float tintStrength = restingWellTint == Color.TRANSPARENT ? 0f : 0.45f;
+                float tintStrength = tonalSelection && Color.alpha(restingWellColor) > 0 ? 0.2f : 0f;
                 sh.setFloatUniform("uTouch", touchLocalX, touchLocalY, gestureActive ? 1f : liftVal, tintStrength);
-                int t = restingWellTint == Color.TRANSPARENT ? restingWellColor : restingWellTint;
+                int t = restingWellColor;
                 sh.setFloatUniform("uTint", Color.red(t) / 255f, Color.green(t) / 255f, Color.blue(t) / 255f, Color.alpha(t) / 255f);
                 lensPaint.setShader(sh);
                 canvas.drawRect(
@@ -1550,7 +1620,9 @@ final class LiquidGlass {
                     rect.right + 2f * density,
                     rect.bottom + 2f * density,
                     lensPaint);
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException error) {
+                lensShaderUnavailable = true;
+                if (BuildConfig.DEBUG) android.util.Log.w("MyScoreGlass", "Using Canvas for the glass lens", error);
                 drawFallbackLens(canvas, rect, radius, liftVal);
             }
         }
@@ -1561,8 +1633,8 @@ final class LiquidGlass {
             if (childSnapshot != null) {
                 float cx = rect.centerX();
                 float cy = rect.centerY();
-                float zoom = 1f + 0.055f * liftVal;
-                float chromaOffset = 2.0f * density * liftVal;
+                float zoom = 1f + 0.034f * liftVal;
+                float chromaOffset = 0.7f * density * liftVal;
 
                 // Subtle chromatic RGB rim dispersion passes
                 canvas.save();
@@ -1577,9 +1649,9 @@ final class LiquidGlass {
             fallbackGlassPaint.setShader(new LinearGradient(
                 rect.left, rect.top, rect.left, rect.bottom,
                 new int[]{
-                    Color.argb(Math.round((dark ? 58 : 96) * liftVal), 255, 255, 255),
-                    Color.argb(Math.round((dark ? 18 : 34) * liftVal), 255, 255, 255),
-                    Color.argb(Math.round((dark ? 44 : 74) * liftVal), 240, 248, 255)
+                    Color.argb(Math.round((dark ? 27 : 45) * liftVal), 255, 255, 255),
+                    Color.argb(Math.round((dark ? 9 : 15) * liftVal), 255, 255, 255),
+                    Color.argb(Math.round((dark ? 22 : 34) * liftVal), 240, 248, 255)
                 },
                 new float[]{0f, 0.45f, 1f},
                 Shader.TileMode.CLAMP));
@@ -1590,9 +1662,9 @@ final class LiquidGlass {
             fallbackRimPaint.setShader(new LinearGradient(
                 rect.left, rect.top, rect.right, rect.bottom,
                 new int[]{
-                    Color.argb(Math.round((dark ? 225 : 245) * liftVal), 255, 255, 255),
-                    Color.argb(Math.round((dark ? 58 : 85) * liftVal), 255, 255, 255),
-                    Color.argb(Math.round((dark ? 180 : 210) * liftVal), 240, 248, 255)
+                    Color.argb(Math.round((dark ? 159 : 188) * liftVal), 255, 255, 255),
+                    Color.argb(Math.round((dark ? 28 : 44) * liftVal), 255, 255, 255),
+                    Color.argb(Math.round((dark ? 123 : 152) * liftVal), 227, 242, 255)
                 },
                 new float[]{0f, 0.5f, 1f},
                 Shader.TileMode.CLAMP));

@@ -59,6 +59,23 @@ public class ScoreFeedOrganizerTest {
     }
 
     @Test
+    public void scoresExcludeNationalTeamsFromClubFootballAndAllSports() {
+        Match league = match("league", "epl", "足球", "scheduled", 1000);
+        Match cup = match("cup", "fa", "足球", "scheduled", 2000);
+        Match national = match("national", "national", "足球", "scheduled", 3000);
+        Match nba = match("nba", "nba", "NBA", "scheduled", 4000);
+        List<Match> all = List.of(league, cup, national, nba);
+
+        assertEquals(List.of(league), ScoreFeedOrganizer.filter(all, "epl", ScoreFeedOrganizer.LENS_ALL, Set.of()));
+        assertEquals(List.of(cup), ScoreFeedOrganizer.filter(all, "fa", ScoreFeedOrganizer.LENS_ALL, Set.of()));
+        assertEquals(List.of(league, cup),
+            ScoreFeedOrganizer.filter(all, "足球", ScoreFeedOrganizer.LENS_ALL, Set.of()));
+        assertEquals(List.of(league, cup, nba),
+            ScoreFeedOrganizer.filter(all, "全部", ScoreFeedOrganizer.LENS_ALL, Set.of()));
+        assertFalse(java.util.Arrays.asList(Competition.ALL).contains(Competition.find("national")));
+    }
+
+    @Test
     public void groupByCompetitionPrioritizesLiveLeaguesAndSplitsCs2Events() {
         Match eplFinal = match("1", "epl", "足球", "final", 100);
         Match nbaLive = match("2", "nba", "NBA", "live", 200);

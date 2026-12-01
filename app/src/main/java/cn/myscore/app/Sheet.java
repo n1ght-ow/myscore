@@ -215,7 +215,6 @@ final class Sheet {
                 WindowManager.LayoutParams attrs = window.getAttributes();
                 attrs.setBlurBehindRadius(ui.dp(24));
                 window.setAttributes(attrs);
-                window.setBackgroundBlurRadius(ui.dp(32));
             }
             window.setWindowAnimations(Ui.isPad(activity) ? android.R.style.Animation_Dialog : R.style.SheetAnimation);
         }
@@ -295,6 +294,9 @@ final class Sheet {
             int wide = ui.dp(pad ? 680 : 640);
             window.setLayout(Math.min(widthPixels, wide), WindowManager.LayoutParams.WRAP_CONTENT);
             window.getDecorView().setPadding(0, 0, 0, 0);
+            if (Build.VERSION.SDK_INT >= 31) {
+                window.setBackgroundBlurRadius(ui.dp(32));
+            }
             Ui.highRefresh(window);
         }
         List<Dialog> open = OPEN.get(activity);

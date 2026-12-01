@@ -79,7 +79,7 @@ public final class Repository {
 
     public Snapshot cached(LocalDate from, LocalDate to, String group) {
         Snapshot result=new Snapshot();
-        for(Competition c:Competition.ALL) if(group.equals("全部")||c.group.equals(group)) result.batches.add(load(c,from,to));
+        for(Competition c:Competition.ALL) if(Competition.matchesFilter(group,c.id,c.group)) result.batches.add(load(c,from,to));
         return result;
     }
     public Snapshot fetch(LocalDate from, LocalDate to, String group, boolean force) {
@@ -91,7 +91,7 @@ public final class Repository {
         java.util.concurrent.CompletionService<Batch> completed=new java.util.concurrent.ExecutorCompletionService<>(NETWORK);
         Map<Future<Batch>,Competition> tasks=new HashMap<>();
         int count=0;
-        for(Competition c:Competition.ALL) if(group.equals("全部")||c.group.equals(group)) {tasks.put(completed.submit(()->fetchOne(c,from,to,force)),c);count++;}
+        for(Competition c:Competition.ALL) if(Competition.matchesFilter(group,c.id,c.group)) {tasks.put(completed.submit(()->fetchOne(c,from,to,force)),c);count++;}
         Set<String> added=new HashSet<>();
         long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(RefreshPolicy.REFRESH_DEADLINE);
         try {

@@ -384,6 +384,8 @@ final class Http {
     }
 
     private static Competition byPath(String path) {
+        Competition historical = Competition.find(NationalTeams.LEAGUE);
+        if (historical.path.equals(path)) return historical;
         for (Competition c : Competition.ALL) if (!c.path.isEmpty() && c.path.equals(path)) return c;
         return null;
     }

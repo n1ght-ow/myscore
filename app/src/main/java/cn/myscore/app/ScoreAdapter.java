@@ -1,7 +1,6 @@
 package cn.myscore.app;
 
 import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -76,7 +75,7 @@ final class ScoreAdapter extends BaseAdapter {
                     TextView label = ui.text("", 13, ui.muted, true);
                     label.setGravity(Gravity.CENTER);
                     label.setPadding(ui.dp(16), ui.dp(18), ui.dp(16), ui.dp(18));
-                    label.setBackground(ui.panel());
+                    label.setBackground(ui.scheduleCard(false, false));
                     box.addView(label, new LinearLayout.LayoutParams(-1, -2));
                 }
                 ((TextView) box.getChildAt(0)).setText(row.text);
@@ -140,44 +139,36 @@ final class ScoreAdapter extends BaseAdapter {
         if (!shown.contentEquals(view.getText())) view.setText(shown);
     }
 
-    private void bindStatusPill(LinearLayout pill, View dot, TextView label, Match m) {
+    private void bindStatus(View dot, TextView label, Match m) {
         if (m.live()) {
-            pill.setBackground(new LiquidGlass.GlassDrawable(
-                ui.density(), ui.dark, ui.liveSoft, Ui.alpha(ui.live, ui.dark ? 44 : 24),
-                Ui.alpha(ui.live, ui.dark ? 115 : 82), ui.fieldRimShine * 0.72f,
-                LiquidGlass.RimStyle.ALONG, ui.dp(Ui.PILL_RADIUS)));
             dot.setVisibility(View.VISIBLE);
             dot.setBackground(ui.shape(ui.live, Ui.PILL_RADIUS));
             String clock = !m.status.isBlank() ? m.status : "LIVE";
             text(label, clock);
             label.setTextColor(ui.live);
         } else if (m.scheduled()) {
-            pill.setBackground(ui.glassField(Ui.PILL_RADIUS));
             dot.setVisibility(View.GONE);
             text(label, m.timeConfirmed ? m.time() : "TBD");
             label.setTextColor(ui.text);
         } else if (m.cancelled()) {
-            pill.setBackground(ui.shape(ui.errorSoft, Ui.PILL_RADIUS));
             dot.setVisibility(View.GONE);
             text(label, Rules.stateLabel(m.state));
             label.setTextColor(ui.error);
         } else if ("delayed".equals(m.state)) {
-            pill.setBackground(ui.shape(ui.warnSoft, Ui.PILL_RADIUS));
             dot.setVisibility(View.GONE);
             text(label, Rules.stateLabel(m.state));
             label.setTextColor(ui.warn);
         } else {
-            pill.setBackground(ui.glassField(Ui.PILL_RADIUS));
             dot.setVisibility(View.GONE);
             text(label, Rules.stateLabel(m.state));
-            label.setTextColor(ui.muted);
+            label.setTextColor(ui.scheduleMuted);
         }
     }
 
     private FrameLayout crestSlot(Logos.Crest crest) {
         FrameLayout slot = new FrameLayout(ui.c);
         FrameLayout frame = new FrameLayout(ui.c);
-        frame.setBackground(ui.glassField(11));
+        frame.setBackground(ui.shape(ui.scheduleControl, 10));
         frame.addView(crest.box, new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
         slot.addView(frame, new FrameLayout.LayoutParams(ui.dp(34), ui.dp(34), Gravity.START | Gravity.CENTER_VERTICAL));
         ui.clickable(slot, Color.TRANSPARENT, 12);
@@ -201,14 +192,12 @@ final class ScoreAdapter extends BaseAdapter {
 
         if (canWatch) {
             boolean activeLive = m.live() && link.kind != WatchLinks.Kind.PENDING && link.kind != WatchLinks.Kind.REPLAY;
-            int tint = activeLive ? ui.live : ui.action;
+            int tint = activeLive && ui.dark ? ui.live : ui.scheduleAccent;
             watchBtn.setVisibility(View.VISIBLE);
-            watchIcon.set(link.kind.icon, activeLive ? Color.WHITE : tint);
+            watchIcon.set(link.kind.icon, tint);
             text(watchLabel, link.shortProvider + " · " + link.kind.label);
-            watchLabel.setTextColor(activeLive ? Color.WHITE : tint);
-            ui.clickableDrawable(watchBtn,
-                activeLive ? ui.glassTinted(ui.live, Ui.PILL_RADIUS) : ui.glassField(Ui.PILL_RADIUS),
-                Ui.PILL_RADIUS);
+            watchLabel.setTextColor(tint);
+            ui.clickable(watchBtn, Color.TRANSPARENT, 8);
             watchBtn.setContentDescription(EnglishDisplay.watchTitle(link) + ", opens in " + EnglishDisplay.text(link.provider));
             watchBtn.setOnClickListener(v -> host.openWatch(m));
         } else {
@@ -217,12 +206,11 @@ final class ScoreAdapter extends BaseAdapter {
 
         if (canSubscribe) {
             remindBtn.setVisibility(View.VISIBLE);
-            remindIcon.set(subscribed ? "calendar-check" : "calendar-add", subscribed ? ui.onAction : ui.muted);
+            int ink = subscribed ? ui.scheduleAccent : ui.scheduleMuted;
+            remindIcon.set(subscribed ? "calendar-check" : "calendar-add", ink);
             text(remindLabel, subscribed ? "Saved" : "Remind");
-            remindLabel.setTextColor(subscribed ? ui.onAction : ui.text);
-            ui.clickableDrawable(remindBtn,
-                subscribed ? ui.glassTinted(ui.action, Ui.PILL_RADIUS) : ui.glassField(Ui.PILL_RADIUS),
-                Ui.PILL_RADIUS);
+            remindLabel.setTextColor(ink);
+            ui.clickable(remindBtn, subscribed ? ui.scheduleSelection : Color.TRANSPARENT, 8);
             remindBtn.setSelected(subscribed);
             String title = EnglishDisplay.text(m.displayTitle());
             remindBtn.setContentDescription(subscribed ? "Unsubscribe from " + title : "Subscribe to " + title);
@@ -242,7 +230,7 @@ final class ScoreAdapter extends BaseAdapter {
 
         SectionHolder() {
             root = ui.row();
-            root.setPadding(ui.dp(2), ui.dp(18), ui.dp(2), ui.dp(8));
+            root.setPadding(ui.dp(2), ui.dp(4), ui.dp(2), ui.dp(4));
 
             accentBar = new View(ui.c);
             LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(ui.dp(3.5f), ui.dp(16));
@@ -259,15 +247,16 @@ final class ScoreAdapter extends BaseAdapter {
             liveLp.setMarginStart(ui.dp(6));
             root.addView(liveTag, liveLp);
 
-            countBadge = ui.text("", 12, ui.dim, true);
+            countBadge = ui.text("", 12, ui.scheduleMuted, true);
             LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(-2, -2);
             countLp.setMarginStart(ui.dp(8));
             root.addView(countBadge, countLp);
 
             actionPill = ui.row();
             actionPill.setPadding(ui.dp(10), ui.dp(5), ui.dp(8), ui.dp(5));
-            ui.clickableDrawable(actionPill, ui.glassField(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
-            actionText = Ui.singleLine(ui.text("", 11, ui.text, true));
+            actionPill.setMinimumHeight(ui.dp(48));
+            ui.clickable(actionPill, Color.TRANSPARENT, 8);
+            actionText = ui.text("", 11, ui.scheduleAccent, true);
             actionPill.addView(actionText);
             Ui.Icon chev = new Ui.Icon(ui.c, "chevron", ui.muted);
             LinearLayout.LayoutParams chevLp = new LinearLayout.LayoutParams(ui.dp(13), ui.dp(13));
@@ -320,11 +309,11 @@ final class ScoreAdapter extends BaseAdapter {
 
         MatchHolder() {
             root = ui.column();
-            root.setPadding(0, 0, 0, ui.dp(10));
+            root.setPadding(0, 0, 0, ui.dp(8));
 
             card = ui.column();
-            card.setPadding(ui.dp(16), ui.dp(13), ui.dp(16), ui.dp(13));
-            ui.clickableDrawable(card, ui.panel(), Ui.CARD_RADIUS);
+            card.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(8));
+            ui.clickableDrawable(card, ui.scheduleCard(false, false), Ui.CARD_RADIUS);
             card.setFocusable(true);
             card.setOnClickListener(v -> { if (match != null) host.openMatch(match); });
 
@@ -335,11 +324,10 @@ final class ScoreAdapter extends BaseAdapter {
             dotLp.setMarginEnd(ui.dp(7));
             metaRow.addView(accentDot, dotLp);
 
-            contextLabel = Ui.singleLine(ui.text("", 12, ui.muted, true));
+            contextLabel = ui.text("", 12, ui.scheduleMuted, false);
             metaRow.addView(contextLabel, new LinearLayout.LayoutParams(0, -2, 1f));
 
             statusPill = ui.row();
-            statusPill.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3));
             statusDot = new View(ui.c);
             LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(ui.dp(6), ui.dp(6));
             sdLp.setMarginEnd(ui.dp(5));
@@ -350,18 +338,17 @@ final class ScoreAdapter extends BaseAdapter {
             pillLp.setMarginStart(ui.dp(8));
             metaRow.addView(statusPill, pillLp);
             card.addView(metaRow);
-            ui.gap(card, 10);
+            ui.gap(card, 8);
 
             // Home row
             LinearLayout homeRow = ui.row();
             homeCrest = Logos.crest(ui, 24, false);
             homeSlot = crestSlot(homeCrest);
-            homeRow.addView(homeSlot, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
-            home = Ui.singleLine(ui.text("", 15, ui.text, true));
+            homeRow.addView(homeSlot, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+            home = ui.text("", 15, ui.text, true);
             LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0, -2, 1f);
-            hp.setMarginStart(ui.dp(6));
             homeRow.addView(home, hp);
-            homeRecord = Ui.singleLine(ui.text("", 11, ui.dim, false));
+            homeRecord = Ui.singleLine(ui.text("", 11, ui.scheduleMuted, false));
             homeRecord.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams hrp = new LinearLayout.LayoutParams(-2, -2);
             hrp.setMarginStart(ui.dp(8));
@@ -372,18 +359,16 @@ final class ScoreAdapter extends BaseAdapter {
             hsp.setMarginStart(ui.dp(10));
             homeRow.addView(homeScore, hsp);
             card.addView(homeRow);
-            ui.gap(card, 4);
 
             // Away row
             LinearLayout awayRow = ui.row();
             awayCrest = Logos.crest(ui, 24, false);
             awaySlot = crestSlot(awayCrest);
-            awayRow.addView(awaySlot, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)));
-            away = Ui.singleLine(ui.text("", 15, ui.text, true));
+            awayRow.addView(awaySlot, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+            away = ui.text("", 15, ui.text, true);
             LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, -2, 1f);
-            ap.setMarginStart(ui.dp(6));
             awayRow.addView(away, ap);
-            awayRecord = Ui.singleLine(ui.text("", 11, ui.dim, false));
+            awayRecord = Ui.singleLine(ui.text("", 11, ui.scheduleMuted, false));
             awayRecord.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams arp = new LinearLayout.LayoutParams(-2, -2);
             arp.setMarginStart(ui.dp(8));
@@ -397,30 +382,30 @@ final class ScoreAdapter extends BaseAdapter {
 
             // Action bar (Watch / Remind pills — hidden when neither applies)
             actionBar = ui.row();
-            actionBar.setPadding(0, ui.dp(10), 0, 0);
+            actionBar.setPadding(0, ui.dp(4), 0, 0);
             watchBtn = ui.row();
-            watchBtn.setPadding(ui.dp(11), ui.dp(6), ui.dp(12), ui.dp(6));
-            watchBtn.setMinimumHeight(ui.dp(36));
+            watchBtn.setPadding(0, ui.dp(4), ui.dp(8), ui.dp(4));
+            watchBtn.setMinimumHeight(ui.dp(48));
             watchBtn.setFocusable(true);
             watchIcon = new Ui.Icon(ui.c, "play", ui.primary);
             LinearLayout.LayoutParams wiLp = new LinearLayout.LayoutParams(ui.dp(14), ui.dp(14));
             wiLp.setMarginEnd(ui.dp(6));
             watchBtn.addView(watchIcon, wiLp);
-            watchLabel = Ui.singleLine(ui.text("", 12, ui.primary, true));
+            watchLabel = ui.text("", 12, ui.scheduleAccent, true);
             watchBtn.addView(watchLabel);
-            LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(-2, -2);
+            LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(0, -2, 1f);
             wbLp.setMarginEnd(ui.dp(8));
             actionBar.addView(watchBtn, wbLp);
 
             remindBtn = ui.row();
-            remindBtn.setPadding(ui.dp(11), ui.dp(6), ui.dp(12), ui.dp(6));
-            remindBtn.setMinimumHeight(ui.dp(36));
+            remindBtn.setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4));
+            remindBtn.setMinimumHeight(ui.dp(48));
             remindBtn.setFocusable(true);
             remindIcon = new Ui.Icon(ui.c, "calendar-add", ui.muted);
             LinearLayout.LayoutParams riLp = new LinearLayout.LayoutParams(ui.dp(14), ui.dp(14));
             riLp.setMarginEnd(ui.dp(6));
             remindBtn.addView(remindIcon, riLp);
-            remindLabel = Ui.singleLine(ui.text("Remind", 12, ui.text, true));
+            remindLabel = ui.text("Remind", 12, ui.scheduleMuted, true);
             remindBtn.addView(remindLabel);
             actionBar.addView(remindBtn, new LinearLayout.LayoutParams(-2, -2));
             card.addView(actionBar);
@@ -439,13 +424,13 @@ final class ScoreAdapter extends BaseAdapter {
             boolean live = m.live();
             if (live != liveStyled) {
                 liveStyled = live;
-                ui.clickableDrawable(card, live ? ui.liveCardBg() : ui.panel(), Ui.CARD_RADIUS);
+                ui.clickableDrawable(card, ui.scheduleCard(live, false), Ui.CARD_RADIUS);
             }
             accentDot.setBackground(ui.shape(ui.sportAccent(m.league, m.group), Ui.PILL_RADIUS));
             String meta = cardContext(m, row.hideCompetition);
             text(contextLabel, meta);
-            accentDot.setVisibility(row.hideCompetition && meta.isEmpty() ? View.GONE : View.VISIBLE);
-            bindStatusPill(statusPill, statusDot, statusLabel, m);
+            accentDot.setVisibility(row.hideCompetition ? View.GONE : View.VISIBLE);
+            bindStatus(statusDot, statusLabel, m);
 
             text(home, m.home);
             text(away, m.away);
@@ -522,7 +507,7 @@ final class ScoreAdapter extends BaseAdapter {
             root.setPadding(0, 0, 0, ui.dp(10));
             card = ui.column();
             card.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
-            ui.clickableDrawable(card, ui.panel(), Ui.CARD_RADIUS);
+            ui.clickableDrawable(card, ui.scheduleCard(false, false), Ui.CARD_RADIUS);
             card.setFocusable(true);
             card.setOnClickListener(v -> { if (match != null) host.openMatch(match); });
 
@@ -537,7 +522,6 @@ final class ScoreAdapter extends BaseAdapter {
             metaRow.addView(sessionLabel, new LinearLayout.LayoutParams(0, -2, 1f));
 
             statusPill = ui.row();
-            statusPill.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3));
             statusDot = new View(ui.c);
             LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(ui.dp(6), ui.dp(6));
             sdLp.setMarginEnd(ui.dp(5));
@@ -612,7 +596,7 @@ final class ScoreAdapter extends BaseAdapter {
             boolean live = m.live();
             if (live != liveStyled) {
                 liveStyled = live;
-                ui.clickableDrawable(card, live ? ui.liveCardBg() : ui.panel(), Ui.CARD_RADIUS);
+                ui.clickableDrawable(card, ui.scheduleCard(live, false), Ui.CARD_RADIUS);
             }
             String rawTitle = m.displayTitle();
             String gpTitle = rawTitle;
@@ -625,7 +609,7 @@ final class ScoreAdapter extends BaseAdapter {
             String top = row.hideCompetition ? (session.isEmpty() ? (m.timeConfirmed ? m.time() : "Formula 1") : session)
                 : (session.isEmpty() ? MatchLabel.of(m) : "F1 · " + session);
             text(sessionLabel, top);
-            bindStatusPill(statusPill, statusDot, statusLabel, m);
+            bindStatus(statusDot, statusLabel, m);
             text(title, gpTitle);
             boolean anyPodium = !m.results.isEmpty();
             podiumBox.setVisibility(anyPodium ? View.VISIBLE : View.GONE);

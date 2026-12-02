@@ -146,14 +146,12 @@ public final class StandingsActivity extends Activity {
                 reading.getPaddingEnd(), bottom));
     }
 
-    @SuppressWarnings("deprecation")
     private void openMainTab(int mainTab) {
         Intent intent = new Intent(this, MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra("tab", mainTab);
         startActivity(intent);
         finish();
-        overridePendingTransition(0, 0);
     }
 
     private FrameLayout action(String icon, String label, Runnable listener) {
@@ -213,6 +211,7 @@ public final class StandingsActivity extends Activity {
         shell.requestLayout();
         if (shown == null || !shown.fresh(now)) load(false);
         render(resetScroll);
+        if (resetScroll) Ui.revealPage(content);
     }
 
     private void cancelRequest() {
@@ -405,6 +404,7 @@ public final class StandingsActivity extends Activity {
     private void selectCs2Page(String key, int page) {
         selections.putInt(key, page);
         render(true);
+        Ui.revealPage(content);
     }
 
     private void renderRankings(List<StandingsBoard.Panel> panels) {
@@ -461,6 +461,7 @@ public final class StandingsActivity extends Activity {
             if (index == chosen) return;
             selections.putString(selected, keys.get(chosen));
             render(selected.equals("cs2"));
+            Ui.revealPage(content);
         }), new LinearLayout.LayoutParams(-1, -2));
         ui.gap(content, 8);
     }

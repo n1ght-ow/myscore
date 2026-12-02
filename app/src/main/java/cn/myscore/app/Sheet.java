@@ -206,7 +206,7 @@ final class Sheet {
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.setGravity(Ui.isPad(activity) ? Gravity.CENTER : Gravity.BOTTOM);
+            window.setGravity(Gravity.BOTTOM);
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setDimAmount(0.42f);
             window.setNavigationBarColor(Color.TRANSPARENT);
@@ -216,23 +216,21 @@ final class Sheet {
                 attrs.setBlurBehindRadius(ui.dp(24));
                 window.setAttributes(attrs);
             }
-            window.setWindowAnimations(Ui.isPad(activity) ? android.R.style.Animation_Dialog : R.style.SheetAnimation);
+            window.setWindowAnimations(R.style.SheetAnimation);
         }
         return dialog;
     }
 
     private static LinearLayout content(Activity activity, Ui ui, Dialog dialog, String title, String message) {
         LinearLayout root = ui.column();
-        boolean pad = Ui.isPad(activity);
-        root.setBackground(ui.sheetGlassBg(true));
-        root.setPadding(ui.dp(pad ? 28 : 20), ui.dp(pad ? 20 : 10), ui.dp(pad ? 28 : 20), ui.dp(22));
+        root.setBackground(ui.sheetGlassBg());
+        root.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(22));
         View handle = new View(activity);
         handle.setBackground(ui.shape(Ui.alpha(ui.text, ui.dark ? 72 : 44), 3));
         handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(ui.dp(40), ui.dp(4));
         handleParams.gravity = Gravity.CENTER_HORIZONTAL;
         handleParams.topMargin = ui.dp(4);
-        handle.setVisibility(pad ? View.GONE : View.VISIBLE);
         root.addView(handle, handleParams);
         if (title != null && !title.isEmpty()) {
             TextView heading = ui.display(title, 19, ui.text);
@@ -270,7 +268,6 @@ final class Sheet {
 
     private static void show(Activity activity, Dialog dialog, LinearLayout content) {
         Ui ui = ui(activity);
-        boolean pad = Ui.isPad(activity);
         MaxScroll scroll = new MaxScroll(activity, maxHeight(activity));
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setBackground(content.getBackground());
@@ -279,7 +276,7 @@ final class Sheet {
         content.setBackground(null);
         scroll.addView(content);
         FrameLayout frame = new FrameLayout(activity);
-        int inset = ui.dp(pad ? 0 : 10);
+        int inset = ui.dp(10);
         frame.setPadding(inset, 0, inset, inset);
         frame.addView(scroll, new FrameLayout.LayoutParams(-1, -2));
         dialog.setContentView(frame);
@@ -291,7 +288,7 @@ final class Sheet {
                 try { widthPixels = activity.getWindowManager().getCurrentWindowMetrics().getBounds().width(); }
                 catch (RuntimeException ignored) {}
             }
-            int wide = ui.dp(pad ? 680 : 640);
+            int wide = ui.dp(640);
             window.setLayout(Math.min(widthPixels, wide), WindowManager.LayoutParams.WRAP_CONTENT);
             window.getDecorView().setPadding(0, 0, 0, 0);
             if (Build.VERSION.SDK_INT >= 31) {

@@ -65,7 +65,6 @@ final class LiquidGlass {
      */
     static final class SpringMath {
         static final float RIM_WIDTH_DP = 1.22f;
-        static final float EDGE_WIDTH_DP = 0.5f;
         static final float GLOW_FACTOR = 0.31f;
         static final float GLOW_FALL_DP = 2.1f;
         static final float GLOW_REACH_DP = 7.0f;
@@ -921,7 +920,6 @@ final class LiquidGlass {
         private int restingWellColor;
         private boolean tonalSelection;
         private float restingInsetY;
-        private long commitDelayMs = 0L;
 
         private OnSelectListener onSelect;
         private HoverStyler hoverStyler;
@@ -983,7 +981,6 @@ final class LiquidGlass {
         private boolean snapshotDirty = true;
         private Object runtimeShader;
         private boolean lensShaderUnavailable;
-        private Runnable pendingCommit;
         private View tooltipAnchor;
         private final Runnable showPressedTooltip = () -> {
             if (gestureActive && !dragging && pressedIndex >= 0 && pressedIndex < getChildCount()) {
@@ -1048,6 +1045,11 @@ final class LiquidGlass {
         }
 
         void setBackdropSource(View content, View viewport, int color) {
+            if (backdropContent != content || backdropViewport != viewport || backdropColor != color) {
+                backdropCaptured = false;
+                backdropVisible = false;
+                markSnapshotDirty();
+            }
             backdropContent = content;
             backdropViewport = viewport;
             backdropColor = color;
@@ -1056,7 +1058,6 @@ final class LiquidGlass {
 
         void setOnSelect(OnSelectListener listener) { this.onSelect = listener; }
         void setHoverStyler(HoverStyler styler) { this.hoverStyler = styler; }
-        void setCommitDelayMs(long delayMs) { this.commitDelayMs = Math.max(0L, delayMs); }
         void setCornerRadiusDp(float dp) { this.cornerRadiusDp = dp; invalidate(); }
 
         void setTonalSelection(int fillColor, float verticalInsetDp) {
@@ -1136,10 +1137,6 @@ final class LiquidGlass {
         @Override
         protected void onDetachedFromWindow() {
             dismissPressedTooltip();
-            if (pendingCommit != null) {
-                removeCallbacks(pendingCommit);
-                pendingCommit = null;
-            }
             if (scheduled) {
                 Choreographer.getInstance().removeFrameCallback(this);
                 scheduled = false;
@@ -1191,9 +1188,13 @@ final class LiquidGlass {
                     lensW.velocity = 0f;
                     initialized = true;
                     hoverIndex = selectedIndex;
-                } else if (changed && slideX.settled()) {
-                    slideX.value = slideX.target = centers[selectedIndex];
-                    lensW.value = lensW.target = widths[selectedIndex];
+                } else {
+                    if (slideX.settled() && lensW.settled()) {
+                        slideX.value = centers[selectedIndex];
+                        lensW.value = widths[selectedIndex];
+                    }
+                    slideX.target = centers[selectedIndex];
+                    lensW.target = widths[selectedIndex];
                 }
             }
             snapshotDirty = true;
@@ -1274,10 +1275,6 @@ final class LiquidGlass {
             switch (action) {
                 case MotionEvent.ACTION_DOWN -> {
                     dismissPressedTooltip();
-                    if (pendingCommit != null) {
-                        removeCallbacks(pendingCommit);
-                        pendingCommit = null;
-                    }
                     gestureActive = true;
                     backdropCaptured = false;
                     dragging = false;
@@ -1361,25 +1358,10 @@ final class LiquidGlass {
                     startFrames();
 
                     if (commit) {
-                        int chosen = snapIdx;
-                        boolean changed = chosen != selectedIndex;
-                        selectedIndex = chosen;
+                        selectedIndex = snapIdx;
                         performClick();
-                        Runnable fire = () -> {
-                            pendingCommit = null;
-                            if (!isAttachedToWindow()) return;
-                            if (onSelect != null) {
-                                onSelect.onSelect(chosen);
-                            } else if (chosen >= 0 && chosen < getChildCount()) {
-                                getChildAt(chosen).performClick();
-                            }
-                        };
-                        if (commitDelayMs > 0L && (changed || wasDragging)) {
-                            pendingCommit = fire;
-                            postDelayed(fire, commitDelayMs);
-                        } else {
-                            fire.run();
-                        }
+                        if (onSelect != null) onSelect.onSelect(snapIdx);
+                        else getChildAt(snapIdx).performClick();
                     }
                     return true;
                 }
@@ -1422,6 +1404,15 @@ final class LiquidGlass {
         }
 
         private void startFrames() {
+            if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                slideX.value = slideX.target;
+                slideX.velocity = 0f;
+                lensW.value = lensW.target;
+                lensW.velocity = 0f;
+                lift.value = lift.target = lift.velocity = 0f;
+                invalidate();
+                return;
+            }
             if (!scheduled && isAttachedToWindow()) {
                 scheduled = true;
                 lastFrameNanos = System.nanoTime();

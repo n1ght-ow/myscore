@@ -235,6 +235,7 @@ public final class Cs2EventActivity extends Activity {
         graphSelection = "";
         openGraph();
         render(true);
+        Ui.revealPage(content);
     }
 
     private void openGraph() {
@@ -422,6 +423,7 @@ public final class Cs2EventActivity extends Activity {
             groupIndex = targets.get(target)[1];
             graphSelection = "";
             render(true);
+            Ui.revealPage(content);
         });
     }
 

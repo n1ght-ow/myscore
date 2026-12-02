@@ -57,7 +57,7 @@ final class Ui {
     final int tonal, line, border, borderStrong, error, errorSoft, secondary, action, onAction;
     final int live, liveSoft, info, infoSoft, warn, warnSoft, navBg;
     // Glisse Liquid Glass optical tokens
-    final int glassFill, fieldGlassFill, floatingFill, sidebarFill, glassEdge, segmentTrackFill, glassShadow;
+    final int glassFill, fieldGlassFill, floatingFill, glassEdge, segmentTrackFill, glassShadow;
     final int scheduleBackground, scheduleSurface, scheduleControl, scheduleSelection, scheduleAccent, scheduleMuted;
     final float rimShine, fieldRimShine;
 
@@ -99,7 +99,6 @@ final class Ui {
             glassFill = Color.argb(166, 36, 40, 50);          // --lg-glass ~65%
             fieldGlassFill = Color.argb(92, 114, 120, 136);   // --lg-field-glass ~36%
             floatingFill = Color.argb(214, 24, 28, 36);       // --lg-surface ~84%
-            sidebarFill = Color.argb(176, 18, 22, 30);        // --lg-sidebar-glass ~69%
             glassEdge = Color.argb(34, 255, 255, 255);        // --lg-edge
             segmentTrackFill = Color.argb(72, 12, 16, 24);    // --lg-tab-well
             glassShadow = Color.argb(115, 0, 0, 0);           // --lg-shadow
@@ -136,7 +135,6 @@ final class Ui {
             glassFill = Color.argb(172, 255, 255, 255);       // --lg-glass ~67%
             fieldGlassFill = Color.argb(148, 252, 252, 255);  // --lg-field-glass ~58%
             floatingFill = Color.argb(220, 250, 251, 255);    // --lg-surface ~86%
-            sidebarFill = Color.argb(172, 236, 241, 249);     // --lg-sidebar-glass ~67%
             glassEdge = Color.argb(24, 15, 25, 45);           // --lg-edge
             segmentTrackFill = Color.argb(32, 100, 112, 134); // --lg-segment-track
             glassShadow = Color.argb(38, 25, 35, 55);         // --lg-shadow
@@ -252,33 +250,6 @@ final class Ui {
         return Math.max(dp(48), (int) Math.ceil(text("", sp, text, true).getPaint().measureText("888")) + dp(8));
     }
 
-    int scoreColumnWidth(int sp, Match match) {
-        Paint p = text("", sp, text, true).getPaint();
-        return Math.max(scoreColumnWidth(sp),
-            (int) Math.ceil(Math.max(p.measureText(match.displayScore(true)), p.measureText(match.displayScore(false)))) + dp(8));
-    }
-
-    TextView fixtureScore(String value, int sp, int color) {
-        TextView score = text(value, sp, color, true);
-        score.setGravity(Gravity.CENTER);
-        score.setMinWidth(scoreColumnWidth(sp));
-        score.setTag("fixture-score");
-        return score;
-    }
-
-    void alignFixtureActions(View calendar, View watch, int column) {
-        boolean plays = watch != null && watch.getVisibility() != View.GONE;
-        if (watch != null && watch.getLayoutParams().width != column) {
-            watch.getLayoutParams().width = column;
-            watch.requestLayout();
-        }
-        int width = plays ? dp(48) : column;
-        if (calendar.getLayoutParams().width != width) {
-            calendar.getLayoutParams().width = width;
-            calendar.requestLayout();
-        }
-    }
-
     /** The measured pane, rather than the device width, owns its column breakpoint. */
     LinearLayout columns(LinearLayout left, LinearLayout right, int minimumDp, int gapDp) {
         View gap = new View(c);
@@ -310,35 +281,26 @@ final class Ui {
         return pair;
     }
 
-    static boolean isPad(Context context) {
-        android.content.res.Configuration cfg = context.getResources().getConfiguration();
-        return cfg.smallestScreenWidthDp >= 720 && cfg.screenWidthDp >= 720;
-    }
-
     int contentWidthDp() {
         int width = c.getResources().getConfiguration().screenWidthDp;
-        return isPad(c) ? Math.min(1160, width) : Math.min(640, width);
+        return Math.min(640, width);
     }
 
-    int pageInset() { return isPad(c) ? 0 : dp(Math.max(0, (c.getResources().getConfiguration().screenWidthDp - 640) / 2f)); }
+    int pageInset() { return dp(Math.max(0, (c.getResources().getConfiguration().screenWidthDp - 640) / 2f)); }
+
+    static void revealPage(View content) {
+        content.animate().cancel();
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            content.setAlpha(1f);
+            return;
+        }
+        content.setAlpha(0.72f);
+        content.animate().alpha(1f).setDuration(170)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
 
     LinearLayout column() { LinearLayout v = new LinearLayout(c); v.setOrientation(LinearLayout.VERTICAL); return v; }
     LinearLayout row() { LinearLayout v = new LinearLayout(c); v.setOrientation(LinearLayout.HORIZONTAL); v.setGravity(Gravity.CENTER_VERTICAL); return v; }
-
-    static final class ReadingScroll extends android.widget.ScrollView {
-        private boolean fingerDown;
-        private long lastScroll;
-        ReadingScroll(Context context) { super(context); }
-        boolean isInteracting() { return fingerDown || android.os.SystemClock.uptimeMillis() - lastScroll < 250; }
-        @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
-            int action = event.getActionMasked();
-            if (action == android.view.MotionEvent.ACTION_DOWN) fingerDown = true;
-            else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) fingerDown = false;
-            return super.dispatchTouchEvent(event);
-        }
-        @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) { super.onScrollChanged(x, y, oldX, oldY); lastScroll = android.os.SystemClock.uptimeMillis(); }
-        @Override protected void onDetachedFromWindow() { fingerDown = false; super.onDetachedFromWindow(); }
-    }
 
     private static class DisplayText extends TextView {
         DisplayText(Context context) { super(context); }
@@ -537,20 +499,13 @@ final class Ui {
         return shape(live ? blend(fill, this.live, dark ? 0.08f : 0.05f) : fill, CARD_RADIUS);
     }
 
-    /** Tablet navigation sidebar Liquid Glass surface (glisse --lg-sidebar-glass). */
-    Drawable sidebarGlassBg() {
-        return new LiquidGlass.GlassDrawable(
-            density(), dark, sidebarFill, Color.TRANSPARENT, line, rimShine * 0.6f,
-            LiquidGlass.RimStyle.SUBTLE, 0f);
-    }
-
     /** Floating modal / bottom sheet Liquid Glass surface (glisse .lg-sheet / .lg-dialog). */
-    Drawable sheetGlassBg(boolean allCorners) {
+    Drawable sheetGlassBg() {
         float r = dp(SHEET_RADIUS);
         return new LiquidGlass.GlassDrawable(
             density(), dark, alpha(floatingFill, dark ? 232 : 238), Color.TRANSPARENT, borderStrong,
             rimShine * 1.25f, LiquidGlass.RimStyle.DIAGONAL,
-            r, r, allCorners ? r : 0f, allCorners ? r : 0f);
+            r);
     }
 
     /** Circular / rounded Liquid Glass icon button surface for top bars and date picker triggers. */
@@ -676,7 +631,6 @@ final class Ui {
     LiquidGlass.LensBar segmentedTrack() {
         LiquidGlass.LensBar bar = new LiquidGlass.LensBar(c, dark, LiquidGlass.LensBar.Kind.SEGMENTED, text, muted);
         bar.setPadding(dp(4), dp(4), dp(4), dp(4));
-        bar.setCommitDelayMs(115L);
         bar.setBackground(new LiquidGlass.GlassDrawable(
             density(), dark, segmentTrackFill, Color.TRANSPARENT, glassEdge, fieldRimShine * 0.72f,
             LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS)));
@@ -702,7 +656,6 @@ final class Ui {
         bar.setBackground(floatingBarBg());
         elevateGlass(bar, 14f);
         bar.setPadding(dp(6), dp(5), dp(6), dp(5));
-        bar.setCommitDelayMs(115L);
 
         String[] labels = new String[]{"Scores", "Standings", "Settings"};
         String[] icons = new String[]{"matches", "standings", "preferences"};
@@ -717,7 +670,7 @@ final class Ui {
             item.setPadding(dp(8), dp(6), dp(8), dp(6));
             item.setFocusable(true);
             item.setSelected(selected);
-            item.setContentDescription(labels[i] + (selected ? ", selected" : ""));
+            item.setContentDescription(labels[i]);
 
             Icon glyph = new Icon(c, icons[i], selected ? action : muted);
             item.addView(glyph, new LinearLayout.LayoutParams(dp(20), dp(20)));
@@ -767,6 +720,8 @@ final class Ui {
                 int capsuleWidth = Math.min(dp(352), Math.round(available * 0.82f));
                 navigation.getLayoutParams().width = capsuleWidth;
                 if (filters != null) filters.getLayoutParams().width = capsuleWidth;
+                ((LinearLayout.LayoutParams) navigation.getLayoutParams()).topMargin =
+                    filters != null && filters.getVisibility() == View.VISIBLE ? dp(8) : 0;
                 super.onMeasure(widthSpec, heightSpec);
             }
         };
@@ -776,7 +731,6 @@ final class Ui {
         dock.setClipToPadding(false);
         if (filters != null) dock.addView(filters, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-2, -2);
-        if (filters != null) barParams.topMargin = dp(8);
         dock.addView(navigation, barParams);
 
         int bottomMargin = dp(10);
@@ -1005,45 +959,6 @@ final class Ui {
         }
         return line;
     }
-
-    /** Compact media shortcut pill for match cards. */
-    final class WatchPill extends FrameLayout {
-        private final Icon play;
-        private String shown = "";
-        private boolean liveShown;
-
-        WatchPill(int targetHeightDp) {
-            super(c);
-            setMinimumWidth(dp(44));
-            setMinimumHeight(dp(Math.max(40, targetHeightDp)));
-            play = new Icon(c, "play", muted);
-            play.setAlpha(ACTION_ICON_ALPHA);
-            addView(play, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
-            clickableDrawable(this, glassField(PILL_RADIUS), PILL_RADIUS);
-            setFocusable(true);
-            setTag("watch-shortcut");
-        }
-
-        void bind(WatchLinks.Link link, boolean live, Runnable action) {
-            if (link == null) { setVisibility(GONE); return; }
-            boolean activeLive = live && link.kind != WatchLinks.Kind.PENDING && link.kind != WatchLinks.Kind.REPLAY;
-            String next = link.kind.icon;
-            if (!next.equals(shown) || activeLive != liveShown) {
-                shown = next;
-                liveShown = activeLive;
-                play.set(link.kind.icon, activeLive ? Ui.this.live : primary);
-                clickableDrawable(this, activeLive
-                    ? new LiquidGlass.GlassDrawable(density(), dark, liveSoft, alpha(Ui.this.live, dark ? 44 : 24), alpha(Ui.this.live, 96), fieldRimShine * 0.8f, LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS))
-                    : glassField(PILL_RADIUS), PILL_RADIUS);
-            }
-            setContentDescription(EnglishDisplay.watchTitle(link) + ", opens in " + EnglishDisplay.text(link.provider));
-            setTooltipText(EnglishDisplay.text(link.shortProvider) + " · " + EnglishDisplay.text(link.kind.label));
-            setOnClickListener(v -> action.run());
-            setVisibility(VISIBLE);
-        }
-    }
-
-    WatchPill watchPill(int targetHeightDp) { return new WatchPill(targetHeightDp); }
 
     /** Modern Liquid Glass media banner control for Match Center. */
     final class WatchRow extends LinearLayout {

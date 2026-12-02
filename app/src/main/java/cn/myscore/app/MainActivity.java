@@ -1,4 +1,4 @@
-/** Score list, tablet workspace, navigation rail and settings. */
+/** Scores and settings. */
 
 package cn.myscore.app;
 
@@ -7,8 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Insets;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,7 +19,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListAdapter;
 import android.widget.ScrollView;
@@ -32,12 +29,8 @@ import cn.myscore.app.CalendarJob;
 import cn.myscore.app.CalendarSync;
 import cn.myscore.app.Competition;
 import cn.myscore.app.DetailActivity;
-import cn.myscore.app.DetailParsers;
-import cn.myscore.app.DetailRepository;
 import cn.myscore.app.Logos;
 import cn.myscore.app.Match;
-import cn.myscore.app.MatchDetail;
-import cn.myscore.app.PadScoreAdapter;
 import cn.myscore.app.R;
 import cn.myscore.app.RefreshPolicy;
 import cn.myscore.app.Repository;
@@ -54,7 +47,6 @@ import org.json.JSONObject;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -85,18 +77,14 @@ implements ScoreAdapter.Host {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private int pendingScorePosition = -1;
     private int pendingScoreTop;
-    private int pendingPadPosition = -1;
-    private int pendingPadFocusScroll = -1;
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
     private final ExecutorService cacheWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService prefetchWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService calendarWorker = Executors.newSingleThreadExecutor();
-    private final ExecutorService focusWorker = Executors.newFixedThreadPool(2);
     private LinearLayout root;
     private LinearLayout body;
     private LiquidGlass.LensBar nav;
     private PullRefreshLayout pullRefresh;
-    private PullRefreshLayout padFocusRefresh;
     private LinearLayout scoreContext;
     private View cs2EventsAction;
     private CompetitionCapsule scoreFilters;
@@ -164,7 +152,6 @@ implements ScoreAdapter.Host {
     private long lastScoreScroll;
     private String renderedScores = "";
     private String renderedSettings = "";
-    private String renderedPadFocus = "";
     private final Runnable tick = () -> this.load(false);
     private final Runnable settleLoad = () -> {
         if (this.active && !this.isDestroyed()) {
@@ -184,36 +171,8 @@ implements ScoreAdapter.Host {
             this.render(true);
         }
     };
-    private static final String[] GROUPS = new String[]{"全部", "足球", "NBA", "NFL", "F1", "CS2"};
-    private boolean pad;
-    private LinearLayout padRail;
-    private ScoreList padList;
-    private PadScoreAdapter padAdapter;
-    private Ui.ReadingScroll padFocusScroll;
-    private LinearLayout padFocusHost;
-    private TextView padDayNumber;
-    private TextView padDayMeta;
-    private TextView padListStatus;
-    private TextView padRailDay;
-    private TextView padRailWeek;
-    private final Map<String, TextView> railCounts = new LinkedHashMap<String, TextView>();
-    private final Map<String, View> railDots = new LinkedHashMap<String, View>();
-    private final Map<String, View> railFilters = new LinkedHashMap<>();
-    private final Map<String, TextView> railLabels = new LinkedHashMap<>();
-    private final Map<String, View> railBars = new LinkedHashMap<>();
-    private DetailRepository detailRepository;
     private WatchRepository watches;
     private WatchLauncher watchLauncher;
-    private Match padSelected;
-    private String padSelectedId = "";
-    private MatchDetail padDetail;
-    private String padError = "";
-    private boolean padFocusBusy;
-    private long padFocusVersion;
-    private Future<?> padFocusRequest;
-    private Repository.Snapshot padSettingSources;
-    private LocalDate padSettingSourcesDay;
-    private boolean padSettingSourcesLoading;
     private AutoCloseable networkWatch = () -> {};
 
     public void onCreate(Bundle state) {
@@ -229,10 +188,8 @@ implements ScoreAdapter.Host {
         this.calendarSync = new CalendarSync((Context)this);
         this.getSharedPreferences("calendar-links", 0).registerOnSharedPreferenceChangeListener(this.calendarListener);
         this.getSharedPreferences(CalendarCloudSync.STORE, 0).registerOnSharedPreferenceChangeListener(this.cloudListener);
-        this.detailRepository = new DetailRepository((Context)this);
         this.watches = WatchRepository.get(this);
         this.watchLauncher = new WatchLauncher(this, this.watches);
-        this.pad = Ui.isPad((Context)this);
         this.groupMode = this.prefs.getString("feed_group_mode", ScoreFeedOrganizer.GROUP_COMPETITION);
         if (state != null) {
             this.tab = state.getInt("tab");
@@ -245,9 +202,8 @@ implements ScoreAdapter.Host {
             }
             this.dayOffset = state.getInt("offset");
             this.group = state.getString("group", "全部");
-            if (!CompetitionCapsule.isScoreFilter(this.group) || (!this.pad && "足球".equals(this.group))) this.group = "全部";
+            if (!CompetitionCapsule.isScoreFilter(this.group) || "足球".equals(this.group)) this.group = "全部";
             this.lens = state.getString("lens", ScoreFeedOrganizer.LENS_ALL);
-            this.padSelectedId = state.getString("pad_selected", "");
             this.pendingScorePosition = state.getInt("score_position", -1);
             if (state.containsKey("score_top")) {
                 this.pendingScoreTop = state.getInt("score_top");
@@ -255,9 +211,6 @@ implements ScoreAdapter.Host {
                 // Older bundles stored the adapter position before the date controls became a list header.
                 this.pendingScorePosition++;
             }
-            this.pendingPadPosition = state.getInt("pad_position", -1);
-            if (this.pendingPadPosition > 0 && !state.getBoolean("pad_position_includes_header")) this.pendingPadPosition++;
-            this.pendingPadFocusScroll = state.getInt("pad_focus_scroll", -1);
             String pending = state.getString("pending_subscription", "");
             if (!pending.isEmpty()) {
                 try {
@@ -275,11 +228,9 @@ implements ScoreAdapter.Host {
         }
         this.ui.applyScheduleWindow(this);
         this.root = this.ui.column();
-        this.root.setClipChildren(!this.pad);
-        this.root.setClipToPadding(!this.pad);
         this.setContentView((View)this.root);
         this.root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int inset = this.pad ? 0 : this.ui.pageInset();
+            int inset = this.ui.pageInset();
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets b = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 v.setPadding(b.left + inset, b.top, b.right + inset, b.bottom);
@@ -331,14 +282,10 @@ implements ScoreAdapter.Host {
         b.putInt("offset", this.dayOffset);
         b.putString("group", this.group);
         b.putString("lens", this.lens);
-        b.putString("pad_selected", this.padSelectedId);
         View firstScoreRow = this.scoreList == null ? null : this.scoreList.getChildAt(0);
         boolean saveVisibleScore = firstScoreRow != null && this.pendingScorePosition < 0;
         b.putInt("score_position", saveVisibleScore ? this.scoreList.getFirstVisiblePosition() : this.pendingScorePosition);
         b.putInt("score_top", saveVisibleScore ? firstScoreRow.getTop() : this.pendingScoreTop);
-        b.putInt("pad_position", this.padList == null ? this.pendingPadPosition : this.padList.getFirstVisiblePosition());
-        b.putBoolean("pad_position_includes_header", true);
-        b.putInt("pad_focus_scroll", this.padFocusScroll == null ? this.pendingPadFocusScroll : this.padFocusScroll.getScrollY());
         if (this.pendingSubscription != null) {
             b.putString("pending_subscription", this.pendingSubscription.json().toString());
         }
@@ -450,7 +397,6 @@ implements ScoreAdapter.Host {
         this.cacheWorker.shutdownNow();
         this.prefetchWorker.shutdownNow();
         this.calendarWorker.shutdownNow();
-        this.focusWorker.shutdownNow();
         super.onDestroy();
     }
 
@@ -540,7 +486,6 @@ implements ScoreAdapter.Host {
                 if (this.pullRefresh != null && (settingsRefresh || !this.pendingForce)) {
                     this.pullRefresh.finishRefresh();
                 }
-                if (settingsRefresh && this.pad) this.renderedSettings = "";
                 if (this.active) {
                     this.render(true);
                 }
@@ -580,7 +525,7 @@ implements ScoreAdapter.Host {
         this.cancelPartialRender();
         this.handler.removeCallbacks(this.settleLoad);
         this.cancelPrefetch();
-        boolean keepScoreRequest = !force && nextTab == 0 && this.tab == 0 && offset == this.dayOffset && this.busy && this.scoreRequest != null && !this.scoreRequest.isDone();
+        boolean keepScoreRequest = !force && nextTab == 0 && this.tab == 0 && offset == this.dayOffset && this.busy && this.scoreRequest != null;
         ++this.selectionVersion;
         if (!keepScoreRequest) ++this.scoreVersion;
         if (!keepScoreRequest && this.scoreRequest != null) {
@@ -594,13 +539,17 @@ implements ScoreAdapter.Host {
             this.selectionCacheRequest.cancel(true);
             this.selectionCacheRequest = null;
         }
-        boolean inPlace = !this.pad && nextTab == 0 && this.tab == 0 && this.scoreList != null;
-        boolean padInPlace = this.pad && nextTab == 0 && this.tab == 0 && this.padList != null && this.padAdapter != null;
+        boolean inPlace = nextTab == 0 && this.tab == 0 && this.scoreList != null;
         if (inPlace) {
             this.scoreList.stopScrollForSelection();
+            this.pendingScorePosition = -1;
+        } else if (nextTab == 1 && this.scoreList != null && this.pendingScorePosition < 0) {
+            View first = this.scoreList.getChildAt(0);
+            if (first != null) {
+                this.pendingScorePosition = this.scoreList.getFirstVisiblePosition();
+                this.pendingScoreTop = first.getTop();
+            }
         }
-        if (padInPlace) this.padList.stopScrollForSelection();
-        boolean wasToday = this.dayOffset == 0;
         this.tab = nextTab;
         this.group = nextGroup;
         this.dayOffset = offset;
@@ -608,11 +557,7 @@ implements ScoreAdapter.Host {
         if (this.tab == 1) {
             this.selectionLoading = false;
             this.refreshSubscribed();
-            if (this.pad) {
-                this.buildPadScreen();
-            } else {
-                this.render(false);
-            }
+            this.render(false);
             this.syncSubscriptions(false);
             return;
         }
@@ -624,47 +569,15 @@ implements ScoreAdapter.Host {
             this.allSnapshot = null;
             this.allSnapshotDay = null;
         }
-        if (this.padSettingSourcesDay != null && !this.padSettingSourcesDay.equals(day)) {
-            this.padSettingSources = null;
-            this.padSettingSourcesDay = null;
-        }
         Repository.Snapshot local = this.snapshotFor(day, selectedGroup);
         this.snapshot = local != null ? local : new Repository.Snapshot();
         this.renderedScores = "";
-        if (this.pad) {
-            this.padDetail = null;
-            this.padError = "";
-            this.padSelected = null;
-            ++this.padFocusVersion;
-            if (this.padFocusRequest != null) {
-                this.padFocusRequest.cancel(true);
-                this.padFocusRequest = null;
-            }
-            this.padFocusBusy = false;
-            if (this.padFocusRefresh != null) this.padFocusRefresh.finishRefresh();
-        }
-        if (this.pad) {
-            // A day/filter change only replaces the list and reading pane. Rebuilding the rail
-            // and the whole three-column shell made every arrow tap tear down the workspace.
-            if (padInPlace && wasToday == (offset == 0)) {
-                this.renderPad(false);
-            } else {
-                this.buildPadScreen();
-            }
-        } else if (inPlace) {
+        if (inPlace) {
             this.rebuildHeader();
+            this.updateScoreRows();
+            this.scoreList.setSelection(0);
         } else {
             this.render(false);
-        }
-        if (inPlace) {
-            this.updateScoreRows();
-        }
-        if (this.scoreList != null) {
-            this.scoreList.setSelection(0);
-            this.lastScoreScroll = 0L;
-        }
-        if (padInPlace && this.padList != null) {
-            this.padList.setSelection(0);
         }
         this.selectionCacheRequest = this.cacheWorker.submit(() -> {
             if (Thread.currentThread().isInterrupted()) {
@@ -698,9 +611,6 @@ implements ScoreAdapter.Host {
                 this.renderedScores = "";
                 if (this.active) {
                     this.updateScoreRows();
-                    if (this.pad) {
-                        this.rebuildPadFocus(true);
-                    }
                 }
                 if (BuildConfig.DEBUG) {
                     Log.i((String)"MyScorePerf", (String)("selection cache group=" + selectedGroup + " items=" + cached.matches().size()));
@@ -723,11 +633,6 @@ implements ScoreAdapter.Host {
         if ("全部".equals(selectedGroup)) {
             this.allSnapshot = value;
             this.allSnapshotDay = day;
-            // the all-group snapshot now covers every source, so the settings-only copy is redundant.
-            if (day.equals(this.padSettingSourcesDay)) {
-                this.padSettingSources = null;
-                this.padSettingSourcesDay = null;
-            }
         } else if (this.allSnapshot != null && day.equals(this.allSnapshotDay)) {
             Repository.Snapshot merged = MainActivity.subset(this.allSnapshot, "全部");
             for (Repository.Batch batch : value.batches) {
@@ -869,14 +774,10 @@ implements ScoreAdapter.Host {
                 urls.add(match.awayLogo);
             }
         }
-        Logos.warm(this.ui, urls, this.pad ? 24 : 28);
+        Logos.warm(this.ui, urls, 28);
     }
 
     private void rebuildHeader() {
-        if (this.pad) {
-            this.renderPad(false);
-            return;
-        }
         if (this.scoreContext == null || this.isFinishing() || this.isDestroyed()) {
             return;
         }
@@ -897,7 +798,6 @@ implements ScoreAdapter.Host {
                 }
             }
         }
-        this.refreshFeedBar();
     }
 
     private void refreshFilterChips() {
@@ -906,10 +806,6 @@ implements ScoreAdapter.Host {
 
     private void render(boolean preserve) {
         if (this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        if (this.pad) {
-            this.renderPad(preserve);
             return;
         }
         if (preserve && this.tab == 0 && this.scoreList != null) {
@@ -938,14 +834,22 @@ implements ScoreAdapter.Host {
         if (this.isFinishing() || this.isDestroyed()) {
             return;
         }
-        if (this.pad) {
-            this.buildPadScreen();
-            return;
-        }
         boolean scores = this.tab == 0;
-        this.root.removeAllViews();
-        this.scoreFilters = null;
+        boolean switching = this.stage != null;
+        if (switching) {
+            this.stage.removeView(this.pullRefresh);
+        } else {
+            this.stage = new FrameLayout(this);
+            this.stage.setClipChildren(false);
+            this.stage.setClipToPadding(false);
+            this.root.addView(this.stage, new LinearLayout.LayoutParams(-1, 0, 1f));
+        }
+        this.scoreList = null;
+        this.scoreAdapter = null;
+        this.body = null;
+        this.scroll = null;
         this.scoreContext = null;
+        this.cs2EventsAction = null;
         this.feedStatus = null;
         this.feedLiveChip = null;
         this.feedLiveCount = null;
@@ -956,10 +860,6 @@ implements ScoreAdapter.Host {
         this.dateLensBar = null;
         this.dateRailDates = List.of();
         this.headerDay = null;
-        this.stage = new FrameLayout((Context)this);
-        this.stage.setClipChildren(false);
-        this.stage.setClipToPadding(false);
-        this.root.addView((View)this.stage, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, 0, 1.0f));
         if (scores) {
             this.scoreList = new ScoreList((Context)this);
             this.scoreList.setClipToPadding(false);
@@ -977,7 +877,7 @@ implements ScoreAdapter.Host {
             this.scoreAdapter = new ScoreAdapter(this.ui, this);
             this.scoreAdapter.attach(this.scoreList);
             this.scoreList.setAdapter((ListAdapter)this.scoreAdapter);
-            this.stage.addView(this.pageRefresh(this.scoreList, "Refresh matches"), new FrameLayout.LayoutParams(-1, -1));
+            this.pageRefresh(this.scoreList, "Refresh matches");
             this.renderedScores = "";
             this.updateScoreRows();
         } else {
@@ -988,15 +888,16 @@ implements ScoreAdapter.Host {
             this.body = this.ui.column();
             this.body.setPadding(this.ui.dp(16), this.ui.dp(8), this.ui.dp(16), this.ui.dp(96));
             this.scroll.addView((View)this.body);
-            this.stage.addView(this.pageRefresh(this.scroll, "Refresh settings"), new FrameLayout.LayoutParams(-1, -1));
-            this.renderedSettings = "";
+            this.pageRefresh(this.scroll, "Refresh settings");
             this.settings();
             this.renderedSettings = this.settingsKey();
         }
+        this.stage.addView(this.pullRefresh, 0, new FrameLayout.LayoutParams(-1, -1));
         this.navigation();
+        if (switching) Ui.revealPage(this.pullRefresh);
     }
 
-    private PullRefreshLayout pageRefresh(View scrolling, String label) {
+    private void pageRefresh(View scrolling, String label) {
         this.pullRefresh = new PullRefreshLayout(this.ui, scrolling, label, () -> {
             if (this.tab == 1) {
                 this.refreshSubscribed();
@@ -1004,7 +905,6 @@ implements ScoreAdapter.Host {
             }
             this.load(true);
         });
-        return this.pullRefresh;
     }
 
     private void applyPendingScorePosition(int count) {
@@ -1013,18 +913,7 @@ implements ScoreAdapter.Host {
         this.pendingScorePosition = -1;
         this.scoreList.setSelectionFromTop(position, this.pendingScoreTop);
     }
-    private void applyPendingPadPosition(int count) {
-        if (this.pendingPadPosition < 0 || this.padList == null || count <= 0) return;
-        int position = Math.min(this.pendingPadPosition, Math.max(0, this.padList.getCount() - 1));
-        this.pendingPadPosition = -1;
-        this.padList.post(() -> this.padList.setSelection(position));
-    }
-
     private void updateScoreRows() {
-        if (this.pad) {
-            this.renderPad(true);
-            return;
-        }
         if (this.scoreList == null || this.scoreAdapter == null) {
             return;
         }
@@ -1053,20 +942,7 @@ implements ScoreAdapter.Host {
             return;
         }
         this.renderedScores = "";
-        if (this.pad) {
-            this.renderPad(true);
-            return;
-        }
-        if (this.scoreAdapter != null) {
-            this.scoreAdapter.notifyDataSetChanged();
-        }
-    }
-
-    private void onPadWatchChanged() {
-        if (!this.active || this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        this.renderPad(true);
+        if (this.tab == 0) this.render(true);
     }
 
     private String scoreSignature(List<Match> all) {
@@ -1634,7 +1510,7 @@ implements ScoreAdapter.Host {
     }
 
     private void help() {
-        this.message("Help", "Tap the calendar icon on a match card to subscribe; tap the check to unsubscribe. The system calendar reminds you 5 minutes before kickoff. After a subscribed match ends, an app task checks and posts the final result (the app does not need to stay open; on Xiaomi / HyperOS allow calendar access, notifications, autostart, and calendar notifications).\n\nDevice sync: after signing in to the same Xiaomi account with calendar access on phone and tablet, subscriptions and cancellations usually sync through Xiaomi Calendar in about 45 seconds to 3 minutes. Shizuku is not required. Changing the reminder calendar only affects new subscriptions; existing events stay in their original calendar.\n\nNetwork: domestic sources prefer a direct physical-interface path; overseas sources choose among proxy, direct, and the app's HTTPS relay, recovering after network or proxy changes.\n\nSports data comes from ESPN. Browse club football by date and tap a crest for that team's schedule. CS2 comes from 5EPlay: top-tier events (Major / S+ / S) and all Team Spirit matches. Completed matches and details are read once and stop polling. Pull down from the top of a page to check manually. Failed refreshes back off and keep the last real cache. Missing values are never replaced with zero.");
+        this.message("Help", "Tap the calendar icon on a match card to subscribe; tap the check to unsubscribe. The system calendar reminds you 5 minutes before kickoff. After a subscribed match ends, an app task checks and posts the final result (the app does not need to stay open; on Xiaomi / HyperOS allow calendar access, notifications, autostart, and calendar notifications).\n\nDevice sync: after signing in to the same Xiaomi account with calendar access on your devices, subscriptions and cancellations usually sync through Xiaomi Calendar in about 45 seconds to 3 minutes. Shizuku is not required. Changing the reminder calendar only affects new subscriptions; existing events stay in their original calendar.\n\nNetwork: domestic sources prefer a direct physical-interface path; overseas sources choose among proxy, direct, and the app's HTTPS relay, recovering after network or proxy changes.\n\nSports data comes from ESPN. Browse club football by date and tap a crest for that team's schedule. CS2 comes from 5EPlay: top-tier events (Major / S+ / S) and all Team Spirit matches. Completed matches and details are read once and stop polling. Pull down from the top of a page to check manually. Failed refreshes back off and keep the last real cache. Missing values are never replaced with zero.");
     }
 
     private String calendarName() {
@@ -1644,12 +1520,6 @@ implements ScoreAdapter.Host {
 
     private String calendarTargetDetail() {
         return CalendarSync.permitted((Context)this) ? this.calendarName() : "Calendar access off · Tap to allow";
-    }
-
-    private String subscriptionsDetail() {
-        return CalendarSync.permitted((Context)this)
-            ? matchCount(this.calendarSync.linkedEvents()) + " · 5 min reminder"
-            : "Allow calendar access to find subscriptions on this phone";
     }
 
     private void requestCalendarPermission(boolean chooseAfter) {
@@ -1675,7 +1545,6 @@ implements ScoreAdapter.Host {
             this.refreshSubscribed();
             this.renderedScores = "";
             this.renderedSettings = "";
-            this.renderedPadFocus = "";
             this.render(true);
         });
     }
@@ -1928,33 +1797,6 @@ implements ScoreAdapter.Host {
         this.subscribed.addAll(this.calendarSync.subscribedIds());
     }
 
-    private String themeName() {
-        return switch (this.prefs.getString("theme", "dark")) {
-            case "dark" -> "Dark";
-            case "light" -> "Light";
-            default -> "System";
-        };
-    }
-
-    private void themeChoice() {
-        String[] values = new String[]{"dark", "light", "system"};
-        String[] labels = new String[]{"Dark", "Light", "System"};
-        String current = this.prefs.getString("theme", "dark");
-        int selected = 0;
-        for (int i = 0; i < values.length; ++i) {
-            if (!values[i].equals(current)) continue;
-            selected = i;
-        }
-        ArrayList<Sheet.Item> items = new ArrayList<Sheet.Item>();
-        for (int i = 0; i < labels.length; ++i) {
-            items.add(new Sheet.Item(labels[i], i == selected ? "Current" : "", i == selected));
-        }
-        Sheet.choose(this, "Appearance", "System follows the phone's light or dark setting.", items, selected, index -> {
-            this.prefs.edit().putString("theme", values[index]).apply();
-            this.recreate();
-        });
-    }
-
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code != 42 && code != 44) {
@@ -1985,7 +1827,6 @@ implements ScoreAdapter.Host {
                 this.refreshSubscribed();
                 this.renderedScores = "";
                 this.renderedSettings = "";
-                this.renderedPadFocus = "";
                 this.render(true);
                 if (this.calendarSync.hasSubscriptions()) {
                     ResultNotify.requestIfNeeded(this);
@@ -2002,13 +1843,6 @@ implements ScoreAdapter.Host {
 
     private void sourceStatus() {
         Repository.Snapshot source = this.snapshot;
-        if (this.pad) {
-            source = this.padSourceSnapshot();
-            if (source == null) {
-                Sheet.message(this, "Loading source status", "Source status will be ready shortly. Tap again in a moment.");
-                return;
-            }
-        }
         StringBuilder content = new StringBuilder();
         content.append(EnglishDisplay.text(Http.statusSummary())).append("\n\n");
         for (Repository.Batch b : this.orderedSourceBatches(source)) {
@@ -2024,28 +1858,29 @@ implements ScoreAdapter.Host {
     }
 
     private void navigation() {
-        // Floating iOS 26 / Glisse Liquid Glass capsule tab bar with draggable refracting hood
-        this.nav = this.ui.bottomNavBar(this.tab == 0 ? 0 : 2, index -> {
-            if (index == 1) this.openStandings();
-            else this.select(index == 0 ? 0 : 1, this.group, this.dayOffset);
-        });
-        View scrollingContent;
-        if (this.tab == 0) {
+        boolean scores = this.tab == 0;
+        int index = scores ? 0 : 2;
+        View backdrop = scores ? this.scoreList : this.scroll;
+        if (this.nav == null) {
+            this.nav = this.ui.bottomNavBar(index, target -> {
+                if (target == 1) this.openStandings();
+                else this.select(target == 0 ? 0 : 1, this.group, this.dayOffset);
+            });
             this.scoreFilters = new CompetitionCapsule(this.ui, true, filter -> this.select(0, filter, this.dayOffset));
-            this.scoreFilters.select(this.group, false);
-            scrollingContent = this.scoreList;
-        } else {
-            scrollingContent = this.body;
+            this.ui.placeBottomNavigation(this.stage, backdrop, this.nav, this.scoreFilters, bottom -> {
+                View content = this.tab == 0 ? this.scoreList : this.body;
+                content.setPadding(content.getPaddingLeft(), content.getPaddingTop(), content.getPaddingRight(), bottom);
+            });
         }
-        this.ui.placeBottomNavigation(this.stage, this.tab == 0 ? this.scoreList : this.scroll, this.nav, this.scoreFilters, bottom ->
-            scrollingContent.setPadding(scrollingContent.getPaddingLeft(), scrollingContent.getPaddingTop(),
-                scrollingContent.getPaddingRight(), bottom));
+        this.nav.setBackdropSource(backdrop, this.nav, this.ui.scheduleBackground);
+        this.nav.setSelectedIndex(index, true);
+        this.scoreFilters.setVisibility(scores ? View.VISIBLE : View.GONE);
+        this.scoreFilters.setBackdropSource(scores ? backdrop : null, this.ui.scheduleBackground);
+        if (scores) this.scoreFilters.select(this.group, false);
     }
 
-    @SuppressWarnings("deprecation")
     private void openStandings() {
         this.startActivity(new Intent(this, StandingsActivity.class).putExtra("group", this.group));
-        this.overridePendingTransition(0, 0);
     }
 
     private void message(String title, String text) {
@@ -2066,1192 +1901,6 @@ implements ScoreAdapter.Host {
         return count + (count == 1 ? " match" : " matches");
     }
 
-    private static String watchDescription(WatchLinks.Link link) {
-        if (link == null) return "";
-        String note = EnglishDisplay.text(link.note);
-        return EnglishDisplay.watchTitle(link) + ". " + EnglishDisplay.text(link.kind.label)
-            + (note.isBlank() ? "" : " · " + note) + ". Opens in " + EnglishDisplay.text(link.provider) + ".";
-    }
-
-    private void buildPadScreen() {
-        if (this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        this.root.removeAllViews();
-        this.pullRefresh = null;
-        this.padFocusRefresh = null;
-        this.padList = null;
-        this.padAdapter = null;
-        this.padFocusScroll = null;
-        this.padFocusHost = null;
-        this.padRail = null;
-        this.railCounts.clear();
-        this.railDots.clear();
-        this.railFilters.clear();
-        this.railLabels.clear();
-        this.railBars.clear();
-        this.renderedPadFocus = "";
-        this.padDayNumber = null;
-        this.padDayMeta = null;
-        this.padListStatus = null;
-        this.padRailDay = null;
-        this.padRailWeek = null;
-        LinearLayout shell = this.ui.row();
-        this.root.addView((View)shell, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, 0, 1.0f));
-        this.padRail = this.padNavigationRail();
-        ScrollView railScroll = new ScrollView(this);
-        railScroll.setFillViewport(true);
-        railScroll.setVerticalScrollBarEnabled(false);
-        railScroll.addView(this.padRail);
-        shell.addView(railScroll, new LinearLayout.LayoutParams(this.ui.dp(this.padRailWidth()), -1));
-        shell.addView(this.verticalRule());
-        if (this.tab == 0) {
-            this.padScoreWorkspace(shell);
-        } else {
-            this.padSettingsWorkspace(shell);
-        }
-        if (this.tab == 0) {
-            this.renderPad(true);
-        } else {
-            this.renderedSettings = this.settingsKey();
-            this.updatePadChrome();
-        }
-    }
-
-    private void renderPad(boolean preserve) {
-        if (this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        if (this.tab == 1) {
-            if (this.pullRefresh != null && this.pullRefresh.isRefreshing()) return;
-            String key = this.settingsKey();
-            if (this.padRail == null || !key.equals(this.renderedSettings)) {
-                this.renderedSettings = key;
-                this.buildPadScreen();
-            }
-            return;
-        }
-        if (this.padRail == null || this.padList == null || this.padAdapter == null) {
-            this.buildPadScreen();
-            return;
-        }
-        if (preserve && this.padList.isInteracting()) {
-            this.handler.removeCallbacks(this.renderSoon);
-            this.handler.postDelayed(this.renderSoon, 250L);
-            return;
-        }
-        if (this.padDetail != null) this.snapshot.updateMatch(this.padDetail.match);
-        List<Match> all = this.snapshot.matches();
-        this.watches.prepare(all, this::onWatchChanged);
-        this.padAdapter.updateRows(this.buildScoreRows(all));
-        if (this.padFocusHost != null) this.ensurePadSelection(all);
-        this.padAdapter.setSelected(this.padFocusHost == null ? "" : this.padSelectedId);
-        this.applyPendingPadPosition(all.size());
-        this.updatePadChrome();
-        this.rebuildPadFocus(preserve);
-    }
-
-    private LinearLayout padNavigationRail() {
-        LinearLayout rail = this.ui.column();
-        rail.setBackground(this.ui.sidebarGlassBg());
-        rail.setPadding(this.ui.dp(14.0f), this.ui.dp(22.0f), this.ui.dp(12.0f), this.ui.dp(16.0f));
-        LinearLayout brand = this.ui.row();
-        brand.setGravity(16);
-        brand.setPadding(this.ui.dp(2.0f), 0, 0, 0);
-        Ui.Icon mark = new Ui.Icon((Context)this, "mark", this.ui.text);
-        brand.addView((View)mark, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(24.0f), this.ui.dp(24.0f)));
-        TextView word = this.ui.text("N1ghtScore", 12, this.ui.text, true);
-        word.setLetterSpacing(-0.01f);
-        LinearLayout.LayoutParams wordParams = new LinearLayout.LayoutParams(-2, -2);
-        wordParams.setMarginStart(this.ui.dp(6.0f));
-        brand.addView((View)word, (ViewGroup.LayoutParams)wordParams);
-        rail.addView((View)brand);
-        this.ui.gap(rail, 24);
-        rail.addView(this.padRailItem("matches", "Scores", this.tab == 0, () -> this.select(0, this.group, this.dayOffset)), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-        this.ui.gap(rail, 3);
-        rail.addView(this.padRailItem("standings", "Standings", false, this::openStandings), new LinearLayout.LayoutParams(-1, -2));
-        this.ui.gap(rail, 3);
-        rail.addView(this.padRailItem("preferences", "Settings", this.tab == 1, () -> this.select(1, this.group, this.dayOffset)), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-        this.ui.gap(rail, 24);
-        TextView caption = this.ui.text(this.tab == 0 ? "Sports" : "Jump to sport", 9, this.ui.muted, true);
-        caption.setLetterSpacing(0.12f);
-        caption.setPadding(this.ui.dp(8.0f), 0, 0, this.ui.dp(7.0f));
-        rail.addView((View)caption);
-        for (String g : GROUPS) {
-            boolean selected = this.tab == 0 && g.equals(this.group);
-            LinearLayout item = this.ui.row();
-            item.setMinimumHeight(this.ui.dp(48.0f));
-            item.setPadding(this.ui.dp(6.0f), 0, this.ui.dp(6.0f), 0);
-            item.setGravity(16);
-            this.ui.clickable((View)item, 0, 8);
-            item.setFocusable(true);
-            item.setSelected(selected);
-            View bar = new View((Context)this);
-            bar.setBackground(this.ui.shape(this.ui.primary, 2));
-            bar.setVisibility(selected ? View.VISIBLE : View.INVISIBLE);
-            item.addView(bar, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(2.0f), this.ui.dp(16.0f)));
-            String labelText = EnglishDisplay.sport(g);
-            TextView label = this.ui.text(labelText, 12, selected ? this.ui.text : this.ui.muted, selected);
-            LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(0, -2, 1.0f);
-            labelParams.setMarginStart(this.ui.dp(8.0f));
-            item.addView((View)label, (ViewGroup.LayoutParams)labelParams);
-            View dot = new View((Context)this);
-            dot.setBackground(this.ui.shape(this.ui.primary, 4));
-            dot.setVisibility(View.GONE);
-            this.railDots.put(g, dot);
-            LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(this.ui.dp(5.0f), this.ui.dp(5.0f));
-            dotParams.setMarginEnd(this.ui.dp(4.0f));
-            item.addView(dot, (ViewGroup.LayoutParams)dotParams);
-            TextView count = this.ui.text("", 9, this.ui.muted, false);
-            count.setGravity(Gravity.END);
-            this.railCounts.put(g, count);
-            item.addView((View)count, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
-            String state = this.tab == 0 ? (selected ? ", selected" : ", filter sport") : ", show scores for this sport";
-            item.setContentDescription((CharSequence)(labelText + state));
-            this.railFilters.put(g, item);
-            this.railLabels.put(g, label);
-            this.railBars.put(g, bar);
-            item.setOnClickListener(v -> this.select(0, g, this.dayOffset));
-            rail.addView((View)item, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-            this.ui.gap(rail, 1);
-        }
-        View spacer = new View((Context)this);
-        rail.addView(spacer, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(1, 0, 1.0f));
-        rail.addView(this.padRailRule());
-        this.ui.gap(rail, 12);
-        TextView day = this.ui.text(Formats.MONTH_DAY_DOT.format(this.from()), 15, this.ui.text, true);
-        day.setPadding(this.ui.dp(4.0f), 0, 0, 0);
-        this.padRailDay = day;
-        rail.addView((View)day);
-        TextView zone = this.ui.text(EnglishDisplay.text(Formats.WEEKDAY.format(this.from())) + " · Beijing time", 9, this.ui.muted, false);
-        zone.setPadding(this.ui.dp(4.0f), 0, 0, 0);
-        this.padRailWeek = zone;
-        rail.addView((View)zone);
-        this.ui.gap(rail, 8);
-        TextView version = this.ui.text("N1ghtScore " + BuildConfig.VERSION_NAME, 9, this.ui.muted, false);
-        version.setPadding(this.ui.dp(4.0f), 0, 0, 0);
-        rail.addView((View)version);
-        return rail;
-    }
-
-    private View padRailItem(String icon, String label, boolean selected, Runnable action) {
-        LinearLayout item = this.ui.row();
-        item.setGravity(16);
-        item.setMinimumHeight(this.ui.dp(48.0f));
-        item.setPadding(this.ui.dp(12.0f), 0, this.ui.dp(12.0f), 0);
-        if (selected) {
-            this.ui.clickableDrawable(item, this.ui.glassLensBg(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
-        } else {
-            this.ui.clickable((View)item, 0, Ui.PILL_RADIUS);
-            LiquidGlass.attachPress(item, true);
-        }
-        item.setFocusable(true);
-        item.setSelected(selected);
-        Ui.Icon glyph = new Ui.Icon((Context)this, icon, selected ? this.ui.action : this.ui.muted);
-        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(this.ui.dp(19.0f), this.ui.dp(19.0f));
-        item.addView((View)glyph, (ViewGroup.LayoutParams)iconParams);
-        TextView text = this.ui.text(label, 13, selected ? this.ui.action : this.ui.muted, selected);
-        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(-2, -2);
-        textParams.setMarginStart(this.ui.dp(9.0f));
-        item.addView((View)text, (ViewGroup.LayoutParams)textParams);
-        item.setContentDescription((CharSequence)(label + (selected ? ", selected" : "")));
-        item.setOnClickListener(v -> action.run());
-        return item;
-    }
-
-    private View padRailRule() {
-        View line = new View((Context)this);
-        line.setBackgroundColor(this.ui.line);
-        line.setLayoutParams((ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, this.ui.dp(1.0f)));
-        return line;
-    }
-
-    private void padScoreWorkspace(LinearLayout shell) {
-        int screen = this.ui.c.getResources().getConfiguration().screenWidthDp;
-        int available = Math.max(0, screen - this.padRailWidth());
-        boolean stacked = available < 850;
-        LinearLayout workspace = stacked ? this.ui.column() : this.ui.row();
-        shell.addView(workspace, new LinearLayout.LayoutParams(0, -1, 1));
-        int listDp = Math.min(430, Math.max(336, Math.round((float)available * 0.34f)));
-        LinearLayout listPanel = this.ui.column();
-        // Narrow tablet: rail + full-height list. Wide tablet: rail + list + reading pane.
-        workspace.addView(listPanel, stacked ? new LinearLayout.LayoutParams(-1, -1) : new LinearLayout.LayoutParams(this.ui.dp(listDp), -1));
-        LinearLayout header = this.ui.column();
-        header.setPadding(this.ui.dp(2), this.ui.dp(8), 0, this.ui.dp(4));
-        boolean largeDate = this.getResources().getConfiguration().fontScale >= 1.3f;
-        LinearLayout dateBlock = this.ui.column();
-        LinearLayout dateRow = this.ui.row();
-        this.padDayNumber = this.ui.text(String.valueOf(this.from().getDayOfMonth()), 30, this.ui.text, true);
-        this.padDayNumber.setLetterSpacing(-0.05f);
-        this.padDayNumber.setIncludeFontPadding(false);
-        dateRow.addView((View)this.padDayNumber, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
-        LinearLayout dateWords = this.ui.column();
-        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, -2, 1.0f);
-        wp.setMarginStart(this.ui.dp(10.0f));
-        this.padDayMeta = this.ui.text("", 11, this.ui.muted, false);
-        dateWords.addView((View)this.padDayMeta);
-        this.ui.gap(dateWords, 3);
-        dateRow.addView((View)dateWords, (ViewGroup.LayoutParams)wp);
-        LinearLayout controls = this.ui.row();
-        if (this.dayOffset != 0) {
-            TextView today = this.ui.chip("Today", false, () -> this.selectDay(Match.today(System.currentTimeMillis())));
-            today.setTextSize(11.0f);
-            today.setMinHeight(this.ui.dp(38.0f));
-            today.setPadding(this.ui.dp(10.0f), 0, this.ui.dp(10.0f), 0);
-            controls.addView((View)today);
-        }
-        FrameLayout prev = this.padIconAction("chevron", "Previous day", () -> this.selectDay(this.from().minusDays(1L)));
-        prev.getChildAt(0).setRotation(180.0f);
-        controls.addView((View)prev);
-        controls.addView((View)this.padIconAction("chevron", "Next day", () -> this.selectDay(this.from().plusDays(1L))));
-        controls.addView((View)this.padIconAction("calendar", "Choose date", () -> Sheet.date(this, this.from(), this::selectDay)));
-        dateBlock.addView((View)dateRow);
-        if (largeDate) {
-            controls.setPadding(0, this.ui.dp(4.0f), 0, 0);
-            dateBlock.addView((View)controls);
-        } else {
-            dateRow.addView((View)controls, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
-        }
-        header.addView((View)dateBlock);
-        this.ui.gap(header, 4);
-        this.padListStatus = this.ui.text("", 11, this.ui.muted, false);
-        header.addView((View)this.padListStatus);
-        View events = this.cs2EventsAction();
-        events.setPadding(0, 0, 0, this.ui.dp(4.0f));
-        this.cs2EventsAction = events;
-        header.addView(events);
-        this.updateCs2EventsAction();
-        this.padList = new ScoreList((Context)this);
-        this.padList.setPadding(this.ui.dp(16.0f), this.ui.dp(4.0f), this.ui.dp(16.0f), this.ui.dp(24.0f));
-        this.padList.setClipToPadding(false);
-        this.padList.setVerticalScrollBarEnabled(false);
-        this.padList.addHeaderView(header, null, false);
-        this.padAdapter = new PadScoreAdapter(this.ui, new PadScoreAdapter.Host(){
-
-            @Override
-            public void selectMatch(Match match) {
-                if (match != null) {
-                    if (stacked) MainActivity.this.matchDetail(match);
-                    else MainActivity.this.selectPadMatch(match);
-                }
-            }
-
-            @Override
-            public void openMatch(Match match) {
-                MainActivity.this.matchDetail(match);
-            }
-
-            @Override
-            public void openTeam(Match match, boolean home) {
-                MainActivity.this.openTeam(match, home);
-            }
-
-            @Override
-            public void openCompetition(ScoreRow sectionRow) {
-                MainActivity.this.openCompetition(sectionRow);
-            }
-
-            @Override
-            public void toggleSubscription(Match match) {
-                MainActivity.this.toggleSubscription(match);
-            }
-
-            @Override
-            public void openWatch(Match match) {
-                MainActivity.this.openWatch(match);
-            }
-
-            @Override
-            public WatchLinks.Link watchLink(Match match) {
-                return MainActivity.this.watches.link(match);
-            }
-
-            @Override
-            public boolean isSubscribed(String id) {
-                return MainActivity.this.subscribed.contains(id);
-            }
-
-            @Override
-            public void showSourceStatus() {
-                MainActivity.this.sourceStatus();
-            }
-
-            @Override
-            public void resolveEmptySchedule() {
-                MainActivity.this.resolveEmptySchedule();
-            }
-        }, stacked);
-        this.padAdapter.attach(this.padList);
-        this.padList.setAdapter((ListAdapter)this.padAdapter);
-        listPanel.addView(this.pageRefresh(this.padList, "Refresh matches"), new LinearLayout.LayoutParams(-1, 0, 1f));
-        if (stacked) return;
-        workspace.addView(this.verticalRule());
-        this.padFocusScroll = new Ui.ReadingScroll(this);
-        this.padFocusScroll.setFillViewport(true);
-        this.padFocusScroll.setVerticalScrollBarEnabled(false);
-        this.padFocusScroll.setClipToPadding(false);
-        this.padFocusHost = this.ui.column();
-        this.padFocusHost.setPadding(this.ui.dp(stacked ? 18 : 28), this.ui.dp(20.0f), this.ui.dp(stacked ? 18 : 28), this.ui.dp(32.0f));
-        this.padFocusScroll.addView((View)this.padFocusHost);
-        this.padFocusRefresh = new PullRefreshLayout(this.ui, this.padFocusScroll, "Refresh match data", () -> {
-            if (this.padSelected == null) this.padFocusRefresh.finishRefresh();
-            else this.loadPadDetail(this.padSelected, true);
-        });
-        workspace.addView(this.padFocusRefresh, new LinearLayout.LayoutParams(0, -1, 1f));
-    }
-
-    private int padRailWidth() {
-        return Math.round(144 * Math.min(1.5f, Math.max(1f, getResources().getConfiguration().fontScale)));
-    }
-
-    private FrameLayout padIconAction(String kind, String description, Runnable click) {
-        FrameLayout button = new FrameLayout((Context)this);
-        button.addView((View)new Ui.Icon((Context)this, kind, this.ui.text), (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(20.0f), this.ui.dp(20.0f), 17));
-        this.ui.clickable((View)button, 0, 24);
-        button.setContentDescription((CharSequence)description);
-        button.setFocusable(true);
-        button.setOnClickListener(v -> click.run());
-        button.setLayoutParams((ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(48.0f), this.ui.dp(48.0f)));
-        return button;
-    }
-
-    private void selectPadMatch(Match match) {
-        if (match == null) {
-            return;
-        }
-        if (match.id.equals(this.padSelectedId)) {
-            return;
-        }
-        this.padSelectedId = match.id;
-        if (this.padFocusRefresh != null) this.padFocusRefresh.finishRefresh();
-        this.padSelected = match;
-        this.padDetail = null;
-        this.padError = "";
-        ++this.padFocusVersion;
-        if (this.padFocusRequest != null) {
-            this.padFocusRequest.cancel(true);
-            this.padFocusRequest = null;
-        }
-        this.padFocusBusy = false;
-        if (this.padAdapter != null) {
-            this.padAdapter.setSelected(this.padSelectedId);
-        }
-        this.rebuildPadFocus(false);
-        this.loadPadDetail(match, false);
-        this.watches.resolve(match, this::onPadWatchChanged);
-    }
-
-    private void ensurePadSelection(List<Match> all) {
-        Match next = null;
-        if (!this.padSelectedId.isBlank()) {
-            for (Match m : all) {
-                if (!m.id.equals(this.padSelectedId)) continue;
-                next = m;
-                break;
-            }
-        }
-        // During rotation or a cold cache read the saved match is known before the list is.
-        // Keep that pending id instead of replacing it with a default and losing the user's choice.
-        if (next == null && !this.padSelectedId.isBlank() && all.isEmpty()) {
-            return;
-        }
-        if (next == null) {
-            for (Match m : all) {
-                if (!m.live()) continue;
-                next = m;
-                break;
-            }
-        }
-        if (next == null) {
-            for (Match m : all) {
-                if (!m.scheduled() && !m.state.equals("delayed")) continue;
-                next = m;
-                break;
-            }
-        }
-        if (next == null && !all.isEmpty()) {
-            next = all.get(0);
-        }
-        String nextId = next == null ? "" : next.id;
-        boolean changed = !nextId.equals(this.padSelectedId);
-        this.padSelectedId = nextId;
-        this.padSelected = next;
-        if (changed) {
-            this.padDetail = null;
-            this.padError = "";
-            ++this.padFocusVersion;
-            if (this.padFocusRequest != null) {
-                this.padFocusRequest.cancel(true);
-                this.padFocusRequest = null;
-            }
-            this.padFocusBusy = false;
-        } else if (this.padDetail != null && !this.padDetail.match.id.equals(nextId)) {
-            this.padDetail = null;
-            this.padError = "";
-            ++this.padFocusVersion;
-        }
-        if (next == null) {
-            return;
-        }
-        boolean stale = this.padDetail != null
-            && !RefreshPolicy.freshDetail(next, this.padDetail.match, this.padDetail.fetched, System.currentTimeMillis());
-        if ((this.padDetail == null || stale) && !this.padFocusBusy) {
-            this.loadPadDetail(next, false);
-        }
-        this.watches.resolve(next, this::onPadWatchChanged);
-    }
-
-    private void loadPadDetail(Match match, boolean force) {
-        long version = ++this.padFocusVersion;
-        this.padFocusBusy = true;
-        this.padError = "";
-        if (this.padFocusRequest != null) {
-            this.padFocusRequest.cancel(true);
-        }
-        this.padFocusRequest = this.focusWorker.submit(() -> {
-            MatchDetail cached = this.detailRepository.cached(match);
-            this.handler.post(() -> {
-                if (this.isDestroyed() || this.isFinishing() || version != this.padFocusVersion || this.padSelected == null || !match.id.equals(this.padSelected.id)) {
-                    return;
-                }
-                if (cached != null) {
-                    this.padDetail = cached;
-                    boolean updated = this.snapshot.updateMatch(cached.match);
-                    if (this.active) {
-                        if (updated) this.renderPad(true); else this.rebuildPadFocus(true);
-                    }
-                    this.enrichPadProfiles(cached);
-                }
-            });
-            MatchDetail next = null;
-            String failure = "";
-            try {
-                next = this.detailRepository.fetch(match, force);
-            }
-            catch (Exception e) {
-                failure = e.getMessage() == null ? "Network connection failed" : e.getMessage();
-            }
-            MatchDetail result = next;
-            String problem = failure;
-            this.handler.post(() -> {
-                if (this.isDestroyed() || this.isFinishing() || version != this.padFocusVersion || this.padSelected == null || !match.id.equals(this.padSelected.id)) {
-                    return;
-                }
-                this.padFocusBusy = false;
-                if (this.padFocusRefresh != null) this.padFocusRefresh.finishRefresh();
-                boolean updated = false;
-                if (result != null) {
-                    this.padDetail = result;
-                    if (result.match.updated >= this.padSelected.updated) this.padSelected = result.match;
-                    updated = this.snapshot.updateMatch(result.match);
-                    this.padSelectedId = result.match.id;
-                    this.padError = "";
-                } else {
-                    this.padError = problem;
-                }
-                if (this.active) {
-                    if (updated) this.renderPad(true); else this.rebuildPadFocus(true);
-                }
-                this.enrichPadProfiles(result != null ? result : this.padDetail);
-            });
-        });
-    }
-
-    private void enrichPadProfiles(MatchDetail target) {
-        if (target == null) return;
-        this.detailRepository.enrichProfiles(target, enriched -> this.handler.post(() -> {
-            if (!this.active || this.isDestroyed() || this.isFinishing()) return;
-            if (this.padSelected == null || enriched == target) return;
-            if (!this.padSelected.id.equals(enriched.match.id)) return;
-            if (this.padDetail != target && (this.padDetail == null || enriched.fetched != this.padDetail.fetched)) return;
-            this.padDetail = enriched;
-            if (enriched.match.updated >= this.padSelected.updated) this.padSelected = enriched.match;
-            this.rebuildPadFocus(true);
-        }));
-    }
-
-    private void rebuildPadFocus(boolean preserve) {
-        if (this.padFocusHost == null) {
-            return;
-        }
-        if (preserve && this.padFocusScroll != null && this.padFocusScroll.isInteracting()) {
-            this.handler.removeCallbacks(this.renderSoon);
-            this.handler.postDelayed(this.renderSoon, 250L);
-            return;
-        }
-        String key = this.padFocusKey();
-        // A live poll usually carries no visible change. Reusing the existing reading pane keeps
-        // the 96dp crests and the whole detail card tree instead of rebuilding it every ten seconds.
-        if (preserve && key.equals(this.renderedPadFocus)) {
-            this.updatePadFocusVolatileText();
-            if (BuildConfig.DEBUG) {
-                Log.i("MyScorePerf", "pad focus unchanged; skip rebuild");
-            }
-            return;
-        }
-        this.renderedPadFocus = key;
-        long started = SystemClock.uptimeMillis();
-        int y = preserve && this.padFocusScroll != null ? this.padFocusScroll.getScrollY() : 0;
-        if (this.pendingPadFocusScroll >= 0 && this.padDetail != null) {
-            y = this.pendingPadFocusScroll;
-            this.pendingPadFocusScroll = -1;
-        }
-        this.padFocusHost.removeAllViews();
-        this.padFocusInto(this.padFocusHost);
-        if (this.padFocusScroll != null) {
-            if (!preserve) this.padFocusScroll.fling(0);
-            int restoreY = y;
-            Ui.ReadingScroll target = this.padFocusScroll;
-            long version = this.padFocusVersion;
-            target.post(() -> {if (target == this.padFocusScroll && version == this.padFocusVersion) target.scrollTo(0, restoreY);});
-        }
-        this.updatePadFocusVolatileText();
-        if (BuildConfig.DEBUG) {
-            Log.i("MyScorePerf", "pad focus rebuilt in " + (SystemClock.uptimeMillis() - started) + "ms");
-        }
-    }
-
-    /**
-     * Everything the reading pane renders, at the granularity it is shown. Fetch times are
-     * included at minute precision because that is what the pane displays; second-by-second
-     * refreshes must not tear down the view tree. Scores, states and detail content stay exact.
-     */
-    private String padFocusKey() {
-        StringBuilder key = new StringBuilder(192);
-        Match m = this.padSelected;
-        boolean narrowHero = this.ui.c.getResources().getConfiguration().screenWidthDp < 1040 || this.ui.c.getResources().getConfiguration().fontScale >= 1.4f;
-        key.append(this.group).append('|').append(this.dayOffset).append('|').append(narrowHero ? 1 : 2);
-        if (m == null) {
-            return key.append("|none|").append(this.snapshot.matches().isEmpty()).append('|').append(this.busy || this.selectionLoading).append('|').append(this.snapshot.failed()).toString();
-        }
-        boolean canSubscribe = m.scheduled() && m.timeConfirmed && m.start > System.currentTimeMillis();
-        key.append('|').append(m.id).append(',').append(m.state).append(',').append(m.displayScore(true)).append(',').append(m.displayScore(false))
-            .append(',').append(m.start).append(',').append(m.timeConfirmed)
-            .append(',').append(m.source)
-            .append(',').append(m.home).append(',').append(m.away).append(',').append(m.title).append(',').append(m.url)
-            .append(',').append(m.homeLogo).append(',').append(m.awayLogo)
-            .append(',').append(this.subscribed.contains(m.id)).append(',').append(canSubscribe);
-        key.append('|').append(this.watches.signature(m));
-        key.append('|').append(this.padError);
-        MatchDetail detail = this.padDetail;
-        if (detail == null) {
-            key.append("|detail:none");
-        } else {
-            key.append('|').append(detail.bodySignature()).append(',').append(detail.source);
-        }
-        List<Match> all = this.snapshot.matches();
-        key.append("|related:").append(all.size());
-        int shown = 0;
-        for (Match other : all) {
-            if (other.id.equals(m.id)) continue;
-            if (shown++ >= 4) break;
-            key.append(';').append(other.id).append(',').append(other.state).append(',').append(other.displayScore(true))
-                .append(',').append(other.displayScore(false)).append(',').append(other.start);
-        }
-        return key.toString();
-    }
-
-    private String padF1Meta(Match m) {
-        return EnglishDisplay.text(m.status) + " · " + (m.timeConfirmed ? MainActivity.formatInstant(m.start, "M月d日 HH:mm") : "Time TBD");
-    }
-    private String padNarrowMeta(Match m) {
-        return EnglishDisplay.text(m.status) + " · " + (m.timeConfirmed ? MainActivity.formatInstant(m.start, "M月d日 HH:mm") + " · Beijing time" : "Time TBD");
-    }
-    private String padUpdatedText(Match m) {
-        return m.updated > 0L ? "Updated " + MainActivity.formatInstant(m.updated, "HH:mm") : "Waiting for update";
-    }
-    private String padFetchedText(Match m, MatchDetail d) {
-        return "Fetched " + MainActivity.formatInstant(d.fetched, "M月d日 HH:mm")
-            + (m.updated > 0L ? "\nSource published " + MainActivity.formatInstant(m.updated, "M月d日 HH:mm") : "");
-    }
-    /**
-     * Live clocks update every poll but do not change the reading pane's structure. Keep those
-     * labels in place instead of tearing the whole pane down each time.
-     */
-    private void updatePadFocusVolatileText() {
-        if (this.padFocusHost == null || this.padSelected == null) return;
-        Match m = this.padSelected;
-        setPadFocusText("pad-focus-status", m.status);
-        setPadFocusText("pad-focus-f1-meta", padF1Meta(m));
-        setPadFocusText("pad-focus-narrow-meta", padNarrowMeta(m));
-        setPadFocusText("pad-focus-updated", padUpdatedText(m));
-        if (this.padDetail != null) {
-            setPadFocusText("pad-focus-fetched", padFetchedText(m, this.padDetail));
-        }
-    }
-    private void setPadFocusText(String tag, String value) {
-        String shown = EnglishDisplay.text(value).toString();
-        View view = this.padFocusHost.findViewWithTag(tag);
-        if (view instanceof TextView && !shown.contentEquals(((TextView)view).getText())) {
-            ((TextView)view).setText(shown);
-        }
-    }
-
-    private void padFocusInto(LinearLayout host) {
-        Match m = this.padSelected;
-        if (m == null) {
-            LinearLayout empty = this.ui.column();
-            empty.setGravity(1);
-            empty.setPadding(0, this.ui.dp(96.0f), 0, 0);
-            empty.addView((View)new Ui.Icon((Context)this, "mark", this.ui.line), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(72.0f), this.ui.dp(72.0f)));
-            this.ui.gap(empty, 28);
-            boolean loading = this.busy || this.selectionLoading;
-            TextView title = this.ui.text(loading ? "Loading scores" : this.snapshot.failed() ? "Schedule incomplete" : "Choose a match", 30, this.ui.text, true);
-            title.setLetterSpacing(-0.03f);
-            title.setGravity(17);
-            empty.addView((View)title);
-            this.ui.gap(empty, 10);
-            TextView copy = this.ui.text(loading ? "Loading matches for the selected date and sport." : this.snapshot.failed() ? "Some sources can't be reached. Refresh or check source status." : this.snapshot.matches().isEmpty() ? (this.group.equals("全部") ? "No confirmed matches on this date yet." : "No confirmed " + Competition.filterLabel(this.group) + " matches on this date. Switch back to All or choose another sport.") : "Choose a match from the list to see its score, data, and timeline.", 14, this.ui.muted, false);
-            copy.setGravity(17);
-            copy.setLineSpacing((float)this.ui.dp(4.0f), 1.0f);
-            empty.addView((View)copy);
-            host.addView((View)empty);
-            return;
-        }
-        LinearLayout eyebrow = this.ui.row();
-        TextView kicker = Ui.singleLine(this.ui.text(EnglishDisplay.text(MatchLabel.of(m)), 11, this.ui.muted, true));
-        kicker.setLetterSpacing(0.06f);
-        LinearLayout.LayoutParams kp = new LinearLayout.LayoutParams(0, -2, 1.0f);
-        kp.setMarginEnd(this.ui.dp(10));
-        eyebrow.addView((View)kicker, (ViewGroup.LayoutParams)kp);
-        TextView updated = Ui.singleLine(this.ui.text(padUpdatedText(m), 11, this.ui.muted, false));
-        updated.setTag("pad-focus-updated");
-        eyebrow.addView((View)updated);
-        host.addView((View)eyebrow);
-        this.ui.gap(host, 12);
-        host.addView((View)this.padHero(m));
-        this.ui.gap(host, 24);
-        if (this.padDetail == null) {
-            LinearLayout loading = this.padSurface();
-            LinearLayout line = this.ui.row();
-            line.addView((View)this.ui.text(this.padError.isEmpty() ? "Loading match data…" : "Match data unavailable", 15, this.padError.isEmpty() ? this.ui.text : this.ui.error, true), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-            if (!this.padError.isEmpty()) {
-                line.addView((View)this.ui.button("Try again", false, () -> this.loadPadDetail(m, true)));
-            }
-            loading.addView((View)line);
-            if (!this.padError.isEmpty()) {
-                this.ui.gap(loading, 6);
-                loading.addView((View)this.ui.text(EnglishDisplay.text(this.padError), 12, this.ui.muted, false));
-            }
-            host.addView((View)loading);
-            return;
-        }
-        MatchDetail d = this.padDetail;
-        if (!this.padError.isEmpty()) {
-            LinearLayout warning = this.padSurface();
-            warning.addView((View)this.ui.text("Not updated · " + EnglishDisplay.text(this.padError) + "\nShowing the last fetched data", 12, this.ui.error, false));
-            host.addView((View)warning);
-            this.ui.gap(host, 16);
-        }
-        if (!d.warning.isBlank()) {
-            TextView note = this.ui.text(EnglishDisplay.text(d.warning), 12, this.ui.muted, false);
-            note.setLineSpacing((float)this.ui.dp(3.0f), 1.0f);
-            host.addView((View)note);
-            this.ui.gap(host, 16);
-        }
-        LinearLayout left = this.ui.column();
-        LinearLayout right = this.ui.column();
-        this.padDetailColumns(left, right, d, m);
-        host.addView(this.ui.columns(left, right, 360, 24), new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    private LinearLayout padHero(Match m) {
-        boolean canSubscribe;
-        boolean narrow = this.ui.c.getResources().getConfiguration().screenWidthDp < 1040 || this.ui.c.getResources().getConfiguration().fontScale >= 1.4f;
-        LinearLayout card = this.ui.column();
-        card.setBackground(this.ui.heroPanel(this.ui.sportAccent(m.league, m.group)));
-        if (narrow) {
-            card.setPadding(this.ui.dp(18.0f), this.ui.dp(16.0f), this.ui.dp(18.0f), this.ui.dp(16.0f));
-        } else {
-            card.setPadding(this.ui.dp(22.0f), this.ui.dp(20.0f), this.ui.dp(22.0f), this.ui.dp(18.0f));
-        }
-        if (m.group.equals("F1")) {
-            TextView title = this.ui.text(EnglishDisplay.text(m.displayTitle()), 32, this.ui.text, true);
-            title.setLetterSpacing(-0.03f);
-            card.addView((View)title);
-            this.ui.gap(card, 8);
-            TextView f1Meta = this.ui.text(padF1Meta(m), 13, m.live() ? this.ui.primary : this.ui.muted, false);
-            f1Meta.setTag("pad-focus-f1-meta");
-            card.addView((View)f1Meta);
-        } else if (narrow) {
-            LinearLayout stacked = this.ui.column();
-            stacked.addView((View)this.padHeroTeamRow(m, true), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-            this.ui.gap(stacked, 8);
-            stacked.addView((View)this.padHeroTeamRow(m, false), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-            this.ui.gap(stacked, 12);
-            TextView meta = this.ui.text(padNarrowMeta(m), 11, m.live() ? this.ui.primary : this.ui.muted, false);
-            meta.setTag("pad-focus-narrow-meta");
-            meta.setGravity(Gravity.START);
-            stacked.addView((View)meta);
-            card.addView((View)stacked);
-        } else {
-            LinearLayout row = this.ui.row();
-            row.setGravity(17);
-            row.addView((View)this.padHeroTeam(m, true), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-            LinearLayout center = this.ui.column();
-            center.setGravity(17);
-            Ui.ScoreText score = this.ui.score(m.displayScore(true), m.displayScore(false), m.hasScore(), 46);
-            score.setResultColors(this.ui.scoreColor(m, true), this.ui.scoreColor(m, false));
-            score.setContentDescription(m.hasScore()
-                ? "Score: " + EnglishDisplay.text(m.home) + " " + m.displayScore(true) + ", " + EnglishDisplay.text(m.away) + " " + m.displayScore(false)
-                : "The source has not provided a score");
-            center.addView((View)score, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-            this.ui.gap(center, 10);
-            TextView state = this.ui.text(EnglishDisplay.text(m.status), 14, m.live() ? this.ui.primary : this.ui.muted, true);
-            state.setTag("pad-focus-status");
-            state.setGravity(17);
-            center.addView((View)state);
-            this.ui.gap(center, 4);
-            TextView when = this.ui.text(m.timeConfirmed ? MainActivity.formatInstant(m.start, "M月d日 HH:mm") + " · Beijing time" : "Time TBD", 11, this.ui.muted, false);
-            when.setGravity(17);
-            center.addView((View)when);
-            row.addView((View)center, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(188.0f), -2));
-            row.addView((View)this.padHeroTeam(m, false), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-            card.addView((View)row);
-        }
-        if (this.padDetail != null && !this.padDetail.goals.isEmpty() && this.padDetail.match.id.equals(m.id)) {
-            LinearLayout scorers = this.ui.goalScorersStrip(m, this.padDetail.goals);
-            if (scorers != null) {
-                this.ui.gap(card, 12);
-                card.addView(scorers, new LinearLayout.LayoutParams(-1, -2));
-            }
-        }
-        WatchLinks.Link watch = this.watches.link(m);
-        if (watch != null) {
-            this.ui.gap(card, 14);
-            Ui.WatchRow row = this.ui.watchRow();
-            row.bind(watch, m.live(), () -> this.openWatch(m));
-            row.setContentDescription(watchDescription(watch));
-            card.addView((View)row);
-            this.ui.gap(card, 10);
-        } else {
-            this.ui.gap(card, 14);
-        }
-        LinearLayout actions = this.ui.row();
-        TextView open = this.ui.button("Match details", true, () -> this.matchDetail(m));
-        open.setPadding(this.ui.dp(22.0f), this.ui.dp(11.0f), this.ui.dp(22.0f), this.ui.dp(11.0f));
-        actions.addView((View)open, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
-        boolean isSubscribed = this.subscribed.contains(m.id);
-        canSubscribe = m.scheduled() && m.timeConfirmed && m.start > System.currentTimeMillis();
-        if (canSubscribe) {
-            View gap = new View((Context)this);
-            actions.addView(gap, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(8.0f), 1));
-            FrameLayout subscribe = this.padIconAction(isSubscribed ? "calendar-check" : "calendar-add", isSubscribed ? "Remove match reminder" : "Add match reminder", () -> this.toggleSubscription(m));
-            this.ui.clickable((View)subscribe, this.ui.tonal, 24);
-            subscribe.setSelected(isSubscribed);
-            subscribe.setTooltipText(isSubscribed ? "Remove reminder" : "Add reminder");
-            ((Ui.Icon)subscribe.getChildAt(0)).set(isSubscribed ? "calendar-check" : "calendar-add", isSubscribed ? this.ui.primary : this.ui.muted);
-            actions.addView(subscribe, new LinearLayout.LayoutParams(this.ui.dp(48), this.ui.dp(48)));
-        }
-        card.addView((View)actions);
-        return card;
-    }
-
-    private LinearLayout padHeroTeamRow(Match m, boolean home) {
-        LinearLayout row = this.ui.row();
-        row.setMinimumHeight(this.ui.dp(52.0f));
-        String name = home ? m.home : m.away;
-        String logo = home ? m.homeLogo : m.awayLogo;
-        String id = home ? m.homeId : m.awayId;
-        FrameLayout slot = new FrameLayout((Context)this);
-        slot.addView((View)Logos.view(this.ui, logo, name, 44), (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(44.0f), this.ui.dp(44.0f), Gravity.START | Gravity.CENTER_VERTICAL));
-        boolean available = id != null && !id.isBlank();
-        slot.setFocusable(available);
-        slot.setClickable(available);
-        slot.setContentDescription(available ? "View " + EnglishDisplay.text(name) + " schedule" : null);
-        slot.setOnClickListener(available ? v -> this.openTeam(m, home) : null);
-        row.addView((View)slot, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(52.0f), this.ui.dp(52.0f)));
-        LinearLayout nameCol = this.ui.column();
-        TextView label = Ui.singleLine(this.ui.text(EnglishDisplay.text(name), 16, this.ui.text, true));
-        label.setLetterSpacing(-0.02f);
-        nameCol.addView(label);
-        String rec = home ? m.homeRecord : m.awayRecord;
-        if (!rec.isEmpty()) {
-            nameCol.addView(Ui.singleLine(this.ui.text(rec, 11, this.ui.dim, false)));
-        }
-        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(0, -2, 1.0f);
-        labelParams.setMarginStart(this.ui.dp(8.0f));
-        labelParams.setMarginEnd(this.ui.dp(8.0f));
-        row.addView((View)nameCol, (ViewGroup.LayoutParams)labelParams);
-        TextView score = Ui.singleLine(this.ui.fixtureScore(m.hasScore() ? m.displayScore(home) : "—", 28, this.ui.scoreColor(m, home)));
-        score.setMinWidth(this.ui.scoreColumnWidth(28,m));
-        score.setGravity(Gravity.CENTER);
-        score.setIncludeFontPadding(false);
-        row.addView((View)score);
-        row.setContentDescription((CharSequence)(EnglishDisplay.text(name) + (m.hasScore() ? ", score " + m.displayScore(home) : ", score not provided")));
-        return row;
-    }
-
-    private LinearLayout padHeroTeam(Match m, boolean home) {
-        LinearLayout side = this.ui.column();
-        side.setGravity(17);
-        String name = home ? m.home : m.away;
-        String logo = home ? m.homeLogo : m.awayLogo;
-        String id = home ? m.homeId : m.awayId;
-        String rec = home ? m.homeRecord : m.awayRecord;
-        FrameLayout slot = new FrameLayout((Context)this);
-        slot.addView((View)Logos.view(this.ui, logo, name, 64), (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(64.0f), this.ui.dp(64.0f), 17));
-        boolean available = id != null && !id.isBlank();
-        slot.setFocusable(available);
-        slot.setClickable(available);
-        slot.setContentDescription(available ? "View " + EnglishDisplay.text(name) + " schedule" : null);
-        slot.setOnClickListener(available ? v -> this.openTeam(m, home) : null);
-        side.addView((View)slot, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(68.0f), this.ui.dp(68.0f)));
-        this.ui.gap(side, 8);
-        TextView label = this.ui.text(EnglishDisplay.text(name), 16, this.ui.text, true);
-        label.setGravity(17);
-        label.setMaxLines(2);
-        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        label.setLetterSpacing(-0.02f);
-        side.addView((View)label, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-        if (!rec.isEmpty()) {
-            this.ui.gap(side, 2);
-            TextView rView = Ui.singleLine(this.ui.text(rec, 11, this.ui.dim, false));
-            rView.setGravity(17);
-            side.addView(rView, new LinearLayout.LayoutParams(-1, -2));
-        }
-        return side;
-    }
-
-    private void padDetailColumns(LinearLayout left, LinearLayout right, MatchDetail d, Match m) {
-        LinearLayout card;
-        if (!d.stats.isEmpty()) {
-            this.padFocusHeading(left, "Match stats");
-            card = this.padSurface();
-            LinearLayout names = this.ui.row();
-            TextView home = Ui.singleLine(this.ui.text(EnglishDisplay.text(m.home), 11, this.ui.text, true));
-            TextView away = Ui.singleLine(this.ui.text(EnglishDisplay.text(m.away), 11, this.ui.text, true));
-            away.setGravity(0x800005);
-            LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(0, -2, 1.0f);
-            hlp.setMarginEnd(this.ui.dp(8));
-            names.addView((View)home, (ViewGroup.LayoutParams)hlp);
-            names.addView((View)away, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-            card.addView((View)names);
-            this.ui.gap(card, 8);
-            card.addView(this.ui.divider());
-            for (int i = 0; i < Math.min(6, d.stats.size()); ++i) {
-                this.padFocusStat(card, d.stats.get(i));
-                if (i >= Math.min(6, d.stats.size()) - 1) continue;
-                this.ui.gap(card, 8);
-                card.addView(this.ui.divider());
-            }
-            left.addView((View)card);
-            this.ui.gap(left, 24);
-        }
-        if (!d.facts.isEmpty()) {
-            this.padFocusHeading(left, "Match info");
-            card = this.padSurface();
-            LinkedHashMap<String, List> facts = new LinkedHashMap<String, List>();
-            for (MatchDetail.Fact f : d.facts) {
-                String label = DetailParsers.label(DetailParsers.plain(f.label()));
-                if (label.equals("阵容资料版本")) continue;
-                String value = DetailParsers.plain(f.value());
-                if (value.isBlank()) continue;
-                facts.computeIfAbsent(EnglishDisplay.text(label.isBlank() ? "Info" : label), k -> new ArrayList()).add(EnglishDisplay.text(value));
-            }
-            int index = 0;
-            for (Map.Entry fact : facts.entrySet()) {
-                if (index++ >= 6) break;
-                if (index > 1) {
-                    card.addView(this.ui.divider());
-                }
-                LinearLayout row = this.ui.row();
-                row.setGravity(48);
-                row.setPadding(0, this.ui.dp(10.0f), 0, this.ui.dp(10.0f));
-                row.addView((View)this.ui.text((String)fact.getKey(), 11, this.ui.muted, false), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-                TextView value = this.ui.text(String.join((CharSequence)"\n", new LinkedHashSet((Collection)fact.getValue())), 12, this.ui.text, false);
-                value.setLineSpacing((float)this.ui.dp(3.0f), 1.0f);
-                row.addView((View)value, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.5f));
-                card.addView((View)row);
-            }
-            if (index == 0) {
-                card.addView((View)this.ui.text("The source has not provided more match information", 12, this.ui.muted, false));
-            }
-            left.addView((View)card);
-            this.ui.gap(left, 24);
-        }
-        if (!d.events.isEmpty()) {
-            this.padFocusHeading(right, "Latest plays");
-            card = this.padSurface();
-            for (int i = 0; i < Math.min(5, d.events.size()); ++i) {
-                if (i > 0) {
-                    card.addView(this.ui.divider());
-                }
-                this.padFocusEvent(card, d.events.get(i));
-            }
-            right.addView((View)card);
-            this.ui.gap(right, 24);
-        }
-        this.padFocusHeading(right, "Source");
-        LinearLayout source = this.ui.column();
-        source.addView((View)this.ui.text(EnglishDisplay.text(d.source), 13, this.ui.text, true));
-        this.ui.gap(source, 4);
-        source.addView((View)this.ui.text(padFetchedText(m, d), 11, this.ui.muted, false));
-        right.addView((View)source);
-        if (!m.url.isBlank()) {
-            this.ui.gap(right, 10);
-            right.addView((View)this.ui.textButton("Open source page", () -> {
-                try {
-                    this.startActivity(new Intent("android.intent.action.VIEW", Uri.parse((String)m.url)));
-                }
-                catch (RuntimeException e) {
-                    this.message("Couldn't open source", "No browser is available on this device.");
-                }
-            }), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-        }
-    }
-
-    private void padFocusHeading(LinearLayout into, String title) {
-        into.addView((View)this.ui.text(title, 15, this.ui.text, true));
-        this.ui.gap(into, 10);
-    }
-
-    private void padFocusStat(LinearLayout card, MatchDetail.Stat stat) {
-        card.addView(this.ui.statComparisonRow(EnglishDisplay.text(stat.label()), EnglishDisplay.text(stat.home()), EnglishDisplay.text(stat.away())));
-    }
-
-    private void padFocusEvent(LinearLayout card, MatchDetail.Event e) {
-        LinearLayout row = this.ui.row();
-        row.setGravity(48);
-        row.setPadding(0, this.ui.dp(8.0f), 0, this.ui.dp(8.0f));
-        TextView clock = Ui.singleLine(this.ui.text(EnglishDisplay.text(e.time()), 11, this.ui.muted, true));
-        clock.setMinWidth(this.ui.dp(50.0f));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
-        clp.setMarginEnd(this.ui.dp(10.0f));
-        row.addView((View)clock, (ViewGroup.LayoutParams)clp);
-        LinearLayout words = this.ui.column();
-        String title = EnglishDisplay.text(DetailParsers.plain(e.title()));
-        String text = EnglishDisplay.text(DetailParsers.plain(e.text()));
-        if (!title.isBlank()) {
-            words.addView((View)this.ui.text(title, 12, this.ui.text, true));
-            if (!text.isBlank()) {
-                this.ui.gap(words, 3);
-            }
-        }
-        if (!text.isBlank()) {
-            words.addView((View)this.ui.text(text, 12, title.isBlank() ? this.ui.text : this.ui.muted, false));
-        }
-        row.addView((View)words, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-        card.addView((View)row);
-    }
-
-    private LinearLayout padSurface() {
-        LinearLayout card = this.ui.column();
-        card.setBackground((Drawable)this.ui.panel());
-        card.setPadding(this.ui.dp(18.0f), this.ui.dp(16.0f), this.ui.dp(18.0f), this.ui.dp(16.0f));
-        return card;
-    }
-
-    private void updatePadChrome() {
-        String updated;
-        List<Match> all = this.snapshot.matches();
-        Repository.Snapshot rememberedAll = this.daySnapshots.get(MainActivity.dayKey(this.from(), "全部"));
-        boolean allSnapshotReady = (this.allSnapshot != null && this.allSnapshotDay != null && this.allSnapshotDay.equals(this.from())) || rememberedAll != null;
-        boolean cachedAllReady = this.padSettingSources != null && this.padSettingSourcesDay != null && this.padSettingSourcesDay.equals(this.from());
-        Repository.Snapshot countSource = allSnapshotReady
-            ? (this.allSnapshot != null && this.from().equals(this.allSnapshotDay) ? this.allSnapshot : rememberedAll)
-            : (cachedAllReady ? this.padSettingSources : null);
-        boolean complete = allSourcesKnown(countSource);
-        Repository.Snapshot countSnapshot = countSource != null ? countSource : this.snapshot;
-        if (!complete && !this.padSettingSourcesLoading) {
-            this.padSourceSnapshot();
-        }
-        List<Match> countedAll = countSnapshot.matches();
-        long latest = 0L;
-        for (Repository.Batch b : this.snapshot.batches) {
-            latest = Math.max(latest, b.fetched);
-        }
-        updated = latest > 0L ? "Updated " + MainActivity.formatInstant(latest, "HH:mm") : "Loading";
-        if (this.padListStatus != null) {
-            this.updateCs2EventsAction();
-            String text = matchCount(all.size()) + " · " + (this.group.equals("全部") ? "All sports" : Competition.filterLabel(this.group)) + " · " + updated;
-            this.padListStatus.setText((CharSequence)text);
-            boolean failed = this.snapshot.failed();
-            this.padListStatus.setTextColor(failed ? this.ui.error : this.ui.muted);
-        }
-        if (this.padDayNumber != null) {
-            this.padDayNumber.setText((CharSequence)String.valueOf(this.from().getDayOfMonth()));
-            String month = EnglishDisplay.text(Formats.YEAR_MONTH.format(this.from()));
-            String week = EnglishDisplay.text(Formats.WEEKDAY.format(this.from()));
-            this.padDayMeta.setText((CharSequence)(month + " · " + week + (this.dayOffset == 0 ? " · Today" : "")));
-        }
-        if (this.padRailDay != null) {
-            this.padRailDay.setText((CharSequence)Formats.MONTH_DAY_DOT.format(this.from()));
-        }
-        if (this.padRailWeek != null) {
-            this.padRailWeek.setText((CharSequence)(EnglishDisplay.text(Formats.WEEKDAY.format(this.from())) + " · Beijing time"));
-        }
-        for (String g : GROUPS) {
-            int c;
-            boolean selected = this.tab == 0 && g.equals(this.group);
-            View filter = this.railFilters.get(g);
-            if (filter != null) {
-                filter.setSelected(selected);
-                filter.setContentDescription(EnglishDisplay.sport(g) + (this.tab == 0 ? selected ? ", selected" : ", filter sport" : ", show scores for this sport"));
-                this.railBars.get(g).setVisibility(selected ? View.VISIBLE : View.INVISIBLE);
-                TextView label = this.railLabels.get(g);
-                label.setTextColor(selected ? this.ui.text : this.ui.muted);
-                label.setTypeface(selected ? this.ui.medium : this.ui.regular);
-            }
-            TextView count = this.railCounts.get(g);
-            if (count == null) continue;
-            View dot = this.railDots.get(g);
-            boolean current = g.equals(this.group);
-            // Unknown sources must read "—", not "0 场"; the latter looks like a confirmed empty day.
-            if (!complete && !(current && this.groupSourcesKnown(g))) {
-                count.setText((CharSequence)"—");
-                count.setTextColor(this.ui.muted);
-                if (dot == null) continue;
-                dot.setVisibility(View.GONE);
-                continue;
-            }
-            List<Match> groupMatches = current && !"全部".equals(g) ? all : countedAll;
-            int live = 0;
-            if (g.equals("全部")) {
-                c = groupMatches.size();
-                for (Match m : groupMatches) {
-                    if (!m.live()) continue;
-                    ++live;
-                }
-            } else {
-                c = 0;
-                for (Match m : groupMatches) {
-                    if (!m.group.equals(g)) continue;
-                    ++c;
-                    if (!m.live()) continue;
-                    ++live;
-                }
-            }
-            count.setText((CharSequence)String.valueOf(c));
-            count.setTextColor(live > 0 ? this.ui.primary : (this.tab == 0 && g.equals(this.group) ? this.ui.text : this.ui.muted));
-            if (dot == null) continue;
-            dot.setVisibility(live > 0 ? View.VISIBLE : View.GONE);
-        }
-        this.updatePadFocusVolatileText();
-    }
-
-    /** True only when every configured source has produced at least one successful read. */
-    private static boolean allSourcesKnown(Repository.Snapshot source) {
-        if (source == null || source.batches.isEmpty()) return false;
-        for (Competition competition : Competition.ALL) {
-            boolean known = false;
-            for (Repository.Batch batch : source.batches) {
-                if (!batch.competition.id.equals(competition.id)) continue;
-                known = batch.fetched > 0 || !batch.matches.isEmpty();
-                break;
-            }
-            if (!known) return false;
-        }
-        return true;
-    }
-
-    private boolean groupSourcesKnown(String group) {
-        for (Competition competition : Competition.ALL) {
-            if (!Competition.matchesFilter(group, competition.id, competition.group)) continue;
-            boolean known = false;
-            for (Repository.Batch batch : this.snapshot.batches) if (batch.competition.id.equals(competition.id)) {known = batch.fetched > 0;break;}
-            if (!known) return false;
-        }
-        return true;
-    }
-
-    private void padSettingsWorkspace(LinearLayout shell) {
-        Repository.Snapshot sourceSnapshot = this.padSourceSnapshot();
-        boolean stacked = getResources().getConfiguration().screenWidthDp - this.padRailWidth() < 850 || getResources().getConfiguration().fontScale >= 1.5f;
-        ScrollView scroll = new ScrollView((Context)this);
-        scroll.setFillViewport(true);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout host = this.ui.column();
-        host.setPadding(this.ui.dp(stacked ? 20 : 32), this.ui.dp(24.0f), this.ui.dp(stacked ? 20 : 32), this.ui.dp(32.0f));
-        scroll.addView((View)host);
-        shell.addView(this.pageRefresh(scroll, "Refresh settings"), new LinearLayout.LayoutParams(0, -1, 1f));
-        long checked = this.prefs.getLong("calendar_checked", 0L);
-        LinearLayout left = this.ui.column(), right = this.ui.column();
-        host.addView(this.ui.columns(left, right, 360, 24), new LinearLayout.LayoutParams(-1, -2));
-        this.padSettingsHeading(left, "Calendar & alerts");
-        LinearLayout calendar = this.ui.column();
-        calendar.setBackground((Drawable)this.ui.panel());
-        this.settingRow(calendar, "calendar-target", "Reminder calendar", this.calendarTargetDetail(), this::calendarChoice);
-        this.settingRow(calendar, "subscriptions", "Subscribed matches", this.subscriptionsDetail(), this::subscribedList);
-        this.settingRow(calendar, "sync-subscriptions", this.calendarBusy ? "Checking…" : "Check subscriptions", checked > 0L ? "Last checked " + MainActivity.formatInstant(checked, "M月d日 HH:mm") : "Sync postponements, cancellations, and final results", () -> this.syncSubscriptions(true));
-        this.settingRow(calendar, "calendar-open", "Open system calendar", "View events and reminders", this::openCalendar);
-        this.settingRow(calendar, "calendar-cloud", "Calendar cloud sync", EnglishDisplay.text(CalendarCloudSync.status(this)), this::manageCloudSync);
-        left.addView((View)calendar);
-        this.ui.gap(left, 18);
-        this.padSettingsHeading(left, "Appearance");
-        LinearLayout appearance = this.ui.column();
-        appearance.setBackground((Drawable)this.ui.panel());
-        appearance.setPadding(this.ui.dp(16.0f), this.ui.dp(16.0f), this.ui.dp(16.0f), this.ui.dp(16.0f));
-        appearance.addView((View)this.ui.text("System follows the tablet's light or dark setting.", 12, this.ui.muted, false));
-        this.ui.gap(appearance, 12);
-        String theme = this.prefs.getString("theme", "dark");
-        LinearLayout themeRow = this.ui.row();
-        String[] values = new String[]{"dark", "light", "system"};
-        String[] labels = new String[]{"Dark", "Light", "System"};
-        for (int i = 0; i < values.length; ++i) {
-            String value = values[i];
-            boolean on = value.equals(theme);
-            TextView chip = this.ui.chip(labels[i], on, () -> {
-                this.prefs.edit().putString("theme", value).apply();
-                this.recreate();
-            });
-            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, -2, 1.0f);
-            if (i > 0) {
-                cp.setMarginStart(this.ui.dp(8.0f));
-            }
-            themeRow.addView((View)chip, (ViewGroup.LayoutParams)cp);
-        }
-        appearance.addView((View)themeRow);
-        left.addView((View)appearance);
-        this.ui.gap(left, 18);
-        this.padSettingsHeading(left, "Updates & about");
-        LinearLayout updates = this.ui.column();
-        updates.setBackground((Drawable)this.ui.panel());
-        this.settingRow(updates, "app-update", "Check for updates", "Current version " + BuildConfig.VERSION_NAME, () -> this.startActivity(new Intent((Context)this, UpdateActivity.class)));
-        this.settingRow(updates, "help", "Help", "Calendar reminders and data notes", this::help);
-        View aboutRule = this.ui.divider();
-        LinearLayout.LayoutParams aboutRuleParams = new LinearLayout.LayoutParams(-1, this.ui.dp(1.0f));
-        aboutRuleParams.setMarginStart(this.ui.dp(14.0f));
-        aboutRuleParams.setMarginEnd(this.ui.dp(14.0f));
-        updates.addView(aboutRule, (ViewGroup.LayoutParams)aboutRuleParams);
-        TextView about = this.ui.text("Native Android · No ads · No sign-in · Beijing time\nSchedule and scores use public sources. Failed refreshes keep the last confirmed data.", 11, this.ui.muted, false);
-        about.setPadding(this.ui.dp(14.0f), this.ui.dp(12.0f), this.ui.dp(14.0f), this.ui.dp(14.0f));
-        updates.addView((View)about);
-        left.addView((View)updates);
-        this.padSettingsHeading(right, "Sources & diagnostics");
-        LinearLayout sources = this.ui.column();
-        sources.setBackground((Drawable)this.ui.panel());
-        List<Repository.Batch> orderedSources = this.orderedSourceBatches(sourceSnapshot);
-        if (sourceSnapshot == null || orderedSources.isEmpty()) {
-            sources.addView((View)this.padEmptySetting(sourceSnapshot == null ? "Loading source status…" : "No sources loaded"));
-        } else {
-            for (int i = 0; i < orderedSources.size(); ++i) {
-                Repository.Batch b = orderedSources.get(i);
-                LinearLayout row = this.ui.row();
-                row.setPadding(this.ui.dp(14.0f), this.ui.dp(8.0f), this.ui.dp(14.0f), this.ui.dp(8.0f));
-                View dot = new View((Context)this);
-                dot.setBackground((Drawable)this.ui.shape(b.error.isEmpty() ? this.ui.primary : this.ui.error, 4));
-                row.addView(dot, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(6.0f), this.ui.dp(6.0f)));
-                TextView name = this.ui.text(EnglishDisplay.text(b.competition.name), 13, this.ui.text, true);
-                LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, -2, 1.0f);
-                np.setMarginStart(this.ui.dp(10.0f));
-                row.addView((View)name, (ViewGroup.LayoutParams)np);
-                String state = b.error.isEmpty() ? (b.fetched > 0L ? MainActivity.formatInstant(b.fetched, "HH:mm") + " · " + matchCount(b.matches.size()) : "Not fetched yet") : EnglishDisplay.text(b.error);
-                TextView value = this.ui.text(state, 11, b.error.isEmpty() ? this.ui.muted : this.ui.error, false);
-                value.setGravity(0x800005);
-                row.addView(value, new LinearLayout.LayoutParams(0, -2, 1));
-                sources.addView((View)row);
-                if (i == orderedSources.size() - 1) continue;
-                View line = this.ui.divider();
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, this.ui.dp(1.0f));
-                lp.setMarginStart(this.ui.dp(30.0f));
-                lp.setMarginEnd(this.ui.dp(14.0f));
-                sources.addView(line, (ViewGroup.LayoutParams)lp);
-            }
-        }
-        right.addView((View)sources);
-    }
-
     private List<Repository.Batch> orderedSourceBatches(Repository.Snapshot source) {
         List<Repository.Batch> ordered = new ArrayList<Repository.Batch>();
         if (source == null) {
@@ -3268,65 +1917,4 @@ implements ScoreAdapter.Host {
         return ordered;
     }
 
-    /** The settings page reports every source, independent of the score-list filter. */
-    private Repository.Snapshot padSourceSnapshot() {        LocalDate day = this.from();
-        Repository.Snapshot remembered = this.daySnapshots.get(MainActivity.dayKey(day, "全部"));
-        if (remembered != null) {
-            return remembered;
-        }
-        if (this.allSnapshot != null && day.equals(this.allSnapshotDay)) {
-            return this.allSnapshot;
-        }
-        if (this.padSettingSources != null && day.equals(this.padSettingSourcesDay)) {
-            return this.padSettingSources;
-        }
-        if (!this.padSettingSourcesLoading) {
-            this.padSettingSourcesLoading = true;
-            this.cacheWorker.submit(() -> {
-                Repository.Snapshot cached = this.repository.cached(day, day, "全部");
-                this.handler.post(() -> {
-                    if (this.isDestroyed()) {
-                        return;
-                    }
-                    this.padSettingSourcesLoading = false;
-                    this.padSettingSources = cached;
-                    this.padSettingSourcesDay = day;
-                    this.renderedSettings = "";
-                    if (this.active && this.tab == 1) {
-                        this.renderPad(true);
-                    } else if (this.active && this.tab == 0) {
-                        this.updatePadChrome();
-                    }
-                });
-            });
-        }
-        return null;
-    }
-
-    private void padSettingsHeading(LinearLayout into, String title) {
-        into.addView((View)this.ui.text(title, 13, this.ui.muted, true));
-        this.ui.gap(into, 10);
-    }
-
-    private TextView padEmptySetting(String text) {
-        TextView value = this.ui.text(text, 12, this.ui.muted, false);
-        value.setPadding(this.ui.dp(16.0f), this.ui.dp(16.0f), this.ui.dp(16.0f), this.ui.dp(16.0f));
-        return value;
-    }
-
-    private View verticalRule() {
-        View line = new View((Context)this);
-        line.setBackgroundColor(this.ui.line);
-        line.setLayoutParams((ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(1.0f), -1));
-        return line;
-    }
-
-    private static double numeric(String value) {
-        try {
-            return value.matches("[0-9]+(?:\\.[0-9]+)?%?") ? Double.parseDouble(value.replace("%", "")) : -1.0;
-        }
-        catch (RuntimeException e) {
-            return -1.0;
-        }
-    }
 }

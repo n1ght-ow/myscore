@@ -19,12 +19,9 @@ final class Formats {
     /** Beijing wall-clock time for an epoch timestamp. */
     static final DateTimeFormatter TIME = zoned("HH:mm");
     static final DateTimeFormatter MONTH_DAY = date("MMM d");
-    static final DateTimeFormatter YEAR_MONTH_DAY = date("M/d/yyyy");
     static final DateTimeFormatter WEEKDAY = date("EEE");
     static final DateTimeFormatter MONTH_DAY_WEEK = date("EEE, MMM d");
-    static final DateTimeFormatter MONTH_DAY_FULL_WEEK = date("EEEE, MMM d");
     static final DateTimeFormatter YEAR_MONTH = date("MMM yyyy");
-    static final DateTimeFormatter MONTH_DAY_DOT = date("MM.dd");
     static final DateTimeFormatter YEAR_MONTH_DAY_WEEK = date("EEE, MMM d, yyyy");
     /** Source timestamps arrive as Beijing-local text, without a zone suffix. */
 

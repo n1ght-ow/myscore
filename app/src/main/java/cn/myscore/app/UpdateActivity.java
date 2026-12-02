@@ -9,7 +9,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
@@ -48,10 +47,8 @@ public final class UpdateActivity extends Activity {
     private void build(){
         LinearLayout root=ui.column();setContentView(root);
         root.setOnApplyWindowInsetsListener((v,insets)->{if(android.os.Build.VERSION.SDK_INT>=30){android.graphics.Insets b=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(b.left+ui.pageInset(),b.top,b.right+ui.pageInset(),b.bottom);}else v.setPadding(insets.getSystemWindowInsetLeft()+ui.pageInset(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight()+ui.pageInset(),insets.getSystemWindowInsetBottom());return insets;});root.requestApplyInsets();
-        boolean isPad=Ui.isPad(this);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout body=ui.column();body.setPadding(ui.dp(16),ui.dp(18),ui.dp(16),ui.dp(24));
-        if(isPad){int side=Math.max(ui.dp(24),(getResources().getDisplayMetrics().widthPixels-ui.dp(560))/2);body.setPadding(side,ui.dp(28),side,ui.dp(28));}
         scroll.addView(body);
         pullRefresh=new PullRefreshLayout(ui,scroll,"Check for updates",()->check(false));
         root.addView(pullRefresh,new LinearLayout.LayoutParams(-1,0,1));
@@ -75,17 +72,11 @@ public final class UpdateActivity extends Activity {
         progressText=ui.text("",12,ui.muted,false);
         LinearLayout.LayoutParams ptp=new LinearLayout.LayoutParams(-1,-2);ptp.bottomMargin=ui.dp(14);mainCard.addView(progressText,ptp);
 
-        LinearLayout actions=isPad?ui.row():ui.column();
+        LinearLayout actions=ui.column();
         action=ui.button("Check for updates",true,this::act);
         cancel=ui.button("Cancel download",false,this::cancelDownload);
-        if(isPad){
-            action.setMinWidth(ui.dp(180));cancel.setMinWidth(ui.dp(140));
-            actions.addView(action,new LinearLayout.LayoutParams(-2,-2));
-            LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-2,-2);cp.setMarginStart(ui.dp(10));actions.addView(cancel,cp);
-        }else{
-            actions.addView(action,new LinearLayout.LayoutParams(-1,-2));
-            LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=ui.dp(10);actions.addView(cancel,cp);
-        }
+        actions.addView(action,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=ui.dp(10);actions.addView(cancel,cp);
         mainCard.addView(actions);
         body.addView(mainCard,new LinearLayout.LayoutParams(-1,-2));
         ui.gap(body,12);
@@ -96,8 +87,7 @@ public final class UpdateActivity extends Activity {
         body.addView(notesCard,ncp);
 
         TextView link=ui.button("Open release page",false,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(UpdateRelease.REPOSITORY+"/releases/latest")));}catch(android.content.ActivityNotFoundException e){Sheet.message(this,"Couldn't open release page","No browser is available. Try the in-app update check again later.");}});
-        if(isPad){link.setMinWidth(ui.dp(180));body.addView(link,new LinearLayout.LayoutParams(-2,-2));}
-        else body.addView(link,new LinearLayout.LayoutParams(-1,-2));
+        body.addView(link,new LinearLayout.LayoutParams(-1,-2));
         ui.gap(body,12);body.addView(ui.text("In-place updates preserve your settings and calendar reminders.",12,ui.dim,false));
     }
     private <T> void run(Callable<T> task,Consumer<T> complete){

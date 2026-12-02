@@ -29,7 +29,6 @@ public final class SpiritWatchInstrumentation extends Instrumentation {
             require(link.kind == WatchLinks.Kind.REPLAY, "verified recording available");
             require(link.url.equals("https://www.bilibili.com/video/BV1TisR6eEY7"), "exact Spirit/NAVI video");
             require(link.note.contains("Spirit vs NAVI") && !link.note.contains("全球总决赛"), "CS2 context");
-            require(watches.signature(match).contains("BV1TisR6eEY7"), "tablet signature upgrades with replay");
             match.away = "Unknown opponent";
             require(watches.link(match).kind == WatchLinks.Kind.PENDING, "unmatched fixture stays pending");
             require(watches.link(match).url.equals(BilibiliVods.Source.CS2.space()), "pending opens configured account");

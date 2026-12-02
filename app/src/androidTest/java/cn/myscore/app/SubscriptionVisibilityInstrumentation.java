@@ -22,24 +22,19 @@ public final class SubscriptionVisibilityInstrumentation extends Instrumentation
                 for (boolean subscribed : new boolean[]{false, true}) {
                     for (String league : new String[]{"cs2", "nfl", "f1"}) {
                         ScoreAdapter phone = new ScoreAdapter(ui, host(ScoreAdapter.Host.class, subscribed));
-                        PadScoreAdapter pad = new PadScoreAdapter(ui, host(PadScoreAdapter.Host.class, subscribed));
-                        PadScoreAdapter ledger = new PadScoreAdapter(ui, host(PadScoreAdapter.Host.class, subscribed), true);
                         TeamScheduleAdapter team = new TeamScheduleAdapter(ui, host(TeamScheduleAdapter.Host.class, subscribed));
-                        View[] recycled = new View[4];
+                        View[] recycled = new View[2];
                         for (String state : new String[]{"scheduled", "live", "final", "scheduled", "past-start", "unknown-time", "cancelled"}) {
                             Match m = new Match(); m.id = "in-memory-subscription"; m.league = league;
                             m.home = "Home"; m.away = "Away"; m.homeId = "home"; m.awayId = "away";
                             m.state = state.equals("past-start") || state.equals("unknown-time") ? "scheduled" : state;
                             m.timeConfirmed = !state.equals("unknown-time");
                             m.start = System.currentTimeMillis() + (state.equals("past-start") ? -60_000 : 3_600_000);
-                            phone.updateRows(List.of(ScoreRow.match(m))); pad.updateRows(List.of(ScoreRow.match(m)));
-                            ledger.updateRows(List.of(ScoreRow.match(m)));
+                            phone.updateRows(List.of(ScoreRow.match(m)));
                             Team t = new Team(); t.id = "home"; t.name = "Home";
                             team.updateRows(List.of(TeamScheduleRow.match(m, t)));
                             recycled[0] = phone.getView(0, recycled[0], null);
-                            recycled[1] = pad.getView(0, recycled[1], null);
-                            recycled[2] = ledger.getView(0, recycled[2], null);
-                            recycled[3] = team.getView(0, recycled[3], null);
+                            recycled[1] = team.getView(0, recycled[3], null);
                             for (View row : recycled) {
                                 View action = calendar(row);
                                 require(action != null, "calendar view exists for recycling");

@@ -10,7 +10,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import org.json.JSONObject;
@@ -36,13 +35,14 @@ public final class TeamActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private LinearLayout root;
     private ScoreList list;
-    private PullRefreshLayout pullRefresh, padUpcomingRefresh, padFinishedRefresh;
+    private PullRefreshLayout pullRefresh;
     private TeamScheduleAdapter adapter;
     private TextView status,error;
-    private LinearLayout filterTrack;
+    private static final String[] FILTER_KEYS = {"upcoming", "finished", "all"};
+    private static final String[] FILTER_LABELS = {"Upcoming", "Results", "All"};
+    private LiquidGlass.LensBar filterTrack;
     private View filterStrip;
     private LinearLayout formStrip;
-    private LinearLayout padFormStrip;
     private String filter="upcoming";
     private CalendarSync calendarSync;
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener calendarListener=(preferences,key)->{
@@ -54,23 +54,18 @@ public final class TeamActivity extends Activity {
     private Logos.Crest headerCrest;
     private String headerLogo="";
     private TeamRepository.Result result;
+    private TeamRepository.Result renderedForm;
     private boolean busy,active;
     private boolean pendingForce;
     private final Runnable renderSoon=()->{if(!isDestroyed()&&!isFinishing()){render();refreshSubscriptionViews();}};
     private int pendingPosition=-1;
-    private int pendingPadUpcoming=-1,pendingPadFinished=-1;
     private final Runnable tick=()->load(false);
-    private boolean pad;
-    private ScoreList padUpcomingList,padFinishedList;
-    private TeamScheduleAdapter padUpcomingAdapter,padFinishedAdapter;
-    private TextView padStatus,padError,padUpcomingCount,padFinishedCount;
-    private TextView padStatUpcoming,padStatFinished,padStatTotal;
     private AutoCloseable networkWatch=()->{};
 
     @Override public void onCreate(Bundle saved) {
         boolean dark=Ui.isDark(this);
         setTheme(dark?R.style.AppThemeDark:R.style.AppTheme);
-        super.onCreate(saved);ui=new Ui(this,dark);pad=Ui.isPad(this)&&getResources().getConfiguration().screenWidthDp>=1000;
+        super.onCreate(saved);ui=new Ui(this,dark);
         try {
             String raw=getIntent().getStringExtra("team");
             team=Team.fromJson(new JSONObject(raw==null?"{}":raw));
@@ -80,11 +75,8 @@ public final class TeamActivity extends Activity {
         if(team==null||!team.usable()){finish();return;}
         if(saved!=null){
             pendingPosition=saved.getInt("position",-1);
-            pendingPadUpcoming=saved.getInt("pad_upcoming",-1);
-            pendingPadFinished=saved.getInt("pad_finished",-1);
             if(!saved.getBoolean("position_includes_header")){
                 if(pendingPosition>0)pendingPosition++;
-                if(pendingPadFinished>0)pendingPadFinished++;
             }
             filter=saved.getString("filter","all");
             String pending=saved.getString("pending_subscription","");
@@ -95,7 +87,7 @@ public final class TeamActivity extends Activity {
         ui.applyWindow(this);
         root=ui.column();setContentView(root);
         root.setOnApplyWindowInsetsListener((v,insets)-> {
-            int inset=pad?0:ui.pageInset();
+            int inset=ui.pageInset();
             if(Build.VERSION.SDK_INT>=30){android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(i.left+inset,i.top,i.right+inset,i.bottom);}
             else v.setPadding(insets.getSystemWindowInsetLeft()+inset,insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight()+inset,insets.getSystemWindowInsetBottom());
             return insets;
@@ -117,10 +109,9 @@ public final class TeamActivity extends Activity {
     private void closeNetworkWatch(){try{networkWatch.close();}catch(Exception ignored){}networkWatch=()->{};}
     @Override public void onDestroy(){active=false;getSharedPreferences("calendar-links",0).unregisterOnSharedPreferenceChangeListener(calendarListener);Sheet.dismissAll(this);handler.removeCallbacksAndMessages(null);worker.shutdownNow();calendarWorker.shutdownNow();super.onDestroy();}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)Ui.highRefresh(getWindow());}
-    @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putInt("position",list==null?pendingPosition:list.getFirstVisiblePosition());state.putBoolean("position_includes_header",true);state.putInt("pad_upcoming",padUpcomingList==null?pendingPadUpcoming:padUpcomingList.getFirstVisiblePosition());state.putInt("pad_finished",padFinishedList==null?pendingPadFinished:padFinishedList.getFirstVisiblePosition());state.putString("filter",filter);if(pendingSubscription!=null)state.putString("pending_subscription",pendingSubscription.json().toString());}
+    @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putInt("position",list==null?pendingPosition:list.getFirstVisiblePosition());state.putBoolean("position_includes_header",true);state.putString("filter",filter);if(pendingSubscription!=null)state.putString("pending_subscription",pendingSubscription.json().toString());}
 
     private void build() {
-        if(pad){buildPad();return;}
         int accent=ui.sportAccent(team.league,"");
         LinearLayout scheduleContext=ui.column();
 
@@ -170,6 +161,15 @@ public final class TeamActivity extends Activity {
         error.setVisibility(View.GONE);scheduleContext.addView(error,errorParams);
 
         filterTrack=ui.segmentedTrack();
+        for (int index = 0; index < FILTER_KEYS.length; index++) {
+            String key = FILTER_KEYS[index];
+            TextView chip = ui.tab(FILTER_LABELS[index], filter.equals(key), () -> selectFilter(key));
+            chip.setMinWidth(0);
+            chip.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(8));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2, 1);
+            if (index > 0) params.setMarginStart(ui.dp(4));
+            filterTrack.addView(chip, params);
+        }
         filterStrip=ui.scrollableSegments(filterTrack);
         filterStrip.setVisibility(View.GONE);
         LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(-1,-2);
@@ -264,160 +264,6 @@ public final class TeamActivity extends Activity {
         host.addView(bar);
     }
 
-    private void buildPad(){
-        int accent=ui.sportAccent(team.league,"");
-        LinearLayout heroWrap=ui.column();
-        heroWrap.setBackground(ui.heroPanel(accent));
-        heroWrap.setPadding(ui.dp(24),ui.dp(16),ui.dp(24),ui.dp(16));
-        LinearLayout hero=ui.row();
-        FrameLayout crestBox=new FrameLayout(this);
-        crestBox.setBackground(ui.outlined(ui.tonal,ui.border,18));
-        headerCrest=Logos.crest(ui,48,false);headerLogo=team.logo;Logos.bind(headerCrest,headerLogo,team.name);
-        crestBox.addView(headerCrest.box,new FrameLayout.LayoutParams(ui.dp(48),ui.dp(48),Gravity.CENTER));
-        hero.addView(crestBox,new LinearLayout.LayoutParams(ui.dp(64),ui.dp(64)));
-        LinearLayout names=ui.column();LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,-2,1);np.setMarginStart(ui.dp(18));
-        names.addView(ui.eyebrow(competitionLabel(),accent));
-        ui.gap(names,2);
-        TextView name=ui.display(team.name,26,ui.text);name.setAccessibilityHeading(true);names.addView(name);
-        ui.gap(names,6);
-        padStatus=Ui.singleLine(ui.text("Loading schedule…",11,ui.muted,false));names.addView(padStatus);
-        padError=ui.text("",12,ui.error,false);padError.setLineSpacing(ui.dp(3),1);padError.setVisibility(View.GONE);ui.gap(names,6);names.addView(padError);
-        LinearLayout standingsPill=buildStandingsPill(accent);
-        if(standingsPill!=null)names.addView(standingsPill,new LinearLayout.LayoutParams(-2,-2));
-        hero.addView(names,np);
-        LinearLayout stats=ui.row();
-        stats.setBackground(ui.outlined(ui.tonal,ui.border,Ui.CARD_RADIUS));
-        stats.setPadding(ui.dp(6),ui.dp(8),ui.dp(6),ui.dp(8));
-        padStatUpcoming=padStatCell(stats,"Upcoming");
-        View rule1=new View(this);rule1.setBackgroundColor(ui.line);stats.addView(rule1,new LinearLayout.LayoutParams(ui.dp(1),ui.dp(28)));
-        padStatFinished=padStatCell(stats,"Results");
-        View rule2=new View(this);rule2.setBackgroundColor(ui.line);stats.addView(rule2,new LinearLayout.LayoutParams(ui.dp(1),ui.dp(28)));
-        padStatTotal=padStatCell(stats,"Total");
-        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-2,-2);sp.setMarginStart(ui.dp(20));
-        hero.addView(stats,sp);
-        heroWrap.addView(hero);
-        padFormStrip=ui.column();
-        padFormStrip.setVisibility(View.GONE);
-        LinearLayout.LayoutParams hwp=new LinearLayout.LayoutParams(-1,-2);
-        hwp.setMargins(ui.dp(20),ui.dp(14),ui.dp(20),ui.dp(10));
-        root.addView(heroWrap,hwp);
-
-        LinearLayout columns=ui.row();
-        LinearLayout left=padColumn("Upcoming","Live and starting soon",true);
-        columns.addView(left,new LinearLayout.LayoutParams(0,-1,1));
-        View rule=new View(this);rule.setBackgroundColor(ui.line);columns.addView(rule,new LinearLayout.LayoutParams(ui.dp(1),-1));
-        LinearLayout right=padColumn("Results","Newest first",false);
-        columns.addView(right,new LinearLayout.LayoutParams(0,-1,1));
-        root.addView(columns,new LinearLayout.LayoutParams(-1,0,1));
-        padUpcomingList.setAdapter(padUpcomingAdapter);
-        padFinishedList.setAdapter(padFinishedAdapter);
-        renderPad();
-    }
-
-    private TextView padStatCell(LinearLayout parent,String label){
-        LinearLayout cell=ui.column();cell.setGravity(Gravity.CENTER);cell.setMinimumWidth(ui.dp(72));
-        cell.setPadding(ui.dp(14),ui.dp(2),ui.dp(14),ui.dp(2));
-        TextView value=ui.text("—",18,ui.text,true);value.setGravity(Gravity.CENTER);cell.addView(value);
-        ui.gap(cell,2);
-        TextView caption=ui.text(label,11,ui.muted,false);caption.setGravity(Gravity.CENTER);cell.addView(caption);
-        parent.addView(cell);
-        return value;
-    }
-
-    private LinearLayout padColumn(String title,String subtitle,boolean upcoming){
-        LinearLayout column=ui.column();
-        LinearLayout head=ui.row();head.setPadding(ui.dp(24),ui.dp(12),ui.dp(24),ui.dp(6));
-        LinearLayout words=ui.column();
-        words.addView(Ui.singleLine(ui.text(title,17,ui.text,true)));
-        ui.gap(words,3);words.addView(Ui.singleLine(ui.text(subtitle,11,ui.muted,false)));
-        head.addView(words,new LinearLayout.LayoutParams(0,-2,1));
-        TextView count=ui.text("",12,ui.muted,true);count.setGravity(Gravity.END);
-        if(upcoming)padUpcomingCount=count;else padFinishedCount=count;
-        head.addView(count);
-        column.addView(head);
-        ScoreList list=new ScoreList(this);
-        list.setPadding(ui.dp(20),ui.dp(4),ui.dp(20),ui.dp(24));list.setClipToPadding(false);list.setVerticalScrollBarEnabled(false);
-        if(upcoming){padUpcomingList=list;padUpcomingAdapter=padScheduleAdapter();padUpcomingAdapter.attach(list);}
-        else{
-            padFinishedList=list;
-            list.addHeaderView(padFormStrip,null,false);
-            padFinishedAdapter=padScheduleAdapter();
-            padFinishedAdapter.attach(list);
-        }
-        PullRefreshLayout refresh=new PullRefreshLayout(ui,list,"Refresh schedule",()->load(true));
-        if(upcoming)padUpcomingRefresh=refresh;else padFinishedRefresh=refresh;
-        column.addView(refresh,new LinearLayout.LayoutParams(-1,0,1));
-        return column;
-    }
-    private TeamScheduleAdapter padScheduleAdapter(){
-        return new TeamScheduleAdapter(ui,new TeamScheduleAdapter.Host(){
-            public void openMatch(Match match){startActivity(new Intent(TeamActivity.this,DetailActivity.class).putExtra("match",match.json().toString()));}
-            public boolean isSubscribed(String id){return calendarSync.isSubscribed(id);}
-            public boolean isBusy(){return calendarBusy;}
-            public void toggleSubscription(Match match){toggleCalendar(match);}
-        });
-    }
-    private void renderPad(){
-        if(headerLogo.isBlank()&&result!=null){
-            for(Match m:result.matches){
-                String logo=team.id.equals(m.homeId)?m.homeLogo:team.id.equals(m.awayId)?m.awayLogo:"";
-                if(!logo.isBlank()){headerLogo=logo;Logos.bind(headerCrest,logo,team.name);break;}
-            }
-        }
-        if(padStatus!=null){
-            if(result==null)padStatus.setText(busy?"Loading schedule…":"Schedule not loaded");
-            else{
-                String summary=result.source.isBlank()?fixtureCount(result.matches.size()):result.source+" · "+fixtureCount(result.matches.size());
-                String fetched=result.fetched>0?"Updated "+formatFetched(result.fetched):"Not updated yet";
-                padStatus.setText(summary+" · "+fetched+(busy?" · Refreshing":""));
-                padStatus.setTextColor(result.error.isEmpty()?ui.muted:ui.error);
-            }
-        }
-        if(padError!=null){
-            boolean failed=result!=null&&!result.error.isEmpty();
-            padError.setVisibility(failed?View.VISIBLE:View.GONE);
-            if(failed)padError.setText((result.fetched>0?"Couldn't refresh · ":"Couldn't load schedule · ")+result.error+(result.fetched>0?"\nShowing the last saved schedule.":""));
-        }
-        renderFormStrip(padFormStrip);
-        List<TeamScheduleRow> upcoming=padRows(false),finished=padRows(true);
-        if(padUpcomingAdapter!=null)padUpcomingAdapter.updateRows(upcoming);
-        if(padFinishedAdapter!=null)padFinishedAdapter.updateRows(finished);
-        if(result!=null){
-            if(pendingPadUpcoming>=0&&padUpcomingList!=null){int p=pendingPadUpcoming;pendingPadUpcoming=-1;padUpcomingList.post(()->padUpcomingList.setSelection(p));}
-            if(pendingPadFinished>=0&&padFinishedList!=null){int p=pendingPadFinished;pendingPadFinished=-1;padFinishedList.post(()->padFinishedList.setSelection(p));}
-            int up=0,fin=0,other=0;
-            for(Match m:result.matches){if(m.finalised())fin++;else if(m.live()||m.scheduled()||m.state.equals("delayed"))up++;else other++;}
-            if(padUpcomingCount!=null)padUpcomingCount.setText(String.valueOf(up));
-            if(padFinishedCount!=null)padFinishedCount.setText(String.valueOf(fin));
-            if(padStatUpcoming!=null)padStatUpcoming.setText(String.valueOf(up));
-            if(padStatFinished!=null)padStatFinished.setText(String.valueOf(fin));
-            if(padStatTotal!=null)padStatTotal.setText(String.valueOf(result.matches.size()));
-        }else{
-            if(padStatUpcoming!=null)padStatUpcoming.setText("—");
-            if(padStatFinished!=null)padStatFinished.setText("—");
-            if(padStatTotal!=null)padStatTotal.setText("—");
-        }
-    }
-    private List<TeamScheduleRow> padRows(boolean finished){
-        List<TeamScheduleRow> rows=new ArrayList<>();
-        if(result==null){rows.add(TeamScheduleRow.note(busy?"Loading schedule":"Schedule not loaded",busy?"Connecting to the schedule source.":"Pull down from the top to try again."));return rows;}
-        if(result.matches.isEmpty()){rows.add(TeamScheduleRow.note("No schedule available",emptyMessage()));return rows;}
-        List<Match> live=new ArrayList<>(),upcoming=new ArrayList<>(),done=new ArrayList<>(),other=new ArrayList<>();
-        for(Match m:result.matches){if(m.live())live.add(m);else if(m.scheduled()||m.state.equals("delayed"))upcoming.add(m);else if(m.finalised())done.add(m);else other.add(m);}
-        Comparator<Match> byStart=Comparator.comparingLong((Match m)->m.start==0?Long.MAX_VALUE:m.start).thenComparing(m->m.id);
-        live.sort(byStart);upcoming.sort(byStart);done.sort(byStart.reversed());other.sort(byStart);
-        if(finished){
-            for(Match m:done)rows.add(TeamScheduleRow.match(m,team));
-            if(rows.isEmpty())rows.add(TeamScheduleRow.note("No results","The source hasn't returned any results for this team."));
-        }else{
-            if(!live.isEmpty()){rows.add(TeamScheduleRow.section("Live · "+live.size()));for(Match m:live)rows.add(TeamScheduleRow.match(m,team));}
-            for(Match m:upcoming)rows.add(TeamScheduleRow.match(m,team));
-            if(!other.isEmpty()){rows.add(TeamScheduleRow.section("Other · "+other.size()));for(Match m:other)rows.add(TeamScheduleRow.match(m,team));}
-            if(rows.isEmpty())rows.add(TeamScheduleRow.note("No upcoming matches","The source hasn't returned any future fixtures for this team."));
-        }
-        return rows;
-    }
-
     private void toggleCalendar(Match match) {
         if(calendarBusy)return;
         boolean remove=calendarSync.isSubscribed(match.id);
@@ -486,8 +332,6 @@ public final class TeamActivity extends Activity {
                 busy=false;result=next;
                 if(!pendingForce){
                     if(pullRefresh!=null)pullRefresh.finishRefresh();
-                    if(padUpcomingRefresh!=null)padUpcomingRefresh.finishRefresh();
-                    if(padFinishedRefresh!=null)padFinishedRefresh.finishRefresh();
                 }
                 if(active){render();if(pendingForce)load(false);else schedule();}
             });
@@ -504,8 +348,6 @@ public final class TeamActivity extends Activity {
 
     private void render() {
         if(!active||isFinishing()||isDestroyed())return;
-        if(pad&&((padUpcomingList!=null&&padUpcomingList.isInteracting())||(padFinishedList!=null&&padFinishedList.isInteracting()))){handler.removeCallbacks(renderSoon);handler.postDelayed(renderSoon,200);return;}
-        if(pad){renderPad();return;}
         if(list!=null&&list.isInteracting()){handler.removeCallbacks(renderSoon);handler.postDelayed(renderSoon,200);return;}
         handler.removeCallbacks(renderSoon);
         if(headerLogo.isBlank()&&result!=null) {
@@ -514,18 +356,22 @@ public final class TeamActivity extends Activity {
                 if(!logo.isBlank()){headerLogo=logo;Logos.bind(headerCrest,logo,team.name);break;}
             }
         }
-        renderFormStrip(formStrip);
+        if (result != renderedForm) {
+            renderFormStrip(formStrip);
+            renderedForm = result;
+        }
         updateStatus();
         updateFilters();
         List<TeamScheduleRow> rows=buildRows();
-        boolean relaid=adapter.updateRows(rows);
-        if(relaid&&pendingPosition>=0){int position=pendingPosition;pendingPosition=-1;list.post(()->list.setSelection(position));}
+        adapter.updateRows(rows);
+        if (result != null && pendingPosition >= 0) {
+            list.setSelection(Math.min(pendingPosition, list.getCount() - 1));
+            pendingPosition = -1;
+        }
     }
 
     private void refreshSubscriptionViews() {
         if(adapter!=null)adapter.refreshSubscriptions();
-        if(padUpcomingAdapter!=null)padUpcomingAdapter.refreshSubscriptions();
-        if(padFinishedAdapter!=null)padFinishedAdapter.refreshSubscriptions();
     }
 
     private void updateStatus() {
@@ -583,8 +429,6 @@ public final class TeamActivity extends Activity {
     }
     /** Segmented switcher appears when both upcoming fixtures and results exist. */
     private void updateFilters() {
-        if(filterTrack==null)return;
-        filterTrack.removeAllViews();
         if(result==null){filterStrip.setVisibility(View.GONE);return;}
         int upcoming=0,finished=0;
         for(Match m:result.matches) {
@@ -597,19 +441,28 @@ public final class TeamActivity extends Activity {
             return;
         }
         filterStrip.setVisibility(View.VISIBLE);
-        option("Upcoming","upcoming",upcoming,false);
-        option("Results","finished",finished,true);
-        option("All","all",result.matches.size(),true);
+        int[] counts = {upcoming, finished, result.matches.size()};
+        for (int index = 0; index < counts.length; index++) {
+            TextView chip = (TextView) filterTrack.getChildAt(index);
+            boolean selected = filter.equals(FILTER_KEYS[index]);
+            String label = EnglishDisplay.text(FILTER_LABELS[index] + " " + counts[index]);
+            if (!label.contentEquals(chip.getText())) {
+                chip.setText(label);
+                filterTrack.markSnapshotDirty();
+            }
+            chip.setContentDescription(label + (counts[index] == 1 ? " fixture" : " fixtures")
+                + (selected ? ", selected" : ", filter schedule"));
+            if (chip.isSelected() != selected) ui.selectTab(chip, selected);
+        }
     }
-    private void option(String label,String value,int count,boolean gap) {
-        boolean selected=filter.equals(value);
-        TextView chip=ui.tab(label+" "+count,selected,()->{filter=value;list.setSelection(0);render();});
-        chip.setMinWidth(0);
-        chip.setPadding(ui.dp(6),ui.dp(8),ui.dp(6),ui.dp(8));
-        chip.setContentDescription(label+" "+count+" "+(count==1?"fixture":"fixtures")+(selected?", selected":", filter schedule"));
-        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,-2,1);
-        if(gap)params.setMarginStart(ui.dp(4));
-        filterTrack.addView(chip,params);
+
+    private void selectFilter(String value) {
+        if (filter.equals(value)) return;
+        filter = value;
+        pendingPosition = -1;
+        list.stopScrollForSelection();
+        list.setSelection(0);
+        render();
     }
     private void append(List<TeamScheduleRow> rows,String title,List<Match> matches) {
         if(matches.isEmpty())return;

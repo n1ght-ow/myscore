@@ -7,8 +7,8 @@ android {
         applicationId 'cn.myscore.app'
         minSdk 28
         targetSdk 35
-        versionCode 69
-        versionName '4.17.2'
+        versionCode 70
+        versionName '4.18.0'
         testInstrumentationRunner providers.gradleProperty('instrumentationRunner').getOrElse('cn.myscore.app.SmokeInstrumentation')
     }
     compileOptions {

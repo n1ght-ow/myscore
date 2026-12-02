@@ -112,12 +112,6 @@ final class WatchRepository {
         return WatchLinks.of(match);
     }
 
-    /** Stable fingerprint for the tablet reading-pane cache key. */
-    String signature(Match match) {
-        WatchLinks.Link link = link(match);
-        return link == null ? "" : link.url + "|" + link.title + "|" + link.note;
-    }
-
     /** Each recording source is shared by all its finished matches. */
     void prepare(List<Match> matches, Runnable changed) {
         if (matches == null) return;

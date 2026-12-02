@@ -41,7 +41,7 @@ public final class CalendarCloudSyncTest {
             CalendarCloudSync.describeStatus(true, true, false, true, 1, 0, 0)
         );
         assertEquals(
-            "Xiaomi Calendar syncs automatically · Phone and tablet stay in sync",
+            "Xiaomi Calendar syncs automatically · Your devices stay in sync",
             CalendarCloudSync.describeStatus(true, true, false, true, 0, 0, 0)
         );
     }

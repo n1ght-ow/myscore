@@ -115,7 +115,7 @@ final class CalendarCloudSync {
         if(localOnly)return hasXiaomiOption?"Using this device's calendar · Tap to switch to Xiaomi Calendar":"This device's calendar · Sign in to a Xiaomi account for cross-device sync";
         if(pendingUpload+pendingDelete>0)return "Syncing via Xiaomi Cloud · Usually reaches other devices in 1–3 minutes";
         if(subscribed>0)return "Xiaomi Calendar syncs automatically · "+subscribed+(subscribed==1?" subscription uploaded":" subscriptions uploaded");
-        return "Xiaomi Calendar syncs automatically · Phone and tablet stay in sync";
+        return "Xiaomi Calendar syncs automatically · Your devices stay in sync";
     }
 
     static void changed(Context context,long calendar) {

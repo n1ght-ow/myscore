@@ -58,20 +58,6 @@ final class LayoutChecks {
                 empty.bind(ScoreRow.empty("赛程暂时无法获取","连接失败，暂时无法确认比赛安排。","重新获取"));
                 layout(empty,ui.dp(width-32));inspect(empty);checks[0]++;
             }
-            for(float scale:new float[]{1f,1.3f,2f})for(boolean dark:new boolean[]{false,true}){
-                Configuration config=new Configuration(context.getResources().getConfiguration());config.fontScale=scale;config.screenWidthDp=813;
-                Ui ui=new Ui(context.createConfigurationContext(config),dark);
-                PadScoreAdapter adapter=new PadScoreAdapter(ui,new PadScoreAdapter.Host(){
-                    public void selectMatch(Match m){}public void openMatch(Match m){}public void openTeam(Match m,boolean home){}
-                    public void toggleSubscription(Match m){}public void openWatch(Match m){}public WatchLinks.Link watchLink(Match m){return null;}
-                    public boolean isSubscribed(String id){return false;}public void showSourceStatus(){}public void resolveEmptySchedule(){}
-                },true);
-                Match match=new Match();match.id="layout-only";match.group="NBA";match.league="nba";
-                match.home="Portland Trail Blazers 长球队名称";match.away="Minnesota Timberwolves 长球队名称";
-                match.homeScore="123";match.awayScore="124";match.state="live";match.source="ESPN";match.updated=System.currentTimeMillis();
-                adapter.updateRows(List.of(ScoreRow.match(match)));
-                View row=adapter.getView(0,null,null);layout(row,ui.dp(scale>=1.5f?589:653));inspect(row);checks[0]++;
-            }
         });
         return checks[0];
     }

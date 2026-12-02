@@ -30,10 +30,6 @@ public final class ShootoutInstrumentation extends Instrumentation {
                     for(int width:new int[]{288,360,560}){
                         ScoreAdapter phone=new ScoreAdapter(ui,host(ScoreAdapter.Host.class));phone.updateRows(List.of(ScoreRow.match(m)));
                         verify(phone.getView(0,null,null),ui,m,width);
-                        for(boolean ledger:new boolean[]{false,true}){
-                            PadScoreAdapter pad=new PadScoreAdapter(ui,host(PadScoreAdapter.Host.class),ledger);
-                            pad.updateRows(List.of(ScoreRow.match(m)));verify(pad.getView(0,null,null),ui,m,ledger?680:width);
-                        }
                         TeamScheduleAdapter teams=new TeamScheduleAdapter(ui,host(TeamScheduleAdapter.Host.class));
                         Team team=new Team();team.id="382";team.name=m.home;
                         teams.updateRows(List.of(TeamScheduleRow.match(m,team)));View row=teams.getView(0,null,null);

@@ -68,14 +68,14 @@ public final class EnglishUiInstrumentation extends Instrumentation {
         waitFor(main, "Scores", 5000);
         checkAndCapture(main, "scores");
         checkScheduleStates(main);
-        boolean tablet = Ui.isPad(main);
-        click(main, tablet ? "Choose date" : "Open calendar date picker", true);
+        click(main, "Open calendar date picker", true);
         checkDialog(main, "date");
         closeDialog(main);
+        checkMainNavigation(main);
         click(main, "Settings", false);
         waitFor(main, "Check for updates", 5000);
         checkAndCapture(main, "settings");
-        click(main, tablet ? "Help" : "Help & data notes", false);
+        click(main, "Help & data notes", false);
         checkDialog(main, "help");
         closeDialog(main);
         runOnMainSync(() -> Sheet.choose(main, "Appearance", null,
@@ -104,6 +104,26 @@ public final class EnglishUiInstrumentation extends Instrumentation {
         checkAndCapture(tournament, "tournament");
         checkRefreshEntry(tournament, "Refresh tournament");
         end(tournament);
+    }
+
+    private void checkMainNavigation(Activity main) throws ReflectiveOperationException {
+        var navField = MainActivity.class.getDeclaredField("nav");
+        navField.setAccessible(true);
+        LiquidGlass.LensBar nav = (LiquidGlass.LensBar) navField.get(main);
+        runOnMainSync(() -> {
+            for (int target : new int[]{2, 0, 2, 0}) {
+                check(nav.getChildAt(target).performClick(), "main tab responds to rapid selection");
+                check(nav.isAttachedToWindow(), "bottom navigation survives each page switch");
+                check(nav.getChildAt(target).isSelected(), "selected main tab matches the requested page");
+                check(nav.getChildAt(0).getContentDescription().equals("Scores")
+                    && nav.getChildAt(2).getContentDescription().equals("Settings"), "navigation labels stay stable across selection");
+                View page = findRefreshSurface(main.getWindow().getDecorView());
+                check(page != null && (android.animation.ValueAnimator.areAnimatorsEnabled()
+                    ? page.getAlpha() < 1f : page.getAlpha() == 1f), "page transition follows the system animation setting");
+            }
+        });
+        check(navField.get(main) == nav, "switching pages keeps the original navigation view");
+        waitForIdleSync();
     }
 
     private void checkRefreshEntry(Activity activity, String label) {

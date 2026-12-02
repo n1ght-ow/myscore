@@ -30,6 +30,7 @@ final class CompetitionCapsule extends HorizontalScrollView {
 
     private final List<String> keys = new ArrayList<>();
     private final LiquidGlass.LensBar tabs;
+    private int selection = -1;
 
     CompetitionCapsule(Ui ui, boolean scores, Consumer<String> onSelect) {
         super(ui.c);
@@ -78,12 +79,14 @@ final class CompetitionCapsule extends HorizontalScrollView {
     void select(String value, boolean animate) {
         int index = keys.indexOf(value);
         if (index < 0) return;
+        selection = index;
         tabs.setSelectedIndex(index, animate);
         View item = tabs.getChildAt(index);
         item.post(() -> {
+            if (index != selection || !item.isShown()) return;
             Rect bounds = new Rect();
             item.getDrawingRect(bounds);
-            item.requestRectangleOnScreen(bounds, !animate);
+            item.requestRectangleOnScreen(bounds, !animate || !android.animation.ValueAnimator.areAnimatorsEnabled());
         });
     }
 

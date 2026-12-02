@@ -1,4 +1,4 @@
-/** Full-screen, source-backed match centre with a tablet dossier + tabbed reading pane. */
+/** Source-backed match detail and statistics. */
 
 package cn.myscore.app;
 
@@ -8,7 +8,6 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Insets;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
@@ -82,6 +81,8 @@ extends Activity {
     private TextView headerHomeRecord;
     private TextView headerAwayRecord;
     private LinearLayout headerScorersHost;
+    private List<MatchDetail.Goal> headerGoals = List.of();
+    private String headerGoalHome = "", headerGoalAway = "";
     private TextView headerHomeScore;
     private TextView headerAwayScore;
     private Ui.ScoreText headerScore;
@@ -95,6 +96,8 @@ extends Activity {
     private TextView[] tabLabels;
     private String[] tabKeys;
     private String[] tabNames;
+    private String renderedTab;
+    private View tabStrip;
     private String tab = "overview";
     private String error = "";
     private boolean busy;
@@ -114,10 +117,6 @@ extends Activity {
             this.handler.post(() -> {
                 if (this.active && !this.isDestroyed()) {
                     this.updateRemindControl();
-                    if (this.pad) {
-                        this.renderedPadLeft = "";
-                        this.updatePadChrome();
-                    }
                 }
             });
         }
@@ -135,17 +134,12 @@ extends Activity {
     private int playerLimit = 16;
     private int pendingScrollY = -1;
     private final Map<String,Integer> tableScroll = new LinkedHashMap<>();
-    private String renderedPadLeft = "";
     private final Runnable update = () -> {
         if (this.active && !this.isDestroyed()) {
             this.render(true);
         }
     };
-    private boolean pad;
-    private LinearLayout padLeftHost;
-    private LinearLayout padTabs;
-    private ScrollView padLeftScroll;
-    private PullRefreshLayout pullRefresh, padLeftRefresh;
+    private PullRefreshLayout pullRefresh;
     private AutoCloseable networkWatch = () -> {};
 
     public void onCreate(Bundle saved) {
@@ -153,7 +147,6 @@ extends Activity {
         this.setTheme(dark ? R.style.AppThemeDark : R.style.AppTheme);
         super.onCreate(saved);
         this.ui = new Ui((Context)this, dark);
-        this.pad = Ui.isPad((Context)this) && getResources().getConfiguration().screenWidthDp >= 1000;
         try {
             this.match = Match.fromJson(new JSONObject(this.getIntent().getStringExtra("match")));
             if (this.match.id.isBlank() || Competition.find(this.match.league) == null) {
@@ -195,7 +188,7 @@ extends Activity {
         this.root = this.ui.column();
         this.setContentView((View)this.root);
         this.root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int inset = this.pad ? 0 : Math.max(this.ui.pageInset(), this.ui.dp(Math.max(0, (getResources().getConfiguration().screenWidthDp - 720) / 2f)));
+            int inset = this.ui.pageInset();
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 v.setPadding(i.left + inset, i.top, i.right + inset, i.bottom);
@@ -314,10 +307,6 @@ extends Activity {
                 this.calendarBusy = false;
                 if (this.isDestroyed()) return;
                 this.updateRemindControl();
-                if (this.pad) {
-                    this.renderedPadLeft = "";
-                    this.updatePadChrome();
-                }
                 CalendarJob.schedule(this);
                 if (completed.failed > 0) {
                     Sheet.message(this, remove ? "Couldn't remove reminder" : "Couldn't save reminder", completed.error);
@@ -490,7 +479,6 @@ extends Activity {
                 }
                 if (!this.pendingForce) {
                     this.pullRefresh.finishRefresh();
-                    if (this.padLeftRefresh != null) this.padLeftRefresh.finishRefresh();
                 }
                 this.error = failure;
                 int n = this.failures = failure.isEmpty() ? 0 : this.failures + 1;
@@ -552,10 +540,6 @@ extends Activity {
             this.handler.postDelayed(this.update, 200L);
             return;
         }
-        if (this.pad) {
-            this.renderPad(preserve);
-            return;
-        }
         first = !this.chromeBuilt;
         if (first) {
             this.buildChrome();
@@ -579,61 +563,6 @@ extends Activity {
         }
     }
 
-    private void renderPad(boolean preserve) {
-        boolean changed;
-        boolean first;
-        first = !this.chromeBuilt;
-        if (first) {
-            this.buildPadChrome();
-        }
-        this.updatePadChrome();
-        String key = this.bodyKey();
-        changed = first || !key.equals(this.rendered);
-        if (changed) {
-            this.rendered = key;
-            this.rebuildPadBody(preserve);
-        }
-        this.updateStatus();
-    }
-
-    private void buildPadChrome() {
-        this.renderedPadLeft = "";
-        this.root.removeAllViews();
-        LinearLayout work = this.ui.row();
-        this.padLeftScroll = new ScrollView((Context)this);
-        this.padLeftScroll.setFillViewport(true);
-        this.padLeftScroll.setVerticalScrollBarEnabled(false);
-        this.padLeftScroll.setClipToPadding(false);
-        this.padLeftHost = this.ui.column();
-        this.padLeftHost.setPadding(this.ui.dp(22.0f), this.ui.dp(18.0f), this.ui.dp(22.0f), this.ui.dp(24.0f));
-        this.padLeftScroll.addView((View)this.padLeftHost);
-        this.trackTouch(this.padLeftScroll);
-        this.padLeftRefresh = new PullRefreshLayout(this.ui, this.padLeftScroll, "Refresh match details", () -> this.load(true));
-        work.addView(this.padLeftRefresh, new LinearLayout.LayoutParams(this.ui.dp(376), -1));
-        work.addView(this.padRule());
-        LinearLayout reading = this.ui.column();
-        this.padTabs = this.ui.row();
-        this.padTabs.setPadding(this.ui.dp(24.0f), this.ui.dp(10.0f), this.ui.dp(24.0f), this.ui.dp(10.0f));
-        reading.addView(this.ui.scrollableSegments(this.padTabs));
-        this.scroll = new ScrollView((Context)this);
-        this.scroll.setFillViewport(true);
-        this.scroll.setVerticalScrollBarEnabled(false);
-        this.scroll.setClipToPadding(false);
-        this.scroll.setOnScrollChangeListener((v, x, sy, ox, oy) -> {
-            this.lastScroll = SystemClock.uptimeMillis();
-        });
-        this.trackTouch(this.scroll);
-        this.body = this.ui.column();
-        this.body.setPadding(this.ui.dp(24), this.ui.dp(8), this.ui.dp(28), this.ui.dp(28));
-        reading.addView(this.body);
-        this.scroll.addView(reading);
-        this.pullRefresh = new PullRefreshLayout(this.ui, this.scroll, "Refresh match details", () -> this.load(true));
-        work.addView(this.pullRefresh, new LinearLayout.LayoutParams(0, -1, 1f));
-        this.root.addView((View)work, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, 0, 1.0f));
-        this.buildPadTabs();
-        this.chromeBuilt = true;
-    }
-
     @SuppressLint(value={"ClickableViewAccessibility"})
     private void trackTouch(View view) {
         view.setOnTouchListener((v, event) -> {
@@ -646,369 +575,6 @@ extends Activity {
             }
             return false;
         });
-    }
-
-    private void buildPadTabs() {
-        String[] stringArray;
-        String[] stringArray2;
-        this.padTabs.removeAllViews();
-        boolean f1 = this.match.group.equals("F1");
-        boolean cs = this.match.group.equals("CS2");
-        if (cs && this.tab.equals("stats")) {
-            this.tab = "lineup";
-        }
-        if (cs) {
-            stringArray2 = new String[]{"overview", "lineup", "events"};
-            stringArray = new String[]{"Overview", "Players", "Maps"};
-        } else if (f1) {
-            stringArray2 = new String[]{"overview", "lineup", "stats"};
-            stringArray = new String[]{"Overview", "Drivers", "Results"};
-        } else {
-            stringArray2 = new String[]{"overview", "lineup", "stats", "events"};
-            stringArray = new String[]{"Overview", this.lineupName(), "Stats", "Events"};
-        }
-        this.tabKeys = stringArray2;
-        this.tabNames = stringArray;
-        this.tabLabels = new TextView[this.tabKeys.length];
-        LinearLayout track = this.ui.segmentedTrack();
-        for (int i = 0; i < this.tabKeys.length; ++i) {
-            String key = this.tabKeys[i];
-            TextView label = this.ui.tab(this.tabNames[i], this.tab.equals(key), () -> {
-                this.tab = key;
-                this.categoryFilter = "";
-                this.sortColumn = "";
-                this.metricsX = 0;
-                this.playerLimit = 16;
-                this.render(false);
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            if (i > 0) lp.setMarginStart(this.ui.dp(4));
-            track.addView(label, lp);
-            this.tabLabels[i] = label;
-        }
-        this.padTabs.addView(track, new LinearLayout.LayoutParams(-2, -2));
-        this.updateTabs();
-    }
-
-    private void updatePadChrome() {
-        this.updateTabs();
-        // The 404dp dossier is expensive to build. A live score tick usually changes only the
-        // reading pane, so rebuild the left pane only when something it renders has changed.
-        String leftKey = this.padLeftKey();
-        if (!leftKey.equals(this.renderedPadLeft)) {
-            this.renderedPadLeft = leftKey;
-            this.rebuildPadLeft();
-        }
-    }
-
-    private String padLeftKey() {
-        StringBuilder key = new StringBuilder(256);
-        key.append(this.match.json()).append('|').append(this.busy)
-            .append('|').append(this.watches.signature(this.match));
-        MatchDetail d = this.detail;
-        key.append('|').append(d == null ? "none"
-            : d.source + ":" + d.warning + ":" + d.bodySignature());
-        return key.toString();
-    }
-
-    private void rebuildPadLeft() {
-        if (this.padLeftHost == null) {
-            return;
-        }
-        int y = this.padLeftScroll == null ? 0 : this.padLeftScroll.getScrollY();
-        this.padLeftHost.removeAllViews();
-        this.padLeftHost.addView((View)this.padScoreCard());
-        if (this.detail != null) {
-            Map<String, List<String>> facts = this.matchFacts();
-            if (!facts.isEmpty()) {
-                this.padLeftHeading("Match information");
-                this.padLeftHost.addView(this.padFactsCard(facts));
-            }
-            this.padLeftHeading("Source");
-            LinearLayout source = this.ui.column();
-            source.addView((View)this.ui.text(displayText(this.detail.source), 12, this.ui.text, true));
-            this.ui.gap(source, 4);
-            source.addView((View)this.ui.text("Updated " + DetailActivity.time(this.detail.fetched, "M/d HH:mm:ss") + (this.match.updated > 0L ? "\nSource published " + DetailActivity.time(this.match.updated, "M/d HH:mm") : ""), 11, this.ui.muted, false));
-            this.padLeftHost.addView((View)source);
-            if (!this.match.url.isBlank()) {
-                this.ui.gap(this.padLeftHost, 10);
-                this.padLeftHost.addView((View)this.ui.textButton("Open source page", () -> this.openUrl()), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-            }
-        } else {
-            this.padLeftHeading("Match data");
-            TextView loading = this.ui.text(this.busy ? "Loading match data…" : "Match data not loaded", 12, this.ui.muted, false);
-            loading.setLineSpacing((float)this.ui.dp(3.0f), 1.0f);
-            this.padLeftHost.addView((View)loading);
-        }
-        if (this.padLeftScroll != null) {
-            this.padLeftScroll.post(() -> this.padLeftScroll.scrollTo(0, y));
-        }
-    }
-
-    private LinearLayout padScoreCard() {
-        int accent = this.ui.sportAccent(this.match.league, this.match.group);
-        LinearLayout card = this.ui.column();
-        card.setBackground(this.ui.heroPanel(accent));
-        card.setPadding(this.ui.dp(18.0f), this.ui.dp(16.0f), this.ui.dp(18.0f), this.ui.dp(16.0f));
-        LinearLayout top = this.ui.row();
-        String when = this.match.timeConfirmed ? DetailActivity.time(this.match.start, "MMM d · HH:mm") : "Time TBD";
-        String padEyebrow = displayText(MatchLabel.of(this.match)) + " · " + when;
-        LinearLayout.LayoutParams eyp = new LinearLayout.LayoutParams(0, -2, 1f);
-        eyp.setMarginEnd(this.ui.dp(8));
-        top.addView(this.ui.eyebrow(padEyebrow, accent), eyp);
-        if (this.match.live()) {
-            top.addView(this.ui.liveBadge(displayText(this.match.status.isBlank() ? "LIVE" : this.match.status)));
-        } else {
-            top.addView(this.ui.badge(displayText(this.match.status.isBlank() ? Rules.stateLabel(this.match.state) : this.match.status), this.ui.tonal, this.ui.muted));
-        }
-        card.addView(top);
-        this.ui.gap(card, 14);
-        if (this.match.group.equals("F1")) {
-            TextView title = this.ui.display(displayText(this.match.displayTitle()), 22, this.ui.text);
-            card.addView((View)title);
-        } else {
-            card.addView((View)this.padTeamLine(true));
-            this.ui.gap(card, 12);
-            card.addView((View)this.padTeamLine(false));
-            if (this.detail != null && !this.detail.goals.isEmpty()) {
-                LinearLayout scorers = this.ui.goalScorersStrip(this.match, this.detail.goals);
-                if (scorers != null) {
-                    this.ui.gap(card, 10);
-                    card.addView(scorers);
-                }
-            }
-        }
-        LinearLayout quick = this.ui.row();
-        LinearLayout remind = this.buildRemindPill();
-        LinearLayout comp = this.buildCompetitionPill();
-        if (remind.getVisibility() == View.VISIBLE) {
-            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, -2, 1f);
-            if (comp != null) rp.setMarginEnd(this.ui.dp(8));
-            quick.addView(remind, rp);
-        }
-        if (comp != null) {
-            quick.addView(comp, new LinearLayout.LayoutParams(remind.getVisibility() == View.VISIBLE ? 0 : -1, -2, remind.getVisibility() == View.VISIBLE ? 1f : 0f));
-        }
-        if (quick.getChildCount() > 0) {
-            this.ui.gap(card, 14);
-            card.addView(quick);
-        }
-        WatchLinks.Link watch = this.watches.link(this.match);
-        if (watch != null) {
-            this.ui.gap(card, 10);
-            Ui.WatchRow row = this.ui.watchRow();
-            row.bind(watch, this.match.live(), this::openWatch);
-            card.addView((View)row);
-        }
-        return card;
-    }
-
-    private LinearLayout padTeamLine(boolean home) {
-        LinearLayout row = this.ui.row();
-        String name = home ? this.match.home : this.match.away;
-        String logo = home ? this.match.homeLogo : this.match.awayLogo;
-        String id = home ? this.match.homeId : this.match.awayId;
-        FrameLayout crest = new FrameLayout((Context)this);
-        crest.setBackground(this.ui.outlined(this.ui.tonal, this.ui.border, 14));
-        crest.addView((View)Logos.view(this.ui, logo, name, 36), (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(36.0f), this.ui.dp(36.0f), Gravity.CENTER));
-        boolean available = id != null && !id.isBlank();
-        crest.setFocusable(available);
-        crest.setClickable(available);
-        crest.setContentDescription(available ? displayText("View " + name + " schedule") : null);
-        crest.setOnClickListener(available ? v -> this.openTeam(home) : null);
-        row.addView((View)crest, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(48.0f), this.ui.dp(48.0f)));
-        String record = home ? this.match.homeRecord : this.match.awayRecord;
-        LinearLayout words = this.ui.column();
-        words.setPadding(this.ui.dp(12.0f), 0, this.ui.dp(8.0f), 0);
-        TextView team = this.ui.text(name, 17, this.ui.text, true);
-        team.setMaxLines(2);
-        team.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        words.addView((View)team);
-        if (record != null && !record.isBlank()) {
-            this.ui.gap(words, 2);
-            words.addView(Ui.singleLine(this.ui.text(record, 11, this.ui.dim, false)));
-        }
-        row.addView((View)words, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-        TextView score = Ui.singleLine(this.ui.display(this.match.hasScore() ? this.match.displayScore(home) : "—", 32, this.ui.scoreColor(this.match, home)));
-        score.setMinWidth(this.ui.scoreColumnWidth(32, this.match));
-        score.setGravity(Gravity.END);
-        score.setIncludeFontPadding(false);
-        row.addView((View)score);
-        row.setContentDescription((CharSequence)displayText(name + (this.match.hasScore() ? ", score " + this.match.displayScore(home) : ", score unavailable")));
-        return row;
-    }
-
-    private void padLeftHeading(String text) {
-        this.ui.gap(this.padLeftHost, 20);
-        this.padLeftHost.addView((View)this.ui.eyebrow(text, this.ui.muted));
-        this.ui.gap(this.padLeftHost, 9);
-    }
-
-    private LinearLayout padStatsCard(List<MatchDetail.Stat> stats, int limit) {
-        LinearLayout card = this.ui.column();
-        card.setBackground((Drawable)this.ui.panel());
-        card.setPadding(this.ui.dp(16.0f), this.ui.dp(14.0f), this.ui.dp(16.0f), this.ui.dp(14.0f));
-        LinearLayout names = this.ui.row();
-        TextView home = Ui.singleLine(this.ui.text(this.match.home, 12, this.ui.primary, true));
-        TextView away = Ui.singleLine(this.ui.text(this.match.away, 12, this.ui.info, true));
-        away.setGravity(Gravity.END);
-        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0, -2, 1.0f);
-        hp.setMarginEnd(this.ui.dp(8));
-        names.addView((View)home, (ViewGroup.LayoutParams)hp);
-        names.addView((View)away, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-        card.addView((View)names);
-        this.ui.gap(card, 8);
-        card.addView(this.ui.divider());
-        int count = Math.min(limit, stats.size());
-        for (int i = 0; i < count; ++i) {
-            MatchDetail.Stat s = stats.get(i);
-            card.addView(this.ui.statComparisonRow(this.statLabel(s.label()), s.home(), s.away()));
-            if (i < count - 1) card.addView(this.ui.divider());
-        }
-        return card;
-    }
-
-    private LinearLayout padFactsCard(Map<String, List<String>> facts) {
-        LinearLayout card = this.ui.column();
-        card.setBackground((Drawable)this.ui.panel());
-        card.setPadding(this.ui.dp(16.0f), this.ui.dp(10.0f), this.ui.dp(16.0f), this.ui.dp(10.0f));
-        int index = 0;
-        for (Map.Entry<String, List<String>> fact : facts.entrySet()) {
-            if (index++ > 0) {
-                card.addView(this.ui.divider());
-            }
-            LinearLayout row = this.ui.row();
-            row.setGravity(48);
-            row.setPadding(0, this.ui.dp(9.0f), 0, this.ui.dp(9.0f));
-            row.addView((View)this.ui.text(fact.getKey(), 10, this.ui.muted, false), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-            TextView value = this.ui.text(String.join("\n", new LinkedHashSet<>(fact.getValue())), 12, this.ui.text, false);
-            value.setLineSpacing((float)this.ui.dp(2.0f), 1.0f);
-            row.addView((View)value, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.35f));
-            card.addView((View)row);
-        }
-        return card;
-    }
-
-    private void rebuildPadBody(boolean preserve) {
-        if (this.scroll == null) {
-            return;
-        }
-        int y = preserve ? this.scroll.getScrollY() : 0;
-        this.body.removeAllViews();
-        this.status = null;
-        if (!this.error.isEmpty()) {
-            LinearLayout warning = this.panel();
-            warning.addView((View)this.ui.text("Update failed · " + this.error + (this.detail == null ? "" : "\nShowing the last saved data"), 12, this.ui.error, false));
-            this.ui.gap(warning, 10);
-            warning.addView((View)this.ui.button("Reload", false, () -> this.load(true)));
-            this.body.addView((View)warning);
-            this.ui.gap(this.body, 14);
-        }
-        if (!(this.detail == null || this.detail.warning.isBlank() || this.match.group.equals("CS2") && !this.tab.equals("overview"))) {
-            TextView note = this.ui.text(displayText(this.detail.warning), 12, this.ui.muted, false);
-            note.setLineSpacing((float)this.ui.dp(3.0f), 1.0f);
-            this.body.addView((View)note);
-            this.ui.gap(this.body, 16);
-        }
-        if (this.detail == null) {
-            this.empty(this.busy ? "Loading match data" : "Match details are unavailable", this.busy ? "Connecting to this match's source." : "Check your connection and reload. The match list keeps its last record.");
-        } else if (this.tab.equals("overview")) {
-            this.padOverview();
-        } else if (this.tab.equals("stats")) {
-            this.padStatistics();
-        } else if (this.tab.equals("events")) {
-            this.padEvents();
-        } else if (this.match.group.equals("足球")) {
-            new FootballLineupView(this.ui, this.detail, this.body).show(this.teamFilter, id -> {
-                this.teamFilter = id;
-                this.render(true);
-            });
-        } else if (this.match.group.equals("F1")) {
-            this.f1Drivers();
-        } else {
-            this.roster("lineup");
-        }
-        this.scroll.post(() -> this.scroll.scrollTo(0, y));
-        if (this.pendingScrollY >= 0 && this.detail != null) {
-            int restored = this.pendingScrollY;
-            this.pendingScrollY = -1;
-            this.scroll.post(() -> this.scroll.scrollTo(0, restored));
-        }
-    }
-
-    private void padOverview() {
-        LinearLayout left = this.ui.column();
-        LinearLayout right = this.ui.column();
-        if (!this.detail.stats.isEmpty()) {
-            this.headingInto(left, "Key stats");
-            left.addView((View)this.padStatsCard(this.detail.stats, 8));
-            this.ui.gap(left, 24);
-        }
-        if (this.tablesInto(right, "overview")) {
-            this.ui.gap(right, 22);
-        }
-        if (!this.detail.events.isEmpty()) {
-            this.headingInto(right, "Latest events");
-            LinearLayout card = this.panel();
-            for (int i = 0; i < Math.min(8, this.detail.events.size()); ++i) {
-                this.event(card, this.detail.events.get(i));
-            }
-            right.addView((View)card);
-            this.ui.gap(right, 24);
-        }
-        this.body.addView(this.ui.columns(left, right, 360, 24), new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    private void padStatistics() {
-        if (this.match.group.equals("F1")) {
-            this.roster("stats");
-            return;
-        }
-        boolean hasStats = !this.detail.stats.isEmpty();
-        boolean hasTables = this.detail.tables.stream().anyMatch(t -> t.tab.equals("stats"));
-        if (!hasStats && !hasTables) {
-            this.empty("Match statistics are not available", this.missing());
-            return;
-        }
-        if (hasStats && hasTables) {
-            LinearLayout left = this.ui.column(), right = this.ui.column();
-            this.headingInto(left, "Team comparison");
-            left.addView(this.padStatsCard(this.detail.stats, this.detail.stats.size()));
-            this.headingInto(right, "Players and splits");
-            this.tablesInto(right, "stats");
-            this.body.addView(this.ui.columns(left, right, 360, 24), new LinearLayout.LayoutParams(-1, -2));
-        } else if (hasStats) {
-            this.heading("Team comparison");
-            this.body.addView((View)this.padStatsCard(this.detail.stats, this.detail.stats.size()));
-        } else {
-            this.tablesInto(this.body, "stats");
-        }
-    }
-
-    private void padEvents() {
-        if (this.match.group.equals("CS2")) {
-            this.cs2Maps();
-            return;
-        }
-        boolean found = this.tablesInto(this.body, "events");
-        if (found) {
-            this.ui.gap(this.body, 22);
-        }
-        if (!this.detail.events.isEmpty()) {
-            this.heading(this.match.group.equals("足球") ? "Key events" : (this.match.group.equals("NFL") ? "Scoring plays" : "Play-by-play"));
-            LinearLayout card = this.panel();
-            for (int i = 0; i < Math.min(this.eventsLimit, this.detail.events.size()); ++i) this.event(card, this.detail.events.get(i));
-            this.body.addView(card);
-            if (this.detail.events.size() > this.eventsLimit) {
-                this.ui.gap(this.body, 12);
-                this.body.addView((View)this.ui.button("Load more events · " + (this.detail.events.size() - this.eventsLimit) + " remaining", false, () -> {
-                    this.eventsLimit += 50;
-                    this.render(true);
-                }));
-            }
-        } else if (!found) {
-            this.empty("No events are available", this.missing());
-        }
     }
 
     private void openUrl() {
@@ -1034,7 +600,7 @@ extends Activity {
         }
         // A result that arrived while paused was intentionally ignored; rebind the cached
         // destination before asking for another upgrade so the header cannot stay stale.
-        if (!this.pad && this.headerWatch != null) {
+        if (this.headerWatch != null) {
             WatchLinks.Link link = this.watches.link(this.match);
             this.headerWatch.bind(link, this.match.live(), this::openWatch);
             if (this.headerWatchGap != null) this.headerWatchGap.setVisibility(link != null ? View.VISIBLE : View.GONE);
@@ -1043,49 +609,12 @@ extends Activity {
             if (!this.active || this.isFinishing() || this.isDestroyed()) {
                 return;
             }
-            if (this.pad) {
-                this.render(true);
-            } else if (this.headerWatch != null) {
+            if (this.headerWatch != null) {
                 WatchLinks.Link link = this.watches.link(this.match);
                 this.headerWatch.bind(link, this.match.live(), this::openWatch);
                 if (this.headerWatchGap != null) this.headerWatchGap.setVisibility(link != null ? View.VISIBLE : View.GONE);
             }
         });
-    }
-
-    private void headingInto(LinearLayout into, String title) {
-        into.addView((View)this.ui.text(displayText(title), 15, this.ui.text, true));
-        this.ui.gap(into, 10);
-    }
-
-    private boolean tablesInto(LinearLayout into, String key) {
-        return this.tablesInto(into, key, 0);
-    }
-
-    private boolean tablesInto(LinearLayout into, String key, int widthDp) {
-        boolean found = false;
-        for (MatchDetail.Table t : this.detail.tables) {
-            if (!t.tab.equals(key)) continue;
-            this.headingInto(into, t.title);
-            int width = widthDp;
-            String scrollKey = key + "|" + t.title;
-            int scrollX = this.tableScroll.getOrDefault(scrollKey, 0);
-            into.addView(new DetailTableView(this.ui, false, true, false, width)
-                .simple(t, x -> {
-                    this.tableScroll.put(scrollKey, x);
-                    this.lastScroll = SystemClock.uptimeMillis();
-                }, scrollX), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-            this.ui.gap(into, 18);
-            found = true;
-        }
-        return found;
-    }
-
-    private View padRule() {
-        View line = new View((Context)this);
-        line.setBackgroundColor(this.ui.line);
-        line.setLayoutParams((ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(1.0f), -1));
-        return line;
     }
 
     private void buildChrome() {
@@ -1103,10 +632,6 @@ extends Activity {
         this.root.addView(this.pullRefresh, new LinearLayout.LayoutParams(-1, 0, 1f));
         this.buildScoreHeader();
         this.buildTabs();
-        this.body = this.ui.column();
-        this.body.setPadding(this.ui.dp(16.0f), this.ui.dp(8.0f), this.ui.dp(16.0f), this.ui.dp(24.0f));
-        this.content.addView((View)this.body);
-        this.status = null;
         this.chromeBuilt = true;
     }
 
@@ -1277,9 +802,14 @@ extends Activity {
             this.bindHeaderTeam(true);
             this.bindHeaderTeam(false);
         }
-        if (this.headerScorersHost != null) {
+        List<MatchDetail.Goal> goals = this.detail == null ? List.of() : this.detail.goals;
+        if (!goals.equals(this.headerGoals)
+            || !this.match.homeId.equals(this.headerGoalHome) || !this.match.awayId.equals(this.headerGoalAway)) {
+            this.headerGoals = goals;
+            this.headerGoalHome = this.match.homeId;
+            this.headerGoalAway = this.match.awayId;
             this.headerScorersHost.removeAllViews();
-            LinearLayout strip = this.detail == null ? null : this.ui.goalScorersStrip(this.match, this.detail.goals);
+            LinearLayout strip = this.ui.goalScorersStrip(this.match, goals);
             if (strip != null) {
                 this.ui.gap(this.headerScorersHost, 10);
                 this.headerScorersHost.addView(strip);
@@ -1326,14 +856,17 @@ extends Activity {
     }
 
     private void rebuildBody(boolean preserve) {
-        int y = preserve && this.scroll != null ? this.scroll.getScrollY() : 0;
+        int y = this.scroll.getScrollY();
+        if (!preserve) y = Math.min(y, this.tabStrip.getTop());
+        if (this.pendingScrollY >= 0 && this.detail != null) {
+            y = this.pendingScrollY;
+            this.pendingScrollY = -1;
+        }
         LinearLayout previous = this.body;
         this.body = this.ui.column();
         this.body.setPadding(this.ui.dp(16.0f), this.ui.dp(8.0f), this.ui.dp(16.0f), this.ui.dp(24.0f));
-        if (this.content != null) {
-            if (previous != null && previous.getParent() == this.content) this.content.removeView(previous);
-            this.content.addView((View)this.body);
-        }
+        if (previous != null) this.content.removeView(previous);
+        this.content.addView(this.body);
         this.status = null;
         if (!this.error.isEmpty()) {
             LinearLayout warning = this.panel();
@@ -1368,14 +901,11 @@ extends Activity {
         this.status = Ui.singleLine(this.ui.text(this.statusText(), 11, this.ui.dim, false));
         this.ui.gap(this.body, 14);
         this.body.addView((View)this.status);
-        if (this.scroll != null) {
-            this.scroll.post(() -> this.scroll.scrollTo(0, preserve ? y : 0));
-            if (this.pendingScrollY >= 0 && this.detail != null) {
-                int restored = this.pendingScrollY;
-                this.pendingScrollY = -1;
-                this.scroll.post(() -> this.scroll.scrollTo(0, restored));
-            }
-        }
+        int targetY = y;
+        LinearLayout renderedBody = this.body;
+        this.scroll.post(() -> {
+            if (renderedBody == this.body && this.active) this.scroll.scrollTo(0, targetY);
+        });
     }
 
     private String statusText() {
@@ -1463,14 +993,7 @@ extends Activity {
         LinearLayout track = this.ui.segmentedTrack();
         for (int i = 0; i < this.tabKeys.length; ++i) {
             String key = this.tabKeys[i];
-            TextView label = this.ui.tab(this.tabNames[i], this.tab.equals(key), () -> {
-                this.tab = key;
-                this.categoryFilter = "";
-                this.sortColumn = "";
-                this.metricsX = 0;
-                this.playerLimit = 16;
-                this.render(false);
-            });
+            TextView label = this.ui.tab(this.tabNames[i], this.tab.equals(key), () -> this.selectTab(key));
             label.setPadding(this.ui.dp(6), this.ui.dp(8), this.ui.dp(6), this.ui.dp(8));
             label.setMinWidth(0);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2, 1f);
@@ -1480,14 +1003,27 @@ extends Activity {
         }
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
         tp.setMargins(this.ui.dp(16), this.ui.dp(6), this.ui.dp(16), this.ui.dp(6));
-        this.content.addView(this.ui.scrollableSegments(track), tp);
+        this.tabStrip = this.ui.scrollableSegments(track);
+        this.content.addView(this.tabStrip, tp);
         this.updateTabs();
     }
 
+    private void selectTab(String key) {
+        if (this.tab.equals(key)) return;
+        this.tab = key;
+        this.categoryFilter = "";
+        this.sortColumn = "";
+        this.metricsX = 0;
+        this.playerLimit = 16;
+        this.pendingScrollY = -1;
+        this.handler.removeCallbacks(this.update);
+        this.render(false);
+        Ui.revealPage(this.body);
+    }
+
     private void updateTabs() {
-        if (this.tabLabels == null) {
-            return;
-        }
+        if (this.tab.equals(this.renderedTab)) return;
+        this.renderedTab = this.tab;
         for (int i = 0; i < this.tabLabels.length; ++i) {
             boolean on = this.tabKeys[i].equals(this.tab);
             this.ui.selectTab(this.tabLabels[i], on);
@@ -1602,10 +1138,7 @@ extends Activity {
         if (!this.tables("stats") && this.detail.stats.isEmpty()) {
             if (this.match.group.equals("CS2")) {
                 this.empty("Player data is grouped by overall and map", "Use the Players tab to compare K/D/A, ADR, KAST and source Rating.");
-                this.body.addView((View)this.ui.button("View player data", false, () -> {
-                    this.tab = "lineup";
-                    this.render(false);
-                }));
+                this.body.addView((View)this.ui.button("View player data", false, () -> this.selectTab("lineup")));
             } else {
                 this.empty("Match statistics are not available", this.missing());
             }

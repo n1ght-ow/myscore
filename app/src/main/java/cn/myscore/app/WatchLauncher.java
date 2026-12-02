@@ -6,7 +6,7 @@ import android.net.Uri;
 import android.os.SystemClock;
 import android.widget.Toast;
 
-/** Shared play action for list cards, the tablet pane, and match details. */
+/** Shared play action for list cards and match details. */
 final class WatchLauncher {
     private final Activity activity;
     private final WatchRepository watches;

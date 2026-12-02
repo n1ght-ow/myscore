@@ -3,8 +3,6 @@ package cn.myscore.app;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
-import android.content.pm.ActivityInfo;
-import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.os.Handler;
 import android.view.View;
@@ -20,9 +18,6 @@ final class SpaceReview {
         show(test,main,"five:cs2:csgo_mc_2399751","CS2","cs2","overview","cs2-overview");
         show(test,main,"five:cs2:csgo_mc_2399751","CS2","cs2","lineup","cs2-players");
         show(test,main,"five:cs2:csgo_mc_2399751","CS2","cs2","events","cs2-map");
-        if(Ui.isPad(main)){
-            show(test,main,"espn:nfl:401873012:401873012","NFL","nfl","lineup","nfl-players");
-        }
     }
     private static void show(Instrumentation test,Activity main,String id,String group,String league,String tab,String name)throws Exception{
         Match request=new Match();request.id=id;request.group=group;request.league=league;
@@ -34,12 +29,6 @@ final class SpaceReview {
         Activity detail=test.waitForMonitorWithTimeout(launch,10000);test.removeMonitor(launch);
         if(detail==null)throw new AssertionError("Detail screen starts for "+id);
         test.waitForIdleSync();
-        if(Ui.isPad(main)&&detail.getResources().getConfiguration().orientation!=Configuration.ORIENTATION_LANDSCAPE){
-            Instrumentation.ActivityMonitor rotation=test.addMonitor(DetailActivity.class.getName(),null,false);Activity current=detail;
-            test.runOnMainSync(()->current.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
-            Activity rotated=test.waitForMonitorWithTimeout(rotation,10000);test.removeMonitor(rotation);
-            if(rotated==null)throw new AssertionError("Detail recreates in landscape");detail=rotated;test.waitForIdleSync();
-        }
         Activity screen=detail;
         test.runOnMainSync(()->{try{
             // Freeze this review instance on its real cache, so refreshes cannot change screenshot geometry.

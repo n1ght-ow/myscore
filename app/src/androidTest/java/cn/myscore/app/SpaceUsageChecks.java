@@ -17,7 +17,7 @@ final class SpaceUsageChecks {
         int[] checks={0};
         test.runOnMainSync(()->{
             for(float scale:new float[]{1f,1.3f,2f})for(boolean dark:new boolean[]{true,false}){
-                Configuration config=new Configuration(context.getResources().getConfiguration());config.screenWidthDp=1219;config.smallestScreenWidthDp=813;config.fontScale=scale;
+                Configuration config=new Configuration(context.getResources().getConfiguration());config.screenWidthDp=1219;config.fontScale=scale;
                 Ui ui=new Ui(context.createConfigurationContext(config),dark);
                 MatchDetail.Table cs=new MatchDetail.Table("lineup","Map","选手","Rating","K","D","A","ADR","KAST");
                 cs.row("Long Player Name","1.27","19","13","7","124.9","93.3%");cs.row("Player","0.89","9","14","2","63.2","46.7%");
@@ -34,7 +34,7 @@ final class SpaceUsageChecks {
                 View packed=new DetailTableView(ui,false,true,false,1120,true).simple(nfl);layout(packed,ui.dp(747));
                 HorizontalScrollView metrics=packed.findViewWithTag("detail-metrics-scroll");LinearLayout cells=(LinearLayout)((LinearLayout)metrics.getChildAt(0)).getChildAt(0);
                 for(int i=0;i<cells.getChildCount();i++){require(cells.getChildAt(i).getWidth()<=ui.dp(100*scale),"NFL columns stay proportional to their values");checks[0]++;}
-                if(scale==1f){require(metrics.getChildAt(0).getWidth()<=metrics.getWidth(),"all normal-size passing columns fit in the tablet pane");checks[0]++;}
+                if(scale==1f){require(metrics.getChildAt(0).getWidth()<=metrics.getWidth(),"all normal-size passing columns fit in the measured pane");checks[0]++;}
                 inspect(packed);checks[0]++;
                 int[] actions={0};Ui.WatchRow watch=ui.watchRow();Match match=new Match();match.league="cs2";
                 watch.bind(WatchLinks.of(match),true,()->actions[0]++);layout(watch,ui.dp(360));

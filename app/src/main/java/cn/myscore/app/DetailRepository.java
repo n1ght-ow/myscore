@@ -68,7 +68,7 @@ final class DetailRepository {
     }
     private MatchDetail write(MatchDetail next) {
         synchronized(CACHE_LOCK) {
-            // A tablet pane and a full detail page may finish the same match out of order.
+            // Concurrent reads may finish the same match out of order.
             MatchDetail current=cached(next.match);
             if(current!=null&&current.fetched>next.fetched)return current;
             AtomicFile atomic=new AtomicFile(file(next.match));FileOutputStream out=null;

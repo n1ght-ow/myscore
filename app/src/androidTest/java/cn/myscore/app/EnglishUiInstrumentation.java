@@ -110,16 +110,27 @@ public final class EnglishUiInstrumentation extends Instrumentation {
         var navField = MainActivity.class.getDeclaredField("nav");
         navField.setAccessible(true);
         LiquidGlass.LensBar nav = (LiquidGlass.LensBar) navField.get(main);
+        var pagesField = MainActivity.class.getDeclaredField("pages");
+        pagesField.setAccessible(true);
+        PageCrossfade pages = (PageCrossfade) pagesField.get(main);
+        var outgoingField = PageCrossfade.class.getDeclaredField("outgoing");
+        outgoingField.setAccessible(true);
         runOnMainSync(() -> {
-            for (int target : new int[]{2, 0, 2, 0}) {
+            for (int target : new int[]{1, 2, 1, 0, 2, 0}) {
+                View previous = pages.getChildAt(0);
+                boolean fades = previous.isLaidOut() && android.animation.ValueAnimator.areAnimatorsEnabled();
                 check(nav.getChildAt(target).performClick(), "main tab responds to rapid selection");
                 check(nav.isAttachedToWindow(), "bottom navigation survives each page switch");
                 check(nav.getChildAt(target).isSelected(), "selected main tab matches the requested page");
                 check(nav.getChildAt(0).getContentDescription().equals("Scores")
+                    && nav.getChildAt(1).getContentDescription().equals("Standings")
                     && nav.getChildAt(2).getContentDescription().equals("Settings"), "navigation labels stay stable across selection");
-                View page = findRefreshSurface(main.getWindow().getDecorView());
-                check(page != null && (android.animation.ValueAnimator.areAnimatorsEnabled()
-                    ? page.getAlpha() < 1f : page.getAlpha() == 1f), "page transition follows the system animation setting");
+                check(pages.getChildCount() == 1 && pages.getChildAt(0) != previous,
+                    "all three destinations replace the page inside MainActivity");
+                check(findRefreshSurface(pages.getChildAt(0)) != null, "selected page exposes its refresh surface");
+                try {
+                    check(outgoingField.get(pages) == (fades ? previous : null), "page transition follows the system animation setting");
+                } catch (IllegalAccessException error) { throw new AssertionError(error); }
             }
         });
         check(navField.get(main) == nav, "switching pages keeps the original navigation view");

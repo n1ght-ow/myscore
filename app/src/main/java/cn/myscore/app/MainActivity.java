@@ -99,6 +99,15 @@ implements ScoreAdapter.Host {
     private Ui.Icon groupToggleIcon;
     private LocalDate headerDay;
     private FrameLayout stage;
+    private PageCrossfade pages;
+    private FrameLayout dockFilters;
+    private int dockBottom;
+    private static final int STANDINGS_TAB = 2;
+    private int standingsBackTab;
+    private Runnable unregisterStandingsBack;
+    private Bundle savedStandings;
+    private StandingsPage standings;
+    private String standingsSourceGroup;
     private ScrollView scroll;
     private ScoreList scoreList;
     private ScoreAdapter scoreAdapter;
@@ -204,6 +213,9 @@ implements ScoreAdapter.Host {
             this.group = state.getString("group", "全部");
             if (!CompetitionCapsule.isScoreFilter(this.group) || "足球".equals(this.group)) this.group = "全部";
             this.lens = state.getString("lens", ScoreFeedOrganizer.LENS_ALL);
+            this.savedStandings = state.getBundle("standings");
+            this.standingsSourceGroup = state.getString("standings_source_group");
+            this.standingsBackTab = state.getInt("standings_back_tab");
             this.pendingScorePosition = state.getInt("score_position", -1);
             if (state.containsKey("score_top")) {
                 this.pendingScoreTop = state.getInt("score_top");
@@ -230,12 +242,11 @@ implements ScoreAdapter.Host {
         this.root = this.ui.column();
         this.setContentView((View)this.root);
         this.root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int inset = this.ui.pageInset();
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets b = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                v.setPadding(b.left + inset, b.top, b.right + inset, b.bottom);
+                v.setPadding(b.left, b.top, b.right, b.bottom);
             } else {
-                v.setPadding(insets.getSystemWindowInsetLeft() + inset, insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight() + inset, insets.getSystemWindowInsetBottom());
+                v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             }
             return insets;
         });
@@ -282,6 +293,13 @@ implements ScoreAdapter.Host {
         b.putInt("offset", this.dayOffset);
         b.putString("group", this.group);
         b.putString("lens", this.lens);
+        if (this.standings != null) {
+            this.savedStandings = new Bundle();
+            this.standings.saveState(this.savedStandings);
+        }
+        b.putBundle("standings", this.savedStandings);
+        b.putString("standings_source_group", this.standingsSourceGroup);
+        b.putInt("standings_back_tab", this.standingsBackTab);
         View firstScoreRow = this.scoreList == null ? null : this.scoreList.getChildAt(0);
         boolean saveVisibleScore = firstScoreRow != null && this.pendingScorePosition < 0;
         b.putInt("score_position", saveVisibleScore ? this.scoreList.getFirstVisiblePosition() : this.pendingScorePosition);
@@ -343,7 +361,7 @@ implements ScoreAdapter.Host {
         super.onResume();
         this.active = true;
         if (this.nav != null) {
-            this.nav.setSelectedIndex(this.tab == 0 ? 0 : 2, false);
+            this.nav.setSelectedIndex(this.navigationIndex(), false);
         }
         this.closeNetworkWatch();
         this.networkWatch = Http.onNetworkChanged(() -> this.handler.post(() -> {
@@ -389,6 +407,8 @@ implements ScoreAdapter.Host {
 
     public void onDestroy() {
         this.active = false;
+        if (this.standings != null) this.standings.close();
+        if (this.unregisterStandingsBack != null) this.unregisterStandingsBack.run();
         this.getSharedPreferences("calendar-links", 0).unregisterOnSharedPreferenceChangeListener(this.calendarListener);
         this.getSharedPreferences(CalendarCloudSync.STORE, 0).unregisterOnSharedPreferenceChangeListener(this.cloudListener);
         Sheet.dismissAll(this);
@@ -413,6 +433,7 @@ implements ScoreAdapter.Host {
     }
 
     private void load(boolean force) {
+        if (this.tab == STANDINGS_TAB) return;
         // Settings uses the source loader on a manual pull, without starting its own polling cycle.
         boolean settingsRefresh = this.tab == 1;
         if (!this.active || (settingsRefresh && (this.pullRefresh == null || !this.pullRefresh.isRefreshing()))) {
@@ -543,22 +564,23 @@ implements ScoreAdapter.Host {
         if (inPlace) {
             this.scoreList.stopScrollForSelection();
             this.pendingScorePosition = -1;
-        } else if (nextTab == 1 && this.scoreList != null && this.pendingScorePosition < 0) {
+        } else if (nextTab != 0 && this.scoreList != null && this.pendingScorePosition < 0) {
             View first = this.scoreList.getChildAt(0);
             if (first != null) {
                 this.pendingScorePosition = this.scoreList.getFirstVisiblePosition();
                 this.pendingScoreTop = first.getTop();
             }
         }
+        if (nextTab == STANDINGS_TAB) this.standingsBackTab = this.tab;
         this.tab = nextTab;
         this.group = nextGroup;
         this.dayOffset = offset;
         this.lastScoreScroll = 0L;
-        if (this.tab == 1) {
+        if (this.tab != 0) {
             this.selectionLoading = false;
-            this.refreshSubscribed();
+            if (this.tab == 1) this.refreshSubscribed();
             this.render(false);
-            this.syncSubscriptions(false);
+            if (this.tab == 1) this.syncSubscriptions(false);
             return;
         }
         this.selectionLoading = true;
@@ -808,6 +830,7 @@ implements ScoreAdapter.Host {
         if (this.isFinishing() || this.isDestroyed()) {
             return;
         }
+        if (preserve && this.tab == STANDINGS_TAB) return;
         if (preserve && this.tab == 0 && this.scoreList != null) {
             if (this.scoreList.isInteracting() || SystemClock.uptimeMillis() - this.lastScoreScroll < 250L) {
                 this.handler.removeCallbacks(this.renderSoon);
@@ -835,15 +858,15 @@ implements ScoreAdapter.Host {
             return;
         }
         boolean scores = this.tab == 0;
-        boolean switching = this.stage != null;
-        if (switching) {
-            this.stage.removeView(this.pullRefresh);
-        } else {
+        if (this.stage == null) {
             this.stage = new FrameLayout(this);
             this.stage.setClipChildren(false);
             this.stage.setClipToPadding(false);
             this.root.addView(this.stage, new LinearLayout.LayoutParams(-1, 0, 1f));
+            this.pages = new PageCrossfade(this);
+            this.stage.addView(this.pages, new FrameLayout.LayoutParams(-1, -1));
         }
+        this.pullRefresh = null;
         this.scoreList = null;
         this.scoreAdapter = null;
         this.body = null;
@@ -860,6 +883,20 @@ implements ScoreAdapter.Host {
         this.dateLensBar = null;
         this.dateRailDates = List.of();
         this.headerDay = null;
+        if (this.tab == STANDINGS_TAB) {
+            String sport = CompetitionCapsule.standingsFor(this.group);
+            if (this.standings == null) {
+                this.standings = new StandingsPage(this, this.ui, sport, this.savedStandings);
+                this.savedStandings = null;
+            } else if (!this.group.equals(this.standingsSourceGroup)) {
+                this.standings.selectSport(sport, true);
+            }
+            this.standingsSourceGroup = this.group;
+            this.standings.refreshIfStale();
+            this.pages.show(this.standings.view());
+            this.navigation(this.standings.scrollView(), this.standings.filters());
+            return;
+        }
         if (scores) {
             this.scoreList = new ScoreList((Context)this);
             this.scoreList.setClipToPadding(false);
@@ -892,9 +929,14 @@ implements ScoreAdapter.Host {
             this.settings();
             this.renderedSettings = this.settingsKey();
         }
-        this.stage.addView(this.pullRefresh, 0, new FrameLayout.LayoutParams(-1, -1));
-        this.navigation();
-        if (switching) Ui.revealPage(this.pullRefresh);
+        FrameLayout page = new FrameLayout(this);
+        page.setBackgroundColor(this.ui.scheduleBackground);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, -1);
+        int inset = this.ui.pageInset();
+        params.setMargins(inset, 0, inset, 0);
+        page.addView(this.pullRefresh, params);
+        this.pages.show(page);
+        this.navigation(scores ? this.scoreList : this.scroll, scores ? this.scoreFilters : null);
     }
 
     private void pageRefresh(View scrolling, String label) {
@@ -1263,13 +1305,11 @@ implements ScoreAdapter.Host {
         this.select(0, this.group, offset);
     }
 
-    private void matchDetail(Match m) {
-        this.startActivity(new Intent((Context)this, DetailActivity.class).putExtra("match", m.json().toString()));
-    }
-
     @Override
+    @SuppressWarnings("deprecation")
     public void openMatch(Match match) {
-        this.matchDetail(match);
+        this.startActivity(new Intent(this, DetailActivity.class).putExtra("match", match.json().toString()));
+        this.overridePendingTransition(R.anim.page_enter, R.anim.page_hold);
     }
 
     @Override
@@ -1857,30 +1897,77 @@ implements ScoreAdapter.Host {
         Sheet.message(this, "Data sources & connection", content.toString());
     }
 
-    private void navigation() {
-        boolean scores = this.tab == 0;
-        int index = scores ? 0 : 2;
-        View backdrop = scores ? this.scoreList : this.scroll;
-        if (this.nav == null) {
-            this.nav = this.ui.bottomNavBar(index, target -> {
-                if (target == 1) this.openStandings();
-                else this.select(target == 0 ? 0 : 1, this.group, this.dayOffset);
-            });
-            this.scoreFilters = new CompetitionCapsule(this.ui, true, filter -> this.select(0, filter, this.dayOffset));
-            this.ui.placeBottomNavigation(this.stage, backdrop, this.nav, this.scoreFilters, bottom -> {
-                View content = this.tab == 0 ? this.scoreList : this.body;
-                content.setPadding(content.getPaddingLeft(), content.getPaddingTop(), content.getPaddingRight(), bottom);
-            });
-        }
-        this.nav.setBackdropSource(backdrop, this.nav, this.ui.scheduleBackground);
-        this.nav.setSelectedIndex(index, true);
-        this.scoreFilters.setVisibility(scores ? View.VISIBLE : View.GONE);
-        this.scoreFilters.setBackdropSource(scores ? backdrop : null, this.ui.scheduleBackground);
-        if (scores) this.scoreFilters.select(this.group, false);
+    private int navigationIndex() {
+        return this.tab == STANDINGS_TAB ? 1 : this.tab == 1 ? 2 : 0;
     }
 
-    private void openStandings() {
-        this.startActivity(new Intent(this, StandingsActivity.class).putExtra("group", this.group));
+    private void navigation(View backdrop, CompetitionCapsule filters) {
+        int index = this.navigationIndex();
+        if (this.nav == null) {
+            this.nav = this.ui.bottomNavBar(index, target -> {
+                this.select(target == 1 ? STANDINGS_TAB : target == 2 ? 1 : 0, this.group, this.dayOffset);
+            });
+            this.scoreFilters = new CompetitionCapsule(this.ui, true, filter -> this.select(0, filter, this.dayOffset));
+            this.dockFilters = new FrameLayout(this);
+            this.dockFilters.addView(this.scoreFilters, new FrameLayout.LayoutParams(-1, -2));
+            this.ui.placeBottomNavigation(this.stage, this.nav, this.dockFilters, bottom -> {
+                this.dockBottom = bottom;
+                this.reserveDockSpace(bottom);
+            });
+            if (this.tab == 0) filters = this.scoreFilters;
+        }
+        this.scoreFilters.setVisibility(filters == this.scoreFilters ? View.VISIBLE : View.GONE);
+        this.scoreFilters.setBackdropSource(filters == this.scoreFilters ? backdrop : null, this.ui.scheduleBackground);
+        if (this.standings != null) {
+            CompetitionCapsule standingsFilters = this.standings.filters();
+            if (standingsFilters.getParent() == null) {
+                this.dockFilters.addView(standingsFilters, new FrameLayout.LayoutParams(-1, -2));
+            }
+            standingsFilters.setVisibility(filters == standingsFilters ? View.VISIBLE : View.GONE);
+        }
+        this.dockFilters.setVisibility(filters == null ? View.GONE : View.VISIBLE);
+        this.nav.setBackdropSource(backdrop, this.nav, this.ui.scheduleBackground);
+        this.nav.setSelectedIndex(index, true);
+        if (this.tab == 0) this.scoreFilters.select(this.group, false);
+        if (this.dockBottom > 0) this.reserveDockSpace(this.dockBottom);
+        this.updateBackNavigation();
+    }
+
+    private void reserveDockSpace(int bottom) {
+        if (this.tab == STANDINGS_TAB) {
+            this.standings.reserveBottom(bottom);
+        } else {
+            View content = this.tab == 0 ? this.scoreList : this.body;
+            if (content.getPaddingBottom() != bottom) {
+                content.setPadding(content.getPaddingLeft(), content.getPaddingTop(), content.getPaddingRight(), bottom);
+            }
+        }
+    }
+
+    private void updateBackNavigation() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        if (this.tab == STANDINGS_TAB && this.unregisterStandingsBack == null) {
+            android.window.OnBackInvokedDispatcher dispatcher = this.getOnBackInvokedDispatcher();
+            android.window.OnBackInvokedCallback callback = this::backFromStandings;
+            dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            this.unregisterStandingsBack = () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+        } else if (this.tab != STANDINGS_TAB && this.unregisterStandingsBack != null) {
+            this.unregisterStandingsBack.run();
+            this.unregisterStandingsBack = null;
+        }
+    }
+
+    private void backFromStandings() {
+        this.select(this.standingsBackTab, this.group, this.dayOffset);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (this.tab == STANDINGS_TAB) {
+            this.backFromStandings();
+        } else {
+            super.onBackPressed();
+        }
     }
 
     private void message(String title, String text) {

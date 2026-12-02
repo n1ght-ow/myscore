@@ -53,28 +53,26 @@ public final class StandingsInstrumentation extends Instrumentation {
             settings.edit().putString("theme", theme).commit();
             Activity home = startActivitySync(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             if (cs2Only) chooseCs2OnHome(home);
-            ActivityMonitor monitor = addMonitor(StandingsActivity.class.getName(), null, false);
-            try {
-                click(home, "Standings");
-                activity = waitForMonitorWithTimeout(monitor, 5000);
-            } finally { removeMonitor(monitor); }
-            check(activity != null, "ranking destination opens from home");
-            if (cs2Only) check(selected("CS2"), "CS2 opens directly from its home filter");
-            List<String> sports = cs2Only ? List.of("CS2") : List.of("Premier League", "Champions League", "FA Cup", "Carabao Cup", "NBA", "NFL", "F1", "CS2");
+            click(home, "Standings");
+            activity = home;
+            check(selected("Standings"), "ranking destination opens inside home");
+            if (cs2Only) check(selected("Counter-Strike 2"), "CS2 opens directly from its home filter");
+            List<String> sports = cs2Only ? List.of("Counter-Strike 2")
+                : List.of("Premier League", "Champions League", "FA Cup", "Carabao Cup", "NBA", "NFL", "Formula 1", "Counter-Strike 2");
             for (String label : sports) {
                 click(activity, label);
                 waitForData(label);
                 inspect();
                 capture(label);
                 if (label.equals("Premier League")) openLeagueTeam();
-                String other = switch (label) { case "NBA" -> "West"; case "NFL" -> "NFC"; case "F1" -> "Constructors"; default -> ""; };
+                String other = switch (label) { case "NBA" -> "West"; case "NFL" -> "NFC"; case "Formula 1" -> "Constructors"; default -> ""; };
                 if (!other.isEmpty() && !existsTag("adaptive-columns")) {
                     click(activity, other);
                     inspect();
                     capture(other);
                 }
                 if (label.equals("FA Cup") || label.equals("Carabao Cup")) cycleCup(label);
-                if (label.equals("CS2")) inspectCs2();
+                if (label.equals("Counter-Strike 2")) inspectCs2();
             }
             sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             awaitHome(home);
@@ -118,9 +116,9 @@ public final class StandingsInstrumentation extends Instrumentation {
     }
 
     private void refreshStandings() throws ReflectiveOperationException {
-        var field = StandingsActivity.class.getDeclaredField("scroll");
+        var field = MainActivity.class.getDeclaredField("standings");
         field.setAccessible(true);
-        View scroll = (View) field.get(activity);
+        View scroll = ((StandingsPage) field.get(activity)).scrollView();
         runOnMainSync(() -> {
             for (var action : scroll.createAccessibilityNodeInfo().getActionList()) {
                 if ("Refresh standings".equals(action.getLabel())) {
@@ -143,7 +141,7 @@ public final class StandingsInstrumentation extends Instrumentation {
 
     private void chooseCs2OnHome(Activity home) {
         runOnMainSync(() -> {
-            View item = find(home.getWindow().getDecorView(), "CS2", false);
+            View item = find(home.getWindow().getDecorView(), "Counter-Strike 2", false);
             while (item != null && !item.isClickable() && item.getParent() instanceof View parent) item = parent;
             check(item != null && item.performClick(), "select CS2 home filter");
         });
@@ -172,9 +170,13 @@ public final class StandingsInstrumentation extends Instrumentation {
             View root = activity.getWindow().getDecorView();
             LinearLayout table = root.findViewWithTag("standings-table");
             LinearLayout names = (LinearLayout)table.getChildAt(0);
-            check(names.getChildCount() > 1 && names.getChildCount() <= 31, "VRS renders at most 30 teams per page");
-            ViewGroup row = (ViewGroup)names.getChildAt(1);
-            check(rank.contentEquals(((TextView)row.getChildAt(0)).getText()), "first rank is " + rank);
+            List<String> rows = new ArrayList<>();
+            for (int i = 1; i < names.getChildCount(); i++) {
+                CharSequence description = names.getChildAt(i).getContentDescription();
+                if (description != null) rows.add(description.toString());
+            }
+            check(!rows.isEmpty() && rows.size() <= 30, "VRS renders at most 30 teams per page");
+            check(rows.get(0).startsWith("Rank " + rank + ", "), "first rank is " + rank);
         });
     }
 
@@ -190,9 +192,13 @@ public final class StandingsInstrumentation extends Instrumentation {
     private void waitForData(String label) {
         long deadline = SystemClock.uptimeMillis() + 60_000;
         while (SystemClock.uptimeMillis() < deadline) {
-            if (existsTag("standings-table") || existsTag("standings-round")) return;
+            if (existsTag("standings-table") || existsTag("standings-round")) {
+                SystemClock.sleep(260);
+                waitForIdleSync();
+                return;
+            }
             boolean[] failed = new boolean[1];
-            runOnMainSync(() -> failed[0] = find(activity.getWindow().getDecorView(), "暂时无法获取赛事数据，请刷新重试", false) != null);
+            runOnMainSync(() -> failed[0] = find(activity.getWindow().getDecorView(), "Unable to load standings. Pull down to try again.", false) != null);
             if (failed[0]) break;
             SystemClock.sleep(150);
         }
@@ -248,7 +254,7 @@ public final class StandingsInstrumentation extends Instrumentation {
             runOnMainSync(() -> returned[0] = home.hasWindowFocus() && home.getWindow().getDecorView().isShown());
             if (!returned[0]) SystemClock.sleep(50);
         }
-        check(returned[0], "back returns to original home");
+        check(returned[0] && selected("Scores"), "back returns to the Scores tab in the original home");
     }
 
     private void cycleCup(String label) {
@@ -295,6 +301,7 @@ public final class StandingsInstrumentation extends Instrumentation {
     }
 
     private static View find(View view, String label, boolean clickable) {
+        if (view.getVisibility() != View.VISIBLE) return null;
         if ((!clickable || view.isClickable()) && ((view instanceof TextView text && label.contentEquals(text.getText()))
             || label.equals(view.getContentDescription()))) return view;
         if (view instanceof ViewGroup group) for (int index = 0; index < group.getChildCount(); index++) {

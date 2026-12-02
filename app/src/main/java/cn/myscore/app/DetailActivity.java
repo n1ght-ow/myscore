@@ -179,6 +179,10 @@ extends Activity {
         if (this.match.group.equals("F1") && this.tab.equals("events")) {
             this.tab = "overview";
         }
+        if (Build.VERSION.SDK_INT >= 34) {
+            this.overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, R.anim.page_enter, R.anim.page_hold);
+            this.overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, R.anim.page_hold, R.anim.page_exit);
+        }
         this.repository = new DetailRepository((Context)this);
         this.calendarSync = new CalendarSync((Context)this);
         this.getSharedPreferences("calendar-links", 0).registerOnSharedPreferenceChangeListener(this.calendarListener);

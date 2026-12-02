@@ -710,10 +710,8 @@ final class Ui {
     }
 
     /** Centers both glass capsules and reserves their measured height at the end of scrolling content. */
-    void placeBottomNavigation(FrameLayout host, View backdrop, LiquidGlass.LensBar navigation,
-                               CompetitionCapsule filters, java.util.function.IntConsumer reserve) {
-        navigation.setBackdropSource(backdrop, navigation, scheduleBackground);
-        if (filters != null) filters.setBackdropSource(backdrop, scheduleBackground);
+    void placeBottomNavigation(FrameLayout host, LiquidGlass.LensBar navigation,
+                               View filters, java.util.function.IntConsumer reserve) {
         LinearLayout dock = new LinearLayout(c) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 int available = MeasureSpec.getSize(widthSpec);

@@ -299,8 +299,14 @@ final class StandingsBoard {
             row.addView(crest, slot);
         }
         LinearLayout words = ui.column();
-        TextView title = Ui.singleLine(ui.text(shownName, header ? 11 : 14, header ? ui.muted : ui.text, true));
-        if (header) title.setAccessibilityHeading(true);
+        TextView title = ui.text(shownName, header ? 11 : 14, header ? ui.muted : ui.text, true);
+        if (header) {
+            Ui.singleLine(title);
+            title.setAccessibilityHeading(true);
+        } else {
+            title.setMaxLines(2);
+            title.setEllipsize(null);
+        }
         words.addView(title);
         if (!subtitle.isBlank()) words.addView(Ui.singleLine(ui.text(StandingsEnglish.text(subtitle), 11, ui.muted, false)));
         row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));

@@ -1,0 +1,465 @@
+package cn.myscore.app;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.IntConsumer;
+import java.util.stream.Collectors;
+
+final class StandingsPage {
+    private static final String[] SPORTS = {"epl", "ucl", "fa", "efl", "nba", "nfl", "f1", "cs2"};
+    private static final int CS2_PAGE_SIZE = 30;
+
+    static String competitionLinkLabel(String competition) {
+        if ("fa".equals(competition) || "efl".equals(competition)) return "Current cup rounds";
+        if ("cs2".equals(competition)) return "Valve rankings";
+        for (String sport : SPORTS) {
+            if (sport.equals(competition)) return "Current standings";
+        }
+        return "";
+    }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newFixedThreadPool(2);
+    private Bundle selections = new Bundle();
+    private final Activity activity;
+    private final Ui ui;
+    private final StandingsBoard board;
+    private final FrameLayout page;
+    private LinearLayout shell, reading, content;
+    private CompetitionCapsule sportFilters;
+    private TextView info;
+    private PullRefreshLayout pullRefresh;
+    private ScrollView scroll;
+    private String selected;
+    private final StandingsStore store;
+    private StandingsStore.Snapshot shown;
+    private Future<?> request;
+    private int generation;
+    private int restoredPosition;
+    private boolean failed, wide;
+
+    StandingsPage(Activity activity, Ui ui, String initial, Bundle saved) {
+        this.activity = activity;
+        this.ui = ui;
+        board = new StandingsBoard(ui);
+        store = new StandingsStore(activity.getCacheDir());
+        page = new FrameLayout(activity);
+        page.setBackgroundColor(ui.scheduleBackground);
+        if (saved != null) {
+            initial = saved.getString("sport", initial);
+            Bundle savedScopes = saved.getBundle("scopes");
+            if (savedScopes != null) selections = savedScopes;
+            restoredPosition = saved.getInt("scroll");
+        }
+        build();
+        selectSport(competitionLinkLabel(initial).isBlank() ? SPORTS[0] : initial, false);
+    }
+
+    View view() { return page; }
+    ScrollView scrollView() { return scroll; }
+    CompetitionCapsule filters() { return sportFilters; }
+
+    void reserveBottom(int bottom) {
+        if (reading.getPaddingBottom() != bottom) {
+            reading.setPaddingRelative(reading.getPaddingStart(), reading.getPaddingTop(), reading.getPaddingEnd(), bottom);
+        }
+    }
+
+    private void build() {
+        shell = new LinearLayout(activity) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = Math.min(MeasureSpec.getSize(widthSpec), ui.dp("f1".equals(selected) ? 824 : comparison() ? 944 : 560));
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
+            }
+        };
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setClipToPadding(false);
+        page.addView(shell, new FrameLayout.LayoutParams(-1, -1, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+
+        scroll = new ScrollView(activity);
+        scroll.setClipChildren(false);
+        scroll.setClipToPadding(false);
+        reading = ui.column();
+        reading.setClipChildren(false);
+        reading.setClipToPadding(false);
+        reading.setPaddingRelative(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(152));
+        info = ui.text("", 11, ui.dim, false);
+        info.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        content = ui.column();
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
+        reading.addView(content, new LinearLayout.LayoutParams(-1, -2));
+        scroll.addView(reading, new ScrollView.LayoutParams(-1, -2));
+        pullRefresh = new PullRefreshLayout(ui, scroll, "Refresh standings", () -> load(true));
+        shell.addView(pullRefresh, new LinearLayout.LayoutParams(-1, 0, 1));
+        content.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            boolean next = comparison() && right - left >= ui.dp(740 * Math.max(1, activity.getResources().getConfiguration().fontScale));
+            if (next != wide) {
+                wide = next;
+                main.post(() -> { if (!activity.isDestroyed() && !activity.isFinishing()) render(false); });
+            }
+        });
+
+        sportFilters = new CompetitionCapsule(ui, false, sport -> selectSport(sport, true));
+        sportFilters.setBackdropSource(scroll, ui.scheduleBackground);
+    }
+
+    private FrameLayout action(String icon, String label, Runnable listener) {
+        FrameLayout button = new FrameLayout(activity);
+        button.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        FrameLayout circle = new FrameLayout(activity);
+        circle.setBackground(ui.glassIconBg(Ui.PILL_RADIUS));
+        circle.addView(new Ui.Icon(activity, icon, ui.text), new FrameLayout.LayoutParams(ui.dp(19), ui.dp(19), Gravity.CENTER));
+        button.addView(circle, new FrameLayout.LayoutParams(ui.dp(40), ui.dp(40), Gravity.CENTER));
+        LiquidGlass.attachPress(button, true);
+        button.setFocusable(true);
+        button.setContentDescription(label);
+        button.setTooltipText(label);
+        button.setOnClickListener(view -> listener.run());
+        return button;
+    }
+
+    private HorizontalScrollView tabs(List<String> labels, int selectedIndex, IntConsumer select) {
+        HorizontalScrollView strip = new HorizontalScrollView(activity);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.setClipChildren(false);
+        strip.setClipToPadding(false);
+        strip.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        LiquidGlass.LensBar row = ui.segmentedTrack();
+        for (int index = 0; index < labels.size(); index++) {
+            int item = index;
+            TextView tab = ui.tab(labels.get(index), index == selectedIndex, () -> select.accept(item));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            if (index > 0) lp.setMarginStart(ui.dp(4));
+            row.addView(tab, lp);
+            if (index == selectedIndex) reveal(tab);
+        }
+        row.setSelectedIndex(selectedIndex, false);
+        row.setOnSelect(select::accept);
+        strip.addView(row, new HorizontalScrollView.LayoutParams(-2, -2));
+        return strip;
+    }
+
+    private void reveal(View view) {
+        view.post(() -> {
+            Rect bounds = new Rect();
+            view.getDrawingRect(bounds);
+            view.requestRectangleOnScreen(bounds, true);
+        });
+    }
+
+    private boolean comparison() { return "nba".equals(selected) || "nfl".equals(selected) || "f1".equals(selected); }
+
+    void selectSport(String sport, boolean resetScroll) {
+        if (sport.equals(selected)) return;
+        cancelRequest();
+        selected = sport;
+        long now = System.currentTimeMillis();
+        shown = store.hot(sport, now);
+        failed = false;
+        sportFilters.select(sport, resetScroll);
+        shell.requestLayout();
+        refreshIfStale();
+        render(resetScroll);
+        if (resetScroll) Ui.revealPage(content);
+    }
+
+    void refreshIfStale() {
+        if (shown == null || !shown.fresh(System.currentTimeMillis())) load(false);
+    }
+
+    private void cancelRequest() {
+        generation++;
+        if (request != null) request.cancel(true);
+        request = null;
+        pullRefresh.finishRefresh();
+    }
+
+    private void load(boolean force) {
+        if (request != null) return;
+        failed = false;
+        Competition sport = Competition.find(selected);
+        int token = ++generation;
+        request = worker.submit(() -> {
+            try {
+                if (!force) {
+                    long now = System.currentTimeMillis();
+                    StandingsStore.Snapshot cached = store.read(sport.id, now);
+                    if (cached != null) {
+                        if (cached.fresh(now)) {
+                            main.post(() -> complete(token, cached));
+                            return;
+                        }
+                        main.post(() -> showCached(token, cached));
+                    }
+                }
+                if (Thread.currentThread().isInterrupted()) return;
+                Standings data = switch (sport.id) {
+                    case "fa", "efl" -> CupStandings.load(sport);
+                    case "f1" -> F1Standings.load();
+                    case "cs2" -> Cs2Standings.load();
+                    default -> LeagueStandings.load(sport);
+                };
+                if (Thread.currentThread().isInterrupted()) return;
+                StandingsStore.Snapshot latest = new StandingsStore.Snapshot(data, System.currentTimeMillis());
+                main.post(() -> complete(token, latest));
+                store.write(sport.id, latest);
+            } catch (Exception error) {
+                main.post(() -> complete(token, null));
+            }
+        });
+        updateInfo();
+    }
+
+    private void showCached(int token, StandingsStore.Snapshot cached) {
+        if (activity.isDestroyed() || activity.isFinishing() || token != generation || shown != null) return;
+        shown = cached;
+        render(false);
+    }
+
+    private void complete(int token, StandingsStore.Snapshot received) {
+        if (activity.isDestroyed() || activity.isFinishing() || token != generation) return;
+        request = null;
+        pullRefresh.finishRefresh();
+        failed = received == null;
+        if (failed) { updateInfo(); return; }
+        Standings previous = shown == null ? null : shown.data();
+        shown = received;
+        if (received.data().equals(previous)) updateInfo();
+        else render(false);
+    }
+
+    private void updateInfo() {
+        boolean busy = request != null;
+        info.setTextColor(failed ? ui.error : ui.muted);
+        if (shown == null) {
+            info.setText(failed ? "Unable to load standings. Pull down to try again." : "Loading standings...");
+            return;
+        }
+        List<String> details = new ArrayList<>();
+        String season = StandingsEnglish.text(shown.data().season());
+        String source = StandingsEnglish.text(shown.data().source());
+        String retrieved = StandingsEnglish.retrieved(shown.fetched());
+        if (!season.isBlank()) details.add(season);
+        if (!source.isBlank()) details.add(source);
+        if (!retrieved.isBlank()) details.add("Retrieved " + retrieved);
+        if (busy) details.add("Updating");
+        if (failed) details.add("Refresh failed. Showing previous data.");
+        info.setText(String.join(" · ", details));
+    }
+
+    private void render(boolean resetScroll) {
+        int position = resetScroll ? 0 : scroll.getScrollY();
+        updateInfo();
+        content.removeAllViews();
+        if (resetScroll) restoredPosition = 0;
+        if (selected.equals("cs2")) {
+            int accent = ui.sportAccent("cs2", "CS2");
+            LinearLayout banner = ui.row();
+            banner.setPadding(ui.dp(16), ui.dp(14), ui.dp(14), ui.dp(14));
+            ui.clickableDrawable(banner, ui.heroPanel(accent), Ui.CARD_RADIUS + 2);
+            banner.setFocusable(true);
+            banner.setOnClickListener(v -> activity.startActivity(new Intent(activity, Cs2EventActivity.class)));
+            banner.addView(ui.iconBadge("bracket", accent, Ui.alpha(accent, ui.dark ? 45 : 30), 42, 20));
+            LinearLayout words = ui.column();
+            words.addView(Ui.singleLine(ui.text("CS2 Tournaments & Brackets", 15, ui.text, true)));
+            ui.gap(words, 2);
+            words.addView(Ui.singleLine(ui.text("Active Swiss stages, playoffs & matchups", 12, ui.muted, false)));
+            LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, -2, 1f);
+            wp.setMarginStart(ui.dp(12));
+            wp.setMarginEnd(ui.dp(8));
+            banner.addView(words, wp);
+            banner.addView(new Ui.Icon(activity, "chevron", ui.muted), new LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)));
+            content.addView(banner, new LinearLayout.LayoutParams(-1, -2));
+            ui.gap(content, 14);
+        }
+        if (shown == null) {
+            addStatus();
+            return;
+        }
+        Standings data = shown.data();
+        if (selected.equals("fa") || selected.equals("efl")) renderCup(data.rounds());
+        else if (selected.equals("cs2")) renderCs2(data.sections());
+        else renderRankings(StandingsBoard.panels(selected, data.sections()));
+        if (restoredPosition > 0) {
+            position = restoredPosition;
+            restoredPosition = 0;
+        }
+        int target = position;
+        int token = generation;
+        scroll.post(() -> { if (token == generation) scroll.scrollTo(0, target); });
+    }
+
+    private void renderCup(List<Standings.Round> rounds) {
+        if (rounds.isEmpty()) {
+            addStatus();
+            empty("No cup rounds published yet.");
+            return;
+        }
+        List<String> labels = rounds.stream().map(Standings.Round::label).collect(Collectors.toList());
+        int index = choose(labels, initialRound(rounds));
+        if (rounds.size() > 1) {
+            addScopes(labels, labels.stream().map(StandingsEnglish::text).collect(Collectors.toList()), index);
+        }
+        addStatus();
+        Standings.Round round = rounds.get(index);
+        if (rounds.size() == 1 && !round.label().isBlank()) {
+            TextView heading = ui.text(StandingsEnglish.text(round.label()), 16, ui.text, true);
+            heading.setAccessibilityHeading(true);
+            content.addView(heading);
+            ui.gap(content, 8);
+        }
+        if (round.ties().isEmpty()) empty("No matches published for this round.");
+        else content.addView(board.round(round), new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    static int initialRound(List<Standings.Round> rounds) {
+        for (int index = rounds.size() - 1; index >= 0; index--) if (rounds.get(index).started()) return index;
+        return 0;
+    }
+
+    private void renderCs2(List<Standings.Section> sections) {
+        if (sections.isEmpty()) {
+            addStatus();
+            empty("No standings published yet.");
+            return;
+        }
+        List<String> labels = sections.stream().map(Standings.Section::title).collect(Collectors.toList());
+        int index = choose(labels, 0);
+        if (sections.size() > 1) {
+            addScopes(labels, labels.stream().map(StandingsEnglish::text).collect(Collectors.toList()), index);
+        }
+        addStatus();
+        Standings.Section region = sections.get(index);
+        int pages = Math.max(1, (region.rows().size() + CS2_PAGE_SIZE - 1) / CS2_PAGE_SIZE);
+        String pageKey = "cs2.page." + region.title();
+        int page = Math.min(selections.getInt(pageKey), pages - 1);
+        int start = page * CS2_PAGE_SIZE;
+        List<Standings.Row> rows = region.rows().subList(start, Math.min(start + CS2_PAGE_SIZE, region.rows().size()));
+        Standings.Section visible = new Standings.Section(region.title(), region.columns(), rows);
+        content.addView(board.table(visible, selected, "Team", "#", "Rank", sections), new LinearLayout.LayoutParams(-1, -2));
+        if (pages == 1) return;
+
+        ui.gap(content, 8);
+        LinearLayout pager = ui.row();
+        FrameLayout previous = action("chevron", "Previous page", () -> selectCs2Page(pageKey, page - 1));
+        previous.getChildAt(0).setRotation(180);
+        FrameLayout next = action("chevron", "Next page", () -> selectCs2Page(pageKey, page + 1));
+        previous.setVisibility(page == 0 ? View.INVISIBLE : View.VISIBLE);
+        next.setVisibility(page + 1 == pages ? View.INVISIBLE : View.VISIBLE);
+        pager.addView(previous);
+        TextView label = ui.text("Page " + (page + 1) + " / " + pages, 12, ui.muted, false);
+        label.setGravity(Gravity.CENTER);
+        pager.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        pager.addView(next);
+        content.addView(pager, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void selectCs2Page(String key, int page) {
+        selections.putInt(key, page);
+        render(true);
+        Ui.revealPage(content);
+    }
+
+    private void renderRankings(List<StandingsBoard.Panel> panels) {
+        if (panels.isEmpty()) {
+            addStatus();
+            empty("No standings published yet.");
+            return;
+        }
+        List<Standings.Section> peers = panels.stream().flatMap(panel -> panel.sections().stream()).collect(Collectors.toList());
+        if (wide && panels.size() == 2) {
+            addStatus();
+            LinearLayout left = ui.column(), right = ui.column();
+            putPanel(left, panels.get(0), true, peers);
+            putPanel(right, panels.get(1), true, peers);
+            content.addView(ui.columns(left, right, 358, 24), new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            List<String> labels = panels.stream().map(this::panelKey).collect(Collectors.toList());
+            int index = choose(labels, 0);
+            if (panels.size() > 1) {
+                addScopes(labels, panels.stream().map(this::panelLabel).collect(Collectors.toList()), index);
+            }
+            addStatus();
+            StandingsBoard.Panel panel = panels.get(index);
+            if (selected.equals("f1") && panels.size() == 1) {
+                String missing = panel.title().contains("车手") ? "Constructors" : "Drivers";
+                empty("The source has not published " + missing + " standings.");
+                ui.gap(content, 12);
+            }
+            putPanel(content, panel, panels.size() == 1 && !panelLabel(panel).equals("Standings"), peers);
+        }
+    }
+
+    private String panelKey(StandingsBoard.Panel panel) {
+        if (selected.equals("f1") && (panel.title().equals("车手") || panel.title().equals("车队"))) return panel.title() + "积分";
+        return panel.title();
+    }
+
+    private String panelLabel(StandingsBoard.Panel panel) {
+        return StandingsEnglish.text(panelKey(panel));
+    }
+
+    private void putPanel(LinearLayout into, StandingsBoard.Panel panel, boolean showTitle, List<Standings.Section> peers) {
+        String identity = selected.equals("f1") ? panel.title().contains("车手") ? "Driver" : "Constructor" : "Team";
+        board.panel(into, panel, panelLabel(panel), selected, identity, rankLabel(), rankDescription(), showTitle, peers);
+    }
+
+    private int choose(List<String> labels, int fallback) {
+        int index = labels.indexOf(selections.getString(selected, ""));
+        return index < 0 ? fallback : index;
+    }
+
+    private void addScopes(List<String> keys, List<String> labels, int index) {
+        content.addView(tabs(labels, index, chosen -> {
+            if (index == chosen) return;
+            selections.putString(selected, keys.get(chosen));
+            render(selected.equals("cs2"));
+            Ui.revealPage(content);
+        }), new LinearLayout.LayoutParams(-1, -2));
+        ui.gap(content, 8);
+    }
+
+    private void addStatus() {
+        content.addView(info, new LinearLayout.LayoutParams(-1, -2));
+        ui.gap(content, 8);
+    }
+
+    private String rankLabel() {
+        return selected.equals("nfl") ? "Rank" : "#";
+    }
+
+    private String rankDescription() {
+        return selected.equals("nfl") ? "Conference rank" : "Rank";
+    }
+
+    private void empty(String message) { content.addView(ui.text(message, 14, ui.muted, false)); }
+
+    void saveState(Bundle state) {
+        state.putString("sport", selected);
+        state.putBundle("scopes", selections);
+        state.putInt("scroll", restoredPosition > 0 ? restoredPosition : scroll.getScrollY());
+    }
+
+    void close() {
+        cancelRequest();
+        worker.shutdownNow();
+        main.removeCallbacksAndMessages(null);
+    }
+}

@@ -15,7 +15,25 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    buildTypes { release { minifyEnabled false } }
+    def workspaceKeystore = file("${rootDir}/debug.keystore")
+    if (workspaceKeystore.exists()) {
+        signingConfigs {
+            debugConfig {
+                storeFile workspaceKeystore
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            if (workspaceKeystore.exists()) {
+                signingConfig signingConfigs.debugConfig
+            }
+        }
+        release { minifyEnabled false }
+    }
     buildFeatures { buildConfig true }
     lint { abortOnError true }
     testOptions { unitTests.returnDefaultValues = true }

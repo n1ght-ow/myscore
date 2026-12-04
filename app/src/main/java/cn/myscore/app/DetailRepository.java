@@ -14,6 +14,11 @@ import org.json.JSONObject;
 
 final class DetailRepository {
     private static final Object CACHE_LOCK=new Object();
+    private static final int HOT_CACHE_LIMIT=24;
+    private record CachedDetail(long fetched,String json){}
+    private static final java.util.Map<String,CachedDetail> HOT_CACHE=new java.util.LinkedHashMap<String,CachedDetail>(HOT_CACHE_LIMIT,0.75f,true) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String,CachedDetail> eldest) {return size()>HOT_CACHE_LIMIT;}
+    };
     private static final java.util.concurrent.atomic.AtomicLong WRITES=new java.util.concurrent.atomic.AtomicLong();
     private static final Set<String> ENRICHING=ConcurrentHashMap.newKeySet();
     private static final ExecutorService PROFILES=Executors.newSingleThreadExecutor(r->{
@@ -25,7 +30,31 @@ final class DetailRepository {
     private final Context context;
     DetailRepository(Context c){context=c.getApplicationContext();dir=new File(c.getCacheDir(),"details-v4");if(!dir.exists())dir.mkdirs();}
     private File file(Match m){return new File(dir,m.id.replaceAll("[^a-zA-Z0-9_-]","_")+".json");}
-    MatchDetail cached(Match m){synchronized(CACHE_LOCK){try{File f=file(m);if(!f.exists())return null;MatchDetail d=MatchDetail.fromJson(new JSONObject(new String(new AtomicFile(f).readFully(),StandardCharsets.UTF_8)));if(!d.match.id.equals(m.id))return null;DetailParsers.restrictPregame(d);d.bodySignature();return d;}catch(Exception e){return null;}}}
+    MatchDetail cached(Match m){
+        File f=file(m);
+        String key=f.getAbsolutePath();
+        String raw=null;
+        synchronized(CACHE_LOCK){
+            CachedDetail entry=HOT_CACHE.get(key);
+            if(entry!=null)raw=entry.json();
+            else if(f.exists()) {
+                try {raw=new String(new AtomicFile(f).readFully(),StandardCharsets.UTF_8);}
+                catch(Exception e){return null;}
+            }
+        }
+        if(raw==null)return null;
+        try {
+            MatchDetail d=MatchDetail.fromJson(new JSONObject(raw));
+            if(!d.match.id.equals(m.id))return null;
+            synchronized(CACHE_LOCK){HOT_CACHE.putIfAbsent(key,new CachedDetail(d.fetched,raw));}
+            DetailParsers.restrictPregame(d);
+            d.bodySignature();
+            return d;
+        } catch(Exception e){
+            synchronized(CACHE_LOCK){HOT_CACHE.remove(key);}
+            return null;
+        }
+    }
     MatchDetail fetch(Match m,boolean force)throws Exception {
         MatchDetail old=cached(m);
         boolean migration=old!=null&&(old.match.needsScoreRefresh()||needsSideRefresh(m,old)||(m.group.equals("CS2")&&old.facts.stream().noneMatch(f->f.label().equals("级别")))||(m.group.equals("足球")&&old.facts.stream().noneMatch(f->f.label().equals("阵容资料版本"))));
@@ -67,13 +96,39 @@ final class DetailRepository {
         return false;
     }
     private MatchDetail write(MatchDetail next) {
+        String payload;
+        try {payload=next.json().toString();}
+        catch(Exception e){return next;}
+        File target=file(next.match);
+        String key=target.getAbsolutePath();
+        String newerRaw=null;
         synchronized(CACHE_LOCK) {
             // Concurrent reads may finish the same match out of order.
-            MatchDetail current=cached(next.match);
-            if(current!=null&&current.fetched>next.fetched)return current;
-            AtomicFile atomic=new AtomicFile(file(next.match));FileOutputStream out=null;
-            try{out=atomic.startWrite();out.write(next.json().toString().getBytes(StandardCharsets.UTF_8));atomic.finishWrite(out);}catch(Exception e){if(out!=null)atomic.failWrite(out);}
-            if(WRITES.incrementAndGet()%32==1){File[] oldFiles=dir.listFiles();if(oldFiles!=null)for(File f:oldFiles)if(System.currentTimeMillis()-f.lastModified()>14L*86400_000)f.delete();}
+            CachedDetail current=HOT_CACHE.get(key);
+            if(current!=null&&current.fetched()>next.fetched) {
+                newerRaw=current.json();
+            } else if(current==null&&target.exists()) {
+                try {
+                    String diskRaw=new String(new AtomicFile(target).readFully(),StandardCharsets.UTF_8);
+                    long diskFetched=new JSONObject(diskRaw).optLong("fetched");
+                    HOT_CACHE.put(key,new CachedDetail(diskFetched,diskRaw));
+                    if(diskFetched>next.fetched)newerRaw=diskRaw;
+                } catch(Exception ignored) {}
+            }
+            if(newerRaw==null) {
+                HOT_CACHE.put(key,new CachedDetail(next.fetched,payload));
+                AtomicFile atomic=new AtomicFile(target);FileOutputStream out=null;
+                try{out=atomic.startWrite();out.write(payload.getBytes(StandardCharsets.UTF_8));atomic.finishWrite(out);}catch(Exception e){if(out!=null)atomic.failWrite(out);}
+                if(WRITES.incrementAndGet()%32==1){File[] oldFiles=dir.listFiles();if(oldFiles!=null)for(File f:oldFiles)if(System.currentTimeMillis()-f.lastModified()>14L*86400_000&&f.delete())HOT_CACHE.remove(f.getAbsolutePath());}
+            }
+        }
+        if(newerRaw!=null) {
+            try {
+                MatchDetail d=MatchDetail.fromJson(new JSONObject(newerRaw));
+                DetailParsers.restrictPregame(d);
+                d.bodySignature();
+                return d;
+            } catch(Exception ignored) {}
         }
         return next;
     }

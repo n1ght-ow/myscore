@@ -60,7 +60,11 @@ public final class Repository {
             batches.add(batch);sorted=null;
         }
     }
-    private static final ExecutorService NETWORK=Executors.newFixedThreadPool(16);
+    private static final ExecutorService NETWORK=Executors.newFixedThreadPool(16,r->{
+        Thread t=new Thread(r,"myscore-network");
+        t.setDaemon(true);
+        return t;
+    });
     private static final ExecutorService SOURCE_DAYS=Executors.newFixedThreadPool(12,r->{
         Thread t=new Thread(r,"myscore-source-days");
         t.setDaemon(true);
@@ -70,6 +74,10 @@ public final class Repository {
     private static final SingleFlight<Request,String> REQUESTS=new SingleFlight<>();
     private final Context context;
     private static final Object CACHE_LOCK=new Object();
+    private static final int HOT_CACHE_LIMIT=64;
+    private static final Map<String,String> HOT_CACHE=new java.util.LinkedHashMap<String,String>(HOT_CACHE_LIMIT,0.75f,true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String,String> eldest) {return size()>HOT_CACHE_LIMIT;}
+    };
     // Bump when the CS2 source scope or cached identity fields change; older view caches are ignored.
     private static final int CS2_CACHE_SCHEMA=3;
     private static final java.util.concurrent.atomic.AtomicLong CACHE_WRITES=new java.util.concurrent.atomic.AtomicLong();
@@ -333,33 +341,55 @@ public final class Repository {
     }
     private Batch load(Competition c,LocalDate from,LocalDate to,String prefix) {
         Batch b=new Batch(c);
+        File file=cacheFile(c,from,to,prefix);
+        String cacheKey=file.getAbsolutePath();
+        String raw=null;
         synchronized(CACHE_LOCK) {
-            try {
-                File file=cacheFile(c,from,to,prefix);if(!file.exists())return b;
-                JSONObject root=new JSONObject(new String(new AtomicFile(file).readFully(),StandardCharsets.UTF_8));
-                b.fetched=root.optLong("fetched");b.error=root.optString("error");JSONArray a=root.optJSONArray("matches");
-                // The CS2 list changed from Spirit-only to tier-one + Spirit; old view caches must be
-                // ignored once so an empty Spirit day or a locked terminal match cannot hide tier-one.
-                boolean reset=root.optInt("schema",0)<cacheSchema(c);
-                if(reset){b.fetched=0;b.error="";}
-                if(a!=null&&(!reset||NationalTeams.LEAGUE.equals(c.id)))for(int i=0;i<a.length();i++)if(a.optJSONObject(i)!=null)b.matches.add(Match.fromJson(a.optJSONObject(i)));
-            } catch(Exception e) {android.util.Log.w("MyScore","Ignoring unreadable score cache");}
+            raw=HOT_CACHE.get(cacheKey);
+            if(raw==null&&file.exists()) {
+                try {
+                    raw=new String(new AtomicFile(file).readFully(),StandardCharsets.UTF_8);
+                    HOT_CACHE.put(cacheKey,raw);
+                } catch(Exception e) {android.util.Log.w("MyScore","Ignoring unreadable score cache");}
+            }
+        }
+        if(raw==null)return b;
+        try {
+            JSONObject root=new JSONObject(raw);
+            b.fetched=root.optLong("fetched");b.error=root.optString("error");JSONArray a=root.optJSONArray("matches");
+            // The CS2 list changed from Spirit-only to tier-one + Spirit; old view caches must be
+            // ignored once so an empty Spirit day or a locked terminal match cannot hide tier-one.
+            boolean reset=root.optInt("schema",0)<cacheSchema(c);
+            if(reset){b.fetched=0;b.error="";}
+            if(a!=null&&(!reset||NationalTeams.LEAGUE.equals(c.id)))for(int i=0;i<a.length();i++)if(a.optJSONObject(i)!=null)b.matches.add(Match.fromJson(a.optJSONObject(i)));
+        } catch(Exception e) {
+            synchronized(CACHE_LOCK){HOT_CACHE.remove(cacheKey);}
+            android.util.Log.w("MyScore","Ignoring unreadable score cache");
         }
         return b;
     }
     private void save(Batch b,LocalDate from,LocalDate to) {save(b,from,to,"view_");}
     private void save(Batch b,LocalDate from,LocalDate to,String prefix) {
+        String payload;
+        try {
+            JSONArray a=new JSONArray();for(Match m:b.matches)a.put(m.json());
+            payload=new JSONObject().put("fetched",b.fetched).put("error",b.error).put("schema",cacheSchema(b.competition)).put("matches",a).toString();
+        } catch(Exception e) {android.util.Log.w("MyScore","Cannot serialize score cache");return;}
+        File target=cacheFile(b.competition,from,to,prefix);
+        String cacheKey=target.getAbsolutePath();
         synchronized(CACHE_LOCK) {
-            AtomicFile file=new AtomicFile(cacheFile(b.competition,from,to,prefix));FileOutputStream out=null;
+            HOT_CACHE.put(cacheKey,payload);
+            AtomicFile file=new AtomicFile(target);FileOutputStream out=null;
             try {
-                JSONArray a=new JSONArray();for(Match m:b.matches)a.put(m.json());
-                JSONObject root=new JSONObject().put("fetched",b.fetched).put("error",b.error).put("schema",cacheSchema(b.competition)).put("matches",a);
-                out=file.startWrite();out.write(root.toString().getBytes(StandardCharsets.UTF_8));file.finishWrite(out);
+                out=file.startWrite();out.write(payload.getBytes(StandardCharsets.UTF_8));file.finishWrite(out);
             } catch(Exception e) {if(out!=null)file.failWrite(out);android.util.Log.w("MyScore","Cannot persist score cache");}
             // Keep score cache bounded; no personal calendar data is stored here.
             if(CACHE_WRITES.incrementAndGet()%32==1) {
-                File[] files=cacheFile(b.competition,from,to).getParentFile().listFiles();
-                if(files!=null)for(File old:files)if(System.currentTimeMillis()-old.lastModified()>14L*24*60*60_000 && !old.delete())android.util.Log.d("MyScore","Cache cleanup deferred");
+                File[] files=target.getParentFile().listFiles();
+                if(files!=null)for(File old:files)if(System.currentTimeMillis()-old.lastModified()>14L*24*60*60_000) {
+                    if(old.delete())HOT_CACHE.remove(old.getAbsolutePath());
+                    else android.util.Log.d("MyScore","Cache cleanup deferred");
+                }
             }
         }
     }

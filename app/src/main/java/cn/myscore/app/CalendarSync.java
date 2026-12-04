@@ -39,7 +39,22 @@ public final class CalendarSync {
     }
     private static final Object LOCK=new Object();
     private static final Object SYNC_LOCK=new Object();
+    private static final long REMINDER_METHOD_TTL_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(10);
+    private static final int SQL_IN_CHUNK=200;
+    private record CachedMethod(int method,long expiresAtNanos){}
+    private static final java.util.concurrent.ConcurrentHashMap<Long,CachedMethod> REMINDER_METHODS=new java.util.concurrent.ConcurrentHashMap<>();
     private record Subscription(String id,long eventId,String record){}
+    private record EventMeta(long eventId,long calendarId,String description,String appPackage,boolean deleted,boolean hasAlarm) {
+        boolean owns(String expectedPackage,String matchId) {
+            return !deleted && expectedPackage.equals(appPackage) && description!=null && description.startsWith("MyScore:"+matchId+"\n");
+        }
+    }
+    private record RecoverySnapshot(int recovered,Map<Long,EventMeta> eventsById,Set<Long> verifiedAlarms) {
+        static RecoverySnapshot empty() {return new RecoverySnapshot(0,java.util.Collections.emptyMap(),java.util.Collections.emptySet());}
+    }
+    record ReminderRow(long id,int minutes,int method){}
+    enum ReminderAction {NOOP,DELETE_OTHERS,UPDATE,INSERT}
+    record ReminderPlan(ReminderAction action,long targetId,boolean deleteOthers){}
     private final Context context;
     private final SharedPreferences preferences,links;
     private final Resolver resolver;
@@ -63,7 +78,10 @@ public final class CalendarSync {
     }
     public long calendarId() {return preferences.getLong("calendar_id",-1);}
     public String calendarName() {return preferences.getString("calendar_name","");}
-    public void chooseCalendar(long id,String name) {preferences.edit().putLong("calendar_id",id).putString("calendar_name",name).apply();}
+    public void chooseCalendar(long id,String name) {
+        REMINDER_METHODS.remove(id);
+        preferences.edit().putLong("calendar_id",id).putString("calendar_name",name).apply();
+    }
     public CalendarChoice bestCalendar() {
         List<CalendarChoice> all=calendars();
         return all.isEmpty()?null:all.get(0);
@@ -85,7 +103,7 @@ public final class CalendarSync {
         if(known.isEmpty())return 0;
         Result result=new Result();
         synchronized(LOCK) {
-            int recovered=recoverOwnedEvents(known,result);
+            int recovered=recoverOwnedEvents(known,result).recovered();
             if(result.failed>0)android.util.Log.w("MyScore","Calendar adoption incomplete: "+result.error);
             return recovered;
         }
@@ -99,7 +117,7 @@ public final class CalendarSync {
                 CalendarChoice best=bestCalendar();
                 if(best!=null)chooseCalendar(best.id,best.name);
             }
-            result.inserted=recoverOwnedEvents(null,result);
+            result.inserted=recoverOwnedEvents(null,result).recovered();
         }
         return result;
     }
@@ -170,14 +188,17 @@ public final class CalendarSync {
             String key="match:"+m.id;
             try {
                 links.edit().remove("retired:"+m.id).apply();
+                RecoverySnapshot recovered=RecoverySnapshot.empty();
                 if(!links.contains(key)) {
-                    recoverOwnedEvents(Map.of(m.id,m),result);
+                    recovered=recoverOwnedEvents(Map.of(m.id,m),result);
                     if(result.failed>0)return result;
                 }
                 long eventId=links.getLong(key,-1);
-                boolean owns=eventId>0&&ownsEvent(eventId,m.id);
+                EventMeta existing=eventId>0?recovered.eventsById().get(eventId):null;
+                if(eventId>0&&existing==null)existing=readEventMeta(eventId);
+                boolean owns=existing!=null&&existing.owns(context.getPackageName(),m.id);
                 if(eventId>0&&!owns) {removeLink(m.id);eventId=-1;}
-                long existingCalendar=owns?eventCalendar(eventId):-1;
+                long existingCalendar=owns?existing.calendarId():-1;
                 long target=existingCalendar>=0?existingCalendar:calendar;
                 if(owns) {updateEvent(eventId,m,target);result.updated++;}
                 else {
@@ -190,7 +211,7 @@ public final class CalendarSync {
                     }
                     result.inserted++;
                 }
-                ensureAlarm(eventId,target);
+                ensureAlarm(eventId,target,owns&&existing.hasAlarm());
                 links.edit().putString("record:"+m.id,m.json().toString()).putString("fingerprint:"+m.id,fingerprint(m,target)).apply();
                 requestCloud(target);
             } catch(Exception e) {
@@ -217,7 +238,10 @@ public final class CalendarSync {
                     while(rows.moveToNext())if(("myscore://match/"+Uri.encode(id)).equals(rows.getString(2))
                         &&rows.getString(3)!=null&&rows.getString(3).startsWith("MyScore:"+id+"\n"))events.put(rows.getLong(0),rows.getLong(1));
                 }
-                if(eventId>0&&ownsEvent(eventId,id))events.put(eventId,eventCalendar(eventId));
+                if(eventId>0&&!events.containsKey(eventId)) {
+                    EventMeta meta=readEventMeta(eventId);
+                    if(meta!=null&&meta.owns(context.getPackageName(),id))events.put(eventId,meta.calendarId());
+                }
                 Set<Long> calendars=new HashSet<>();
                 for(Map.Entry<Long,Long> event:events.entrySet())if(context.getContentResolver().delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI,event.getKey()),null,null)>0)calendars.add(event.getValue());
                 for(long calendar:calendars)requestCloud(calendar);
@@ -237,30 +261,53 @@ public final class CalendarSync {
         if(!permitted(context)) {result.failed=1;result.error="Calendar permission is not enabled";return result;}
         if(Thread.currentThread().isInterrupted()){result.failed=1;result.error="Request cancelled";return result;}
         Map<String,Match> byId=new HashMap<>();
-        if(current!=null)for(Match m:current)byId.put(m.id,m);
+        if(current!=null)for(Match m:current)if(m!=null&&!m.id.isBlank())byId.put(m.id,m);
+        if(!resolveMissing&&byId.isEmpty())return result;
         List<Subscription> pending=new ArrayList<>();
+        RecoverySnapshot initialRecovery=RecoverySnapshot.empty();
+        Map<Long,EventMeta> knownEvents=new HashMap<>();
         synchronized(LOCK) {
-            recoverOwnedEvents(byId,result);
+            if(!byId.isEmpty()) initialRecovery=recoverOwnedEvents(byId,result);
+            knownEvents.putAll(initialRecovery.eventsById());
+            Map<String,Long> linkedIds=new java.util.LinkedHashMap<>();
+            Set<Long> missingMeta=new HashSet<>();
             for(String key:new ArrayList<>(links.getAll().keySet())) {
                 if(!key.startsWith("match:"))continue;
                 String id=key.substring(6);
                 if(!resolveMissing&&!byId.containsKey(id))continue;
-                long eventId=links.getLong("match:"+id,-1);
+                long eventId=links.getLong(key,-1);
                 if(eventId<=0) {removeLink(id);continue;}
-                try {if(!ownsEvent(eventId,id)) {removeLink(id);continue;}}
-                catch(RuntimeException e) {result.failed++;continue;}
+                linkedIds.put(id,eventId);
+                if(!knownEvents.containsKey(eventId))missingMeta.add(eventId);
+            }
+            if(!missingMeta.isEmpty()) {
+                try {knownEvents.putAll(readEventsById(missingMeta));}
+                catch(RuntimeException e) {result.failed++;return result;}
+            }
+            String pkg=context.getPackageName();
+            for(Map.Entry<String,Long> entry:linkedIds.entrySet()) {
+                String id=entry.getKey();long eventId=entry.getValue();
+                EventMeta meta=knownEvents.get(eventId);
+                if(meta==null||!meta.owns(pkg,id)) {removeLink(id);continue;}
                 String record=links.getString("record:"+id,"");
                 if(record.isEmpty()&&byId.containsKey(id)) {record=byId.get(id).json().toString();if(!links.edit().putString("record:"+id,record).commit()){result.failed++;continue;}}
                 if(record.isEmpty()) {result.failed++;continue;}
                 pending.add(new Subscription(id,eventId,record));
+            }
+            if(!resolveMissing) {
+                // Local-only known updates perform no network I/O; apply immediately under LOCK
+                // using the snapshot we already read instead of re-querying every event.
+                List<Match> newlyCompleted=applyResolved(pending,resolveKnownOnly(pending,byId,result),knownEvents,initialRecovery.verifiedAlarms(),now,result,false,false);
+                for(Match done:newlyCompleted)ResultNotify.notifyFinished(context,done);
+                return result;
             }
         }
         // Network resolution happens outside LOCK so a slow calendar refresh cannot block a
         // user tapping subscribe/unsubscribe. A single sync runs at a time via SYNC_LOCK.
         Map<String,Match> resolved=new HashMap<>();
         boolean interrupted=false;
-        if(!pending.isEmpty()) synchronized(resolveMissing?SYNC_LOCK:resolved) {
-            try {if(resolveMissing)resolver.beginSync();}
+        if(!pending.isEmpty()) synchronized(SYNC_LOCK) {
+            try {resolver.beginSync();}
             catch(RuntimeException e) {android.util.Log.w("MyScore","Cannot prepare calendar resolver",e);}
             for(Subscription sub:pending) {
                 try {
@@ -282,62 +329,122 @@ public final class CalendarSync {
                 }
             }
         }
-        List<Match> newlyCompleted=new ArrayList<>();
+        List<Match> newlyCompleted;
         synchronized(LOCK) {
+            Set<Long> toVerify=new HashSet<>();
             for(Subscription sub:pending) {
-                Match m=resolved.get(sub.id);
-                if(m==null)continue;
-                try {
-                    // A concurrent subscribe/unsubscribe may have changed or removed this link
-                    // while the network read was in flight. Never apply a stale snapshot.
-                    if(links.getLong("match:"+sub.id,-1)!=sub.eventId)continue;
-                    if(!sub.record.equals(links.getString("record:"+sub.id,"")))continue;
-                    if(!ownsEvent(sub.eventId,sub.id)) {removeLink(sub.id);continue;}
-                    long calendar=eventCalendar(sub.eventId);
-                    if(calendar<0)calendar=calendarId();
-                    if(m.finalised()) {
-                        // Keep the historical calendar event, but stop tracking a completed match.
-                        if(m.timeConfirmed&&m.start>0)updateEvent(sub.eventId,m,calendar,false);
-                        deleteReminders(sub.eventId);
-                        links.edit().putLong("retired:"+sub.id,sub.eventId).apply();
-                        removeLink(sub.id);result.completed++;newlyCompleted.add(m);continue;
-                    }
-                    if(m.cancelled()) {
-                        if(context.getContentResolver().delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI,sub.eventId),null,null)>0)
-                            requestCloud(calendar);
-                        removeLink(sub.id);result.cancelled++;continue;
-                    }
-                    if(m.live()) {
-                        deleteReminders(sub.eventId);
-                        links.edit().remove("fingerprint:"+sub.id).apply();
-                        if(m.timeConfirmed&&m.start>0)updateEvent(sub.eventId,m,calendar,false);
-                        saveRecord(sub.id,m);result.updated++;continue;
-                    }
-                    if(!m.timeConfirmed||!m.scheduled()||m.start<=now) {
-                        if(m.timeConfirmed&&m.start>0)updateEvent(sub.eventId,m,calendar,false);
-                        deleteReminders(sub.eventId);
-                        links.edit().remove("fingerprint:"+sub.id).apply();
-                        saveRecord(sub.id,m);continue;
-                    }
-                    String fingerprint=fingerprint(m,calendar);
-                    if(!fingerprint.equals(links.getString("fingerprint:"+sub.id,""))) {
-                        updateEvent(sub.eventId,m,calendar);
-                        if(ensureAlarm(sub.eventId,calendar))requestCloud(calendar);
-                        result.updated++;
-                        links.edit().putString("record:"+sub.id,m.json().toString()).putString("fingerprint:"+sub.id,fingerprint).apply();
-                    } else {
-                        if(ensureAlarm(sub.eventId,calendar)){result.updated++;requestCloud(calendar);}
-                        saveRecord(sub.id,m);
-                    }
-                } catch(Exception e) {
-                    result.failed++;
-                    android.util.Log.w("MyScore","Calendar apply failed: "+e.getClass().getSimpleName());
+                if(!resolved.containsKey(sub.id))continue;
+                if(links.getLong("match:"+sub.id,-1)==sub.eventId&&sub.record.equals(links.getString("record:"+sub.id,"")))toVerify.add(sub.eventId);
+            }
+            Map<Long,EventMeta> currentEvents=java.util.Collections.emptyMap();
+            if(!toVerify.isEmpty()) {
+                try {currentEvents=readEventsById(toVerify);}
+                catch(RuntimeException e) {
+                    result.failed+=toVerify.size();
+                    if(!interrupted) preferences.edit().putLong("calendar_checked",now).putString("calendar_result",result.message()).apply();
+                    return result;
                 }
             }
-            if(resolveMissing&&!interrupted) preferences.edit().putLong("calendar_checked",now).putString("calendar_result",result.message()).apply();
+            newlyCompleted=applyResolved(pending,resolved,currentEvents,initialRecovery.verifiedAlarms(),now,result,true,interrupted);
         }
         for(Match done:newlyCompleted)ResultNotify.notifyFinished(context,done);
         return result;
+    }
+    private Map<String,Match> resolveKnownOnly(List<Subscription> pending,Map<String,Match> byId,Result result) {
+        Map<String,Match> resolved=new HashMap<>();
+        for(Subscription sub:pending) {
+            try {
+                Match m=byId.get(sub.id);
+                if(m==null||!sub.id.equals(m.id)) {result.failed++;continue;}
+                Match previous=Match.fromJson(new org.json.JSONObject(sub.record));
+                if(m.updated>0&&previous.updated>m.updated)continue;
+                resolved.put(sub.id,m);
+            } catch(Exception e) {
+                result.failed++;
+                android.util.Log.w("MyScore","Calendar refresh failed: "+e.getClass().getSimpleName());
+            }
+        }
+        return resolved;
+    }
+    private List<Match> applyResolved(List<Subscription> pending,Map<String,Match> resolved,Map<Long,EventMeta> currentEvents,Set<Long> preVerifiedAlarms,long now,Result result,boolean recordCheck,boolean interrupted) {
+        List<Match> newlyCompleted=new ArrayList<>();
+        String pkg=context.getPackageName();
+        // Batch-check reminders for unchanged scheduled subscriptions that were not already verified
+        // during recoverOwnedEvents, avoiding per-event reminder queries on steady-state syncs.
+        Set<Long> unchangedToCheck=new HashSet<>();
+        for(Subscription sub:pending) {
+            Match m=resolved.get(sub.id);
+            if(m==null||m.finalised()||m.cancelled()||m.live()||!m.timeConfirmed||!m.scheduled()||m.start<=now)continue;
+            if(preVerifiedAlarms.contains(sub.eventId))continue;
+            EventMeta meta=currentEvents.get(sub.eventId);
+            if(meta==null||!meta.owns(pkg,sub.id))continue;
+            long calendar=meta.calendarId()>=0?meta.calendarId():calendarId();
+            if(fingerprint(m,calendar).equals(links.getString("fingerprint:"+sub.id,"")))unchangedToCheck.add(sub.eventId);
+        }
+        Map<Long,List<ReminderRow>> batchReminders=java.util.Collections.emptyMap();
+        if(!unchangedToCheck.isEmpty()) {
+            try {batchReminders=readRemindersByEventIds(unchangedToCheck);}
+            catch(RuntimeException e) {unchangedToCheck.clear();}
+        }
+        for(Subscription sub:pending) {
+            Match m=resolved.get(sub.id);
+            if(m==null)continue;
+            try {
+                // A concurrent subscribe/unsubscribe may have changed or removed this link
+                // while the network read was in flight. Never apply a stale snapshot.
+                if(links.getLong("match:"+sub.id,-1)!=sub.eventId)continue;
+                if(!sub.record.equals(links.getString("record:"+sub.id,"")))continue;
+                EventMeta meta=currentEvents.get(sub.eventId);
+                if(meta==null||!meta.owns(pkg,sub.id)) {removeLink(sub.id);continue;}
+                long calendar=meta.calendarId()>=0?meta.calendarId():calendarId();
+                if(m.finalised()) {
+                    // Keep the historical calendar event, but stop tracking a completed match.
+                    if(m.timeConfirmed&&m.start>0)updateEvent(sub.eventId,m,calendar,false);
+                    deleteReminders(sub.eventId);
+                    links.edit().putLong("retired:"+sub.id,sub.eventId).apply();
+                    removeLink(sub.id);result.completed++;newlyCompleted.add(m);continue;
+                }
+                if(m.cancelled()) {
+                    if(context.getContentResolver().delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI,sub.eventId),null,null)>0)
+                        requestCloud(calendar);
+                    removeLink(sub.id);result.cancelled++;continue;
+                }
+                if(m.live()) {
+                    deleteReminders(sub.eventId);
+                    links.edit().remove("fingerprint:"+sub.id).apply();
+                    if(m.timeConfirmed&&m.start>0)updateEvent(sub.eventId,m,calendar,false);
+                    saveRecord(sub.id,m);result.updated++;continue;
+                }
+                if(!m.timeConfirmed||!m.scheduled()||m.start<=now) {
+                    if(m.timeConfirmed&&m.start>0)updateEvent(sub.eventId,m,calendar,false);
+                    deleteReminders(sub.eventId);
+                    links.edit().remove("fingerprint:"+sub.id).apply();
+                    saveRecord(sub.id,m);continue;
+                }
+                String fingerprint=fingerprint(m,calendar);
+                if(!fingerprint.equals(links.getString("fingerprint:"+sub.id,""))) {
+                    updateEvent(sub.eventId,m,calendar);
+                    if(!preVerifiedAlarms.contains(sub.eventId)&&ensureAlarm(sub.eventId,calendar,meta.hasAlarm()))requestCloud(calendar);
+                    result.updated++;
+                    links.edit().putString("record:"+sub.id,m.json().toString()).putString("fingerprint:"+sub.id,fingerprint).apply();
+                } else {
+                    boolean alarmOk=preVerifiedAlarms.contains(sub.eventId);
+                    if(!alarmOk&&unchangedToCheck.contains(sub.eventId)) {
+                        int method=reminderMethod(calendar);
+                        List<ReminderRow> rows=batchReminders.getOrDefault(sub.eventId,java.util.Collections.emptyList());
+                        ReminderPlan plan=planReminder(rows,method);
+                        if(plan.action()==ReminderAction.NOOP&&meta.hasAlarm())alarmOk=true;
+                    }
+                    if(!alarmOk&&ensureAlarm(sub.eventId,calendar,meta.hasAlarm())){result.updated++;requestCloud(calendar);}
+                    saveRecord(sub.id,m);
+                }
+            } catch(Exception e) {
+                result.failed++;
+                android.util.Log.w("MyScore","Calendar apply failed: "+e.getClass().getSimpleName());
+            }
+        }
+        if(recordCheck&&!interrupted) preferences.edit().putLong("calendar_checked",now).putString("calendar_result",result.message()).apply();
+        return newlyCompleted;
     }
     public int linkedEvents() {return subscribedIds().size();}
     private long insertEvent(Match m,long calendar) {
@@ -365,32 +472,38 @@ public final class CalendarSync {
         requestCloud(calendar);
     }
     /** Reuse an event created by this app on any device; repair a missing reminder for future matches. */
-    private int recoverOwnedEvents(Map<String,Match> known,Result result) {
-        if(known!=null&&known.isEmpty())return 0;
+    private RecoverySnapshot recoverOwnedEvents(Map<String,Match> known,Result result) {
+        if(known!=null&&known.isEmpty())return RecoverySnapshot.empty();
         int recovered=0;
         long now=System.currentTimeMillis();
+        String pkg=context.getPackageName();
         Map<String,OwnedEvent> owned=new HashMap<>();
         Map<String,List<OwnedEvent>> copies=new HashMap<>();
+        Map<Long,EventMeta> eventsById=new HashMap<>();
         // One ownership snapshot replaces one provider read per event and per existing link.
         try(Cursor rows=context.getContentResolver().query(CalendarContract.Events.CONTENT_URI,
             new String[]{CalendarContract.Events._ID,CalendarContract.Events.DESCRIPTION,CalendarContract.Events.CUSTOM_APP_URI,
                 CalendarContract.Events.DTSTART,CalendarContract.Events.CALENDAR_ID,CalendarContract.Events.TITLE,
                 CalendarContract.Events._SYNC_ID,CalendarContract.Events.DIRTY,CalendarContract.Events.HAS_ALARM},
-            CalendarContract.Events.CUSTOM_APP_PACKAGE+"=? AND "+CalendarContract.Events.DELETED+"=0",new String[]{context.getPackageName()},CalendarContract.Events._ID+" DESC")) {
+            CalendarContract.Events.CUSTOM_APP_PACKAGE+"=? AND "+CalendarContract.Events.DELETED+"=0",new String[]{pkg},CalendarContract.Events._ID+" DESC")) {
             if(rows==null)throw new IllegalStateException("Could not read calendar events");
             while(rows.moveToNext()) {
                 String description=rows.getString(1);if(description==null||!description.startsWith("MyScore:"))continue;
                 int newline=description.indexOf('\n');if(newline<=8)continue;
                 String id=description.substring(8,newline);
                 if(id.startsWith("qq:lol:"))continue;
+                long eventId=rows.getLong(0);
+                long calendar=rows.getLong(4);
+                boolean alarm=rows.getInt(8)==1;
+                eventsById.put(eventId,new EventMeta(eventId,calendar,description,pkg,false,alarm));
                 if(known!=null&&!known.containsKey(id))continue;
                 if(!("myscore://match/"+Uri.encode(id)).equals(rows.getString(2)))continue;
-                OwnedEvent event=new OwnedEvent(rows.getLong(0),rows.getLong(3),rows.getLong(4),rows.getString(5),description,rows.getString(6),rows.getInt(7)!=0,rows.getInt(8)==1);
+                OwnedEvent event=new OwnedEvent(eventId,rows.getLong(3),calendar,rows.getString(5),description,rows.getString(6),rows.getInt(7)!=0,alarm);
                 copies.computeIfAbsent(id+"\n"+event.calendar,key->new ArrayList<>()).add(event);
                 OwnedEvent previous=owned.get(id);
                 if(previous==null||event.eventId==links.getLong("match:"+id,-1))owned.put(id,event);
             }
-        } catch(RuntimeException e) {result.failed++;result.error=readable(e);return 0;}
+        } catch(RuntimeException e) {result.failed++;result.error=readable(e);return RecoverySnapshot.empty();}
         // Rapid cancel/resubscribe can download a stale copy while a new event uploads.
         // Only deduplicate fully acknowledged copies in the SAME calendar. Cloud IDs give
         // every device the same ordering; local row IDs could make devices delete each other.
@@ -402,8 +515,10 @@ public final class CalendarSync {
             String id=keep.description.substring(8,keep.description.indexOf('\n'));
             try {
                 for(OwnedEvent duplicate:group)if(duplicate!=keep) {
-                    if(context.getContentResolver().delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI,duplicate.eventId),null,null)>0)
+                    if(context.getContentResolver().delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI,duplicate.eventId),null,null)>0) {
                         deduplicated.add(duplicate.calendar);
+                        eventsById.remove(duplicate.eventId);
+                    }
                 }
                 if(owned.get(id).calendar==keep.calendar)owned.put(id,keep);
             }catch(RuntimeException e){result.failed++;result.error=readable(e);}
@@ -432,32 +547,30 @@ public final class CalendarSync {
             }
             if(event.start>now&&(match==null||match.scheduled()||match.state.equals("unknown")))reminders.add(event);
         }
-        if(changed&&!edit.commit()){result.failed++;result.error="Could not restore calendar links";return 0;}
+        if(changed&&!edit.commit()){result.failed++;result.error="Could not restore calendar links";return RecoverySnapshot.empty();}
         // A five-minute row is not enough: HyperOS notifies for METHOD_ALERT, while a Xiaomi
         // account whose allowed list starts with METHOD_DEFAULT used to be left on that method.
+        Set<Long> verifiedAlarms=new HashSet<>();
         if(!reminders.isEmpty())try {
-            Map<Long,Integer> found=new HashMap<>();
-            try(Cursor rows=context.getContentResolver().query(CalendarContract.Reminders.CONTENT_URI,
-                new String[]{CalendarContract.Reminders.EVENT_ID,CalendarContract.Reminders.METHOD},
-                CalendarContract.Reminders.MINUTES+"=?",new String[]{Integer.toString(REMIND_MINUTES)},null)) {
-                if(rows==null)throw new IllegalStateException("Could not read calendar reminders");
-                while(rows.moveToNext()) {
-                    long id=rows.getLong(0);int method=rows.getInt(1);
-                    Integer previous=found.get(id);
-                    if(previous==null||method==CalendarContract.Reminders.METHOD_ALERT)found.put(id,method);
-                }
-            }
+            Set<Long> reminderEventIds=new HashSet<>(reminders.size());
+            for(OwnedEvent event:reminders)reminderEventIds.add(event.eventId);
+            Map<Long,List<ReminderRow>> found=readRemindersByEventIds(reminderEventIds);
             Map<Long,Integer> methods=new HashMap<>();
             for(OwnedEvent event:reminders) {
                 int method=methods.computeIfAbsent(event.calendar,this::reminderMethod);
-                Integer actual=found.get(event.eventId);
-                if(actual!=null&&actual==method&&event.alarm)continue;
+                List<ReminderRow> rows=found.getOrDefault(event.eventId,java.util.Collections.emptyList());
+                ReminderPlan plan=planReminder(rows,method);
+                if(plan.action()==ReminderAction.NOOP&&event.alarm) {
+                    verifiedAlarms.add(event.eventId);
+                    continue;
+                }
                 try {
-                    if(ensureAlarm(event.eventId,event.calendar)){result.updated++;requestCloud(event.calendar);}
+                    if(ensureAlarm(event.eventId,event.calendar,event.alarm,rows)){result.updated++;requestCloud(event.calendar);}
+                    verifiedAlarms.add(event.eventId);
                 }catch(RuntimeException e){result.failed++;result.error=readable(e);}
             }
         }catch(RuntimeException e){result.failed++;result.error=readable(e);}
-        return recovered;
+        return new RecoverySnapshot(recovered,eventsById,verifiedAlarms);
     }
     private record OwnedEvent(long eventId,long start,long calendar,String title,String description,String sync,boolean dirty,boolean alarm){}
     /** Calendar facts only; the source resolver must confirm the match's current state. */
@@ -488,9 +601,13 @@ public final class CalendarSync {
         event.put(CalendarContract.Events.STATUS,CalendarContract.Events.STATUS_CONFIRMED);
         return event;
     }
-    private boolean ensureAlarm(long eventId,long calendar) {
-        boolean changed=ensureReminder(eventId,reminderMethod(calendar));
-        if(!eventHasAlarm(eventId)) {
+    private boolean ensureAlarm(long eventId,long calendar,boolean knownHasAlarm) {
+        return ensureAlarm(eventId,calendar,knownHasAlarm,null);
+    }
+    private boolean ensureAlarm(long eventId,long calendar,boolean knownHasAlarm,List<ReminderRow> knownRows) {
+        boolean changed=ensureReminder(eventId,reminderMethod(calendar),knownRows);
+        boolean hasAlarm=knownHasAlarm&&!changed?true:eventHasAlarm(eventId);
+        if(!hasAlarm) {
             ContentValues alarm=new ContentValues();alarm.put(CalendarContract.Events.HAS_ALARM,1);
             if(context.getContentResolver().update(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI,eventId),alarm,null,null)!=1)
                 throw new IllegalStateException("Calendar reminder status was not updated");
@@ -498,39 +615,116 @@ public final class CalendarSync {
         }
         return changed;
     }
-    /** @return true when a reminder row was inserted or its method changed. */
-    private boolean ensureReminder(long eventId,int method) {
-        long current=reminderId(eventId,-1);
-        if(current>0&&hasReminder(eventId,method))return deleteOtherReminders(eventId,reminderId(eventId,method))>0;
-        if(current>0) {
+    /** Pure reminder reconciliation plan over all existing reminder rows of an event. */
+    static ReminderPlan planReminder(List<ReminderRow> rows,int preferredMethod) {
+        long matchingId=-1,anyFiveId=-1;
+        int total=rows==null?0:rows.size();
+        if(rows!=null) {
+            for(ReminderRow row:rows) {
+                if(row.minutes()!=REMIND_MINUTES)continue;
+                if(anyFiveId<0)anyFiveId=row.id();
+                if(matchingId<0&&row.method()==preferredMethod)matchingId=row.id();
+            }
+        }
+        if(matchingId>0) return new ReminderPlan(total>1?ReminderAction.DELETE_OTHERS:ReminderAction.NOOP,matchingId,total>1);
+        if(anyFiveId>0) return new ReminderPlan(ReminderAction.UPDATE,anyFiveId,total>1);
+        return new ReminderPlan(ReminderAction.INSERT,-1,total>0);
+    }
+    /** @return true when a reminder row was inserted, updated, or duplicates were pruned. */
+    private boolean ensureReminder(long eventId,int method,List<ReminderRow> knownRows) {
+        List<ReminderRow> rows=knownRows!=null?knownRows:readRemindersForEvent(eventId);
+        ReminderPlan plan=planReminder(rows,method);
+        if(plan.action()==ReminderAction.NOOP)return false;
+        if(plan.action()==ReminderAction.DELETE_OTHERS) {
+            return deleteOtherReminders(eventId,plan.targetId())>0;
+        }
+        if(plan.action()==ReminderAction.UPDATE) {
             ContentValues values=new ContentValues();values.put(CalendarContract.Reminders.METHOD,method);
-            if(context.getContentResolver().update(CalendarContract.Reminders.CONTENT_URI,values,"_id=?",new String[]{Long.toString(current)})==1
-                &&hasReminder(eventId,method)) {
-                deleteOtherReminders(eventId,reminderId(eventId,method));
-                return true;
+            if(context.getContentResolver().update(CalendarContract.Reminders.CONTENT_URI,values,"_id=?",new String[]{Long.toString(plan.targetId())})==1) {
+                List<ReminderRow> updated=readRemindersForEvent(eventId);
+                ReminderPlan verify=planReminder(updated,method);
+                if(verify.action()==ReminderAction.NOOP||verify.action()==ReminderAction.DELETE_OTHERS) {
+                    if(verify.deleteOthers())deleteOtherReminders(eventId,verify.targetId());
+                    return true;
+                }
             }
         }
         long reminder=tryReminder(eventId,method);
         if(reminder<0&&method!=CalendarContract.Reminders.METHOD_DEFAULT)reminder=tryReminder(eventId,CalendarContract.Reminders.METHOD_DEFAULT);
         if(reminder<0) {
-            if(hasReminder(eventId,method)||reminderId(eventId,-1)>0)return false;
+            List<ReminderRow> after=readRemindersForEvent(eventId);
+            for(ReminderRow row:after)if(row.minutes()==REMIND_MINUTES)return false;
             throw new IllegalStateException("Calendar did not accept the reminder");
         }
-        deleteOtherReminders(eventId,reminder);
+        if(plan.deleteOthers())deleteOtherReminders(eventId,reminder);
         return true;
     }
-    private boolean hasReminder(long eventId,int method) {return reminderId(eventId,method)>0;}
-    private long reminderId(long eventId,int method) {
-        String selection="event_id=? AND minutes=?";
-        String[] args=new String[]{Long.toString(eventId),Integer.toString(REMIND_MINUTES)};
-        if(method>=0) {
-            selection+=" AND method=?";
-            args=new String[]{Long.toString(eventId),Integer.toString(REMIND_MINUTES),Integer.toString(method)};
-        }
-        try(Cursor cur=context.getContentResolver().query(CalendarContract.Reminders.CONTENT_URI,new String[]{"_id"},selection,args,null)) {
+    private List<ReminderRow> readRemindersForEvent(long eventId) {
+        List<ReminderRow> list=new ArrayList<>();
+        try(Cursor cur=context.getContentResolver().query(CalendarContract.Reminders.CONTENT_URI,
+            new String[]{CalendarContract.Reminders._ID,CalendarContract.Reminders.MINUTES,CalendarContract.Reminders.METHOD},
+            CalendarContract.Reminders.EVENT_ID+"=?",new String[]{Long.toString(eventId)},null)) {
             if(cur==null)throw new IllegalStateException("Could not read calendar reminders");
-            return cur.moveToFirst()?cur.getLong(0):-1;
+            while(cur.moveToNext())list.add(new ReminderRow(cur.getLong(0),cur.getInt(1),cur.getInt(2)));
         }
+        return list;
+    }
+    private Map<Long,List<ReminderRow>> readRemindersByEventIds(Set<Long> eventIds) {
+        Map<Long,List<ReminderRow>> byEvent=new HashMap<>();
+        if(eventIds==null||eventIds.isEmpty())return byEvent;
+        List<Long> all=new ArrayList<>(eventIds);
+        for(int start=0;start<all.size();start+=SQL_IN_CHUNK) {
+            int end=Math.min(all.size(),start+SQL_IN_CHUNK);
+            StringBuilder sel=new StringBuilder(CalendarContract.Reminders.EVENT_ID).append(" IN (");
+            String[] args=new String[end-start];
+            for(int i=start;i<end;i++) {
+                if(i>start)sel.append(',');
+                sel.append('?');
+                args[i-start]=Long.toString(all.get(i));
+            }
+            sel.append(')');
+            try(Cursor rows=context.getContentResolver().query(CalendarContract.Reminders.CONTENT_URI,
+                new String[]{CalendarContract.Reminders.EVENT_ID,CalendarContract.Reminders._ID,CalendarContract.Reminders.MINUTES,CalendarContract.Reminders.METHOD},
+                sel.toString(),args,null)) {
+                if(rows==null)throw new IllegalStateException("Could not read calendar reminders");
+                while(rows.moveToNext()) {
+                    byEvent.computeIfAbsent(rows.getLong(0),k->new ArrayList<>())
+                        .add(new ReminderRow(rows.getLong(1),rows.getInt(2),rows.getInt(3)));
+                }
+            }
+        }
+        return byEvent;
+    }
+    private EventMeta readEventMeta(long eventId) {
+        Map<Long,EventMeta> map=readEventsById(java.util.Collections.singleton(eventId));
+        return map.get(eventId);
+    }
+    private Map<Long,EventMeta> readEventsById(Set<Long> eventIds) {
+        Map<Long,EventMeta> byId=new HashMap<>();
+        if(eventIds==null||eventIds.isEmpty())return byId;
+        List<Long> all=new ArrayList<>(eventIds);
+        for(int start=0;start<all.size();start+=SQL_IN_CHUNK) {
+            int end=Math.min(all.size(),start+SQL_IN_CHUNK);
+            StringBuilder sel=new StringBuilder(CalendarContract.Events._ID).append(" IN (");
+            String[] args=new String[end-start];
+            for(int i=start;i<end;i++) {
+                if(i>start)sel.append(',');
+                sel.append('?');
+                args[i-start]=Long.toString(all.get(i));
+            }
+            sel.append(')');
+            try(Cursor cur=context.getContentResolver().query(CalendarContract.Events.CONTENT_URI,
+                new String[]{CalendarContract.Events._ID,CalendarContract.Events.CALENDAR_ID,CalendarContract.Events.DESCRIPTION,
+                    CalendarContract.Events.CUSTOM_APP_PACKAGE,CalendarContract.Events.DELETED,CalendarContract.Events.HAS_ALARM},
+                sel.toString(),args,null)) {
+                if(cur==null)throw new IllegalStateException("Could not read calendar events");
+                while(cur.moveToNext()) {
+                    long id=cur.getLong(0);
+                    byId.put(id,new EventMeta(id,cur.getLong(1),cur.getString(2),cur.getString(3),cur.getInt(4)!=0,cur.getInt(5)==1));
+                }
+            }
+        }
+        return byId;
     }
     private int deleteOtherReminders(long eventId,long keep) {
         return context.getContentResolver().delete(CalendarContract.Reminders.CONTENT_URI,"event_id=? AND _id<>?",new String[]{Long.toString(eventId),Long.toString(keep)});
@@ -554,14 +748,21 @@ public final class CalendarSync {
         context.getContentResolver().delete(CalendarContract.Reminders.CONTENT_URI,"event_id=?",new String[]{Long.toString(eventId)});
     }
     private int reminderMethod(long calendar) {
+        long nowNanos=System.nanoTime();
+        CachedMethod cached=REMINDER_METHODS.get(calendar);
+        if(cached!=null&&cached.expiresAtNanos()>nowNanos)return cached.method();
+        int method=CalendarContract.Reminders.METHOD_ALERT;
         try(Cursor cur=context.getContentResolver().query(ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI,calendar),
             new String[]{CalendarContract.Calendars.ALLOWED_REMINDERS},null,null,null)) {
-            if(cur!=null&&cur.moveToFirst())return preferredReminder(cur.getString(0));
-        } catch(RuntimeException ignored) {}
-        return CalendarContract.Reminders.METHOD_ALERT;
+            if(cur!=null&&cur.moveToFirst())method=preferredReminder(cur.getString(0));
+        } catch(RuntimeException ignored) {
+            return method;
+        }
+        REMINDER_METHODS.put(calendar,new CachedMethod(method,nowNanos+REMINDER_METHOD_TTL_NANOS));
+        return method;
     }
     /** Prefer a status-bar alert wherever the calendar allows it, even if default is listed first. */
-    private static int preferredReminder(String allowed) {
+    static int preferredReminder(String allowed) {
         boolean alert=false,alarm=false,fallback=false;
         if(allowed!=null)for(String part:allowed.split(",")) {
             String value=part.trim();
@@ -579,17 +780,7 @@ public final class CalendarSync {
     private void removeLink(String id) {links.edit().remove("match:"+id).remove("record:"+id).remove("fingerprint:"+id).apply();}
     private static String readable(Exception e) {String m=e.getMessage();return m==null||m.isBlank()?"Calendar write failed":m;}
     private boolean ownsEvent(long id,String matchId) {
-        try(Cursor cur=context.getContentResolver().query(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI,id),
-            new String[]{CalendarContract.Events.DESCRIPTION,CalendarContract.Events.CUSTOM_APP_PACKAGE,CalendarContract.Events.DELETED},null,null,null)) {
-            // A null cursor means the provider is temporarily unavailable; do not treat that
-            // as "not ours" and orphan the event by removing the link.
-            if(cur==null)throw new IllegalStateException("Could not read calendar events");
-            return cur.moveToFirst() && cur.getInt(2)==0 && context.getPackageName().equals(cur.getString(1)) && cur.getString(0)!=null && cur.getString(0).startsWith("MyScore:"+matchId+"\n");
-        }
-    }
-    private long eventCalendar(long id) {
-        try(Cursor cur=context.getContentResolver().query(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI,id),new String[]{CalendarContract.Events.CALENDAR_ID},null,null,null)) {
-            return cur!=null && cur.moveToFirst()?cur.getLong(0):-1;
-        }
+        EventMeta meta=readEventMeta(id);
+        return meta!=null&&meta.owns(context.getPackageName(),matchId);
     }
 }

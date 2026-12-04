@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Cross-device subscription sync backed directly by system/Xiaomi CalendarProvider.
@@ -26,14 +28,35 @@ final class CalendarCloudSync {
     static final String STORE="calendar-cloud";
     private static final String KEY_SUMMARY="summary";
     private static final int LEGACY_SHIZUKU_JOB_ID=24704;
+    private static final long SYSTEM_SYNC_COOLDOWN_MS=45_000L;
+    private static final long SYSTEM_SYNC_DEBOUNCE_MS=600L;
+    private static final long REFRESH_COOLDOWN_NANOS=TimeUnit.SECONDS.toNanos(15);
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
+    private static final Object REFRESH_LOCK=new Object();
     private static volatile Context application;
     private static volatile boolean legacyJobCleared;
+    private static boolean refreshInFlight;
+    private static boolean refreshQueued;
+    private static long lastRefreshNanos;
     private static final ExecutorService WORKER=Executors.newSingleThreadExecutor(r->{
         Thread t=new Thread(r,"myscore-calendar-cloud");
         t.setDaemon(true);
         return t;
     });
+    private static final ScheduledExecutorService SYNC_SCHEDULER=Executors.newSingleThreadScheduledExecutor(r->{
+        Thread t=new Thread(r,"myscore-calendar-sync-queue");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final SyncRequestQueue<Long> SYSTEM_SYNC=new SyncRequestQueue<>(
+        SYNC_SCHEDULER,
+        calendarId->{
+            Context app=application;
+            if(app!=null&&CalendarSync.permitted(app))requestSystemSync(app,calendarId);
+        },
+        SYSTEM_SYNC_COOLDOWN_MS,
+        SYSTEM_SYNC_DEBOUNCE_MS
+    );
 
     private record Snapshot(
         boolean permitted,
@@ -54,8 +77,8 @@ final class CalendarCloudSync {
 
     static void initialize(Context context) {
         if(context==null)return;
-        application=context.getApplicationContext();
-        if(application==null)application=context;
+        Context app=context.getApplicationContext();
+        application=app==null?context:app;
         if(!legacyJobCleared) {
             legacyJobCleared=true;
             try {
@@ -63,22 +86,22 @@ final class CalendarCloudSync {
                 if(scheduler!=null)scheduler.cancel(LEGACY_SHIZUKU_JOB_ID);
             } catch(RuntimeException ignored) {}
         }
-        if(CalendarSync.permitted(application))CalendarUpdates.start(application);
-        refreshAsync(application);
     }
 
     static void opened(Context context) {
         initialize(context);
         Context app=application;
         if(app==null)return;
-        if(CalendarSync.permitted(app))CalendarUpdates.start(app);
-        WORKER.execute(()->{
-            if(CalendarSync.permitted(app))requestSystemSync(app,-1L);
-            writeSnapshot(app,inspect(app));
-        });
+        if(CalendarSync.permitted(app)) {
+            CalendarUpdates.startIfNeeded(app);
+            SYSTEM_SYNC.request(-1L);
+            refreshAsync(app,false);
+        }
     }
 
-    static void background(){}
+    static void background() {
+        CalendarUpdates.stop(application);
+    }
 
     static void resumed(Activity activity) {
         initialize(activity);
@@ -87,10 +110,46 @@ final class CalendarCloudSync {
     static void paused(Activity activity){}
 
     static void refreshAsync(Context context) {
+        refreshAsync(context,false);
+    }
+
+    private static void refreshAsync(Context context,boolean force) {
         if(context==null)return;
         Context app=context.getApplicationContext();
         Context target=app==null?context:app;
-        WORKER.execute(()->writeSnapshot(target,inspect(target)));
+        if(!CalendarSync.permitted(target))return;
+        long nowNanos=System.nanoTime();
+        synchronized(REFRESH_LOCK) {
+            if(!force&&!shouldRefresh(lastRefreshNanos,nowNanos,REFRESH_COOLDOWN_NANOS))return;
+            if(refreshInFlight) {
+                if(force)refreshQueued=true;
+                return;
+            }
+            refreshInFlight=true;
+        }
+        WORKER.execute(()->drainRefresh(target));
+    }
+
+    private static void drainRefresh(Context target) {
+        for(;;) {
+            try {
+                writeSnapshot(target,inspect(target));
+            } catch(RuntimeException ignored) {}
+            synchronized(REFRESH_LOCK) {
+                lastRefreshNanos=System.nanoTime();
+                if(!refreshQueued) {
+                    refreshInFlight=false;
+                    return;
+                }
+                refreshQueued=false;
+            }
+        }
+    }
+
+    static boolean shouldRefresh(long lastNanos,long nowNanos,long cooldownNanos) {
+        if(lastNanos==0L)return true;
+        long elapsed=nowNanos-lastNanos;
+        return elapsed<0||elapsed>=cooldownNanos;
     }
 
     static String status(Context context) {
@@ -122,12 +181,9 @@ final class CalendarCloudSync {
         if(calendar<0||context==null)return;
         initialize(context);
         Context app=application;
-        if(app==null)return;
-        WORKER.execute(()->{
-            if(!CalendarSync.permitted(app))return;
-            requestSystemSync(app,calendar);
-            writeSnapshot(app,inspect(app));
-        });
+        if(app==null||!CalendarSync.permitted(app))return;
+        SYSTEM_SYNC.request(calendar);
+        refreshAsync(app,true);
     }
 
     static void manage(Activity activity,Runnable onUpdated) {
@@ -143,6 +199,7 @@ final class CalendarCloudSync {
             }
             Snapshot snap=inspect(app);
             writeSnapshot(app,snap);
+            synchronized(REFRESH_LOCK){lastRefreshNanos=System.nanoTime();}
             MAIN.post(()->{
                 if(activity.isFinishing()||activity.isDestroyed())return;
                 if(onUpdated!=null)onUpdated.run();
@@ -211,37 +268,40 @@ final class CalendarCloudSync {
         }
         Set<String> subscribedIds=sync.subscribedIds();
         int pendingUpload=0,pendingDelete=0;
-        try(Cursor rows=app.getContentResolver().query(
-            CalendarContract.Events.CONTENT_URI,
-            new String[]{
-                CalendarContract.Events.DESCRIPTION,
-                CalendarContract.Events._SYNC_ID,
-                CalendarContract.Events.DIRTY,
-                CalendarContract.Events.DELETED,
-                CalendarContract.Events.CALENDAR_ID
-            },
-            CalendarContract.Events.CUSTOM_APP_PACKAGE+"=? AND "+CalendarContract.Events.DESCRIPTION+" LIKE ?",
-            new String[]{app.getPackageName(),"MyScore:%"},
-            null
-        )) {
-            if(rows!=null)while(rows.moveToNext()) {
-                long calId=rows.getLong(4);
-                if(localCalendars.contains(calId))continue;
-                String desc=rows.getString(0);
-                if(desc==null||!desc.startsWith("MyScore:"))continue;
-                int nl=desc.indexOf('\n');
-                if(nl<=8)continue;
-                String matchId=desc.substring(8,nl);
-                String syncId=rows.isNull(1)?"":rows.getString(1);
-                boolean dirty=rows.getInt(2)!=0;
-                boolean deleted=rows.getInt(3)!=0;
-                if(deleted) {
-                    if(dirty)pendingDelete++;
-                } else if(subscribedIds.contains(matchId)) {
-                    if(dirty||syncId==null||syncId.isBlank())pendingUpload++;
+        boolean hasCloudCalendar=!selected.local||localCalendars.size()<choices.size();
+        if(hasCloudCalendar) {
+            try(Cursor rows=app.getContentResolver().query(
+                CalendarContract.Events.CONTENT_URI,
+                new String[]{
+                    CalendarContract.Events.DESCRIPTION,
+                    CalendarContract.Events._SYNC_ID,
+                    CalendarContract.Events.DIRTY,
+                    CalendarContract.Events.DELETED,
+                    CalendarContract.Events.CALENDAR_ID
+                },
+                CalendarContract.Events.CUSTOM_APP_PACKAGE+"=? AND "+CalendarContract.Events.DESCRIPTION+" LIKE ?",
+                new String[]{app.getPackageName(),"MyScore:%"},
+                null
+            )) {
+                if(rows!=null)while(rows.moveToNext()) {
+                    long calId=rows.getLong(4);
+                    if(localCalendars.contains(calId))continue;
+                    String desc=rows.getString(0);
+                    if(desc==null||!desc.startsWith("MyScore:"))continue;
+                    int nl=desc.indexOf('\n');
+                    if(nl<=8)continue;
+                    String matchId=desc.substring(8,nl);
+                    String syncId=rows.isNull(1)?"":rows.getString(1);
+                    boolean dirty=rows.getInt(2)!=0;
+                    boolean deleted=rows.getInt(3)!=0;
+                    if(deleted) {
+                        if(dirty)pendingDelete++;
+                    } else if(subscribedIds.contains(matchId)) {
+                        if(dirty||syncId==null||syncId.isBlank())pendingUpload++;
+                    }
                 }
-            }
-        } catch(RuntimeException ignored) {}
+            } catch(RuntimeException ignored) {}
+        }
         return new Snapshot(
             true,
             true,

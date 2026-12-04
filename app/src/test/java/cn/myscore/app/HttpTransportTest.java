@@ -190,4 +190,15 @@ public class HttpTransportTest {
         Http.bumpEpoch();
         assertEquals(1, count.get());
     }
+
+    @Test public void classifiesRetryableAndNonRetryableHttpStatuses() {
+        assertFalse(new Http.HttpStatusException(400, "HTTP ").retryableRoute());
+        assertFalse(new Http.HttpStatusException(404, "HTTP ").retryableRoute());
+        assertFalse(new Http.HttpStatusException(410, "HTTP ").retryableRoute());
+        assertTrue(new Http.HttpStatusException(403, "HTTP ").retryableRoute());
+        assertTrue(new Http.HttpStatusException(408, "HTTP ").retryableRoute());
+        assertTrue(new Http.HttpStatusException(429, "HTTP ").retryableRoute());
+        assertTrue(new Http.HttpStatusException(500, "HTTP ").retryableRoute());
+        assertTrue(new Http.HttpStatusException(503, "HTTP ").retryableRoute());
+    }
 }

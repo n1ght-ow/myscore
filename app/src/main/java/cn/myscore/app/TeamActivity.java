@@ -102,7 +102,7 @@ public final class TeamActivity extends Activity {
             if(!active||isDestroyed())return;
             if(result!=null&&!result.error.isEmpty())load(true);
         }));
-        CalendarUpdates.start(this);render();
+        CalendarUpdates.startIfNeeded(this);render();
         if(pendingForce||!TeamRepository.fresh(result,System.currentTimeMillis()))load(false);else schedule();
     }
     @Override public void onPause(){active=false;closeNetworkWatch();handler.removeCallbacks(tick);handler.removeCallbacks(renderSoon);super.onPause();}

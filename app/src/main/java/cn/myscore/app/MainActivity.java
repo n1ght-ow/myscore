@@ -376,7 +376,7 @@ implements ScoreAdapter.Host {
                 this.load(true);
             }
         }));
-        CalendarUpdates.start(this);
+        CalendarUpdates.startIfNeeded(this);
         this.refreshSubscribed();
         if (this.cacheReady) {
             this.render(true);
@@ -1858,7 +1858,6 @@ implements ScoreAdapter.Host {
         CalendarCloudSync.opened(this);
         this.calendarWorker.submit(() -> {
             this.ensureCalendar(false);
-            this.calendarSync.recoverLocal();
             CalendarJob.schedule((Context)this);
             this.handler.post(() -> {
                 if (this.isDestroyed()) {

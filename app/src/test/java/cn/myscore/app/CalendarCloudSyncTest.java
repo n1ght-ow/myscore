@@ -45,4 +45,67 @@ public final class CalendarCloudSyncTest {
             CalendarCloudSync.describeStatus(true, true, false, true, 0, 0, 0)
         );
     }
+
+    @Test
+    public void cloudRefreshRespectsCooldownWindow() {
+        long cooldown = 15_000_000_000L;
+        assertTrue(CalendarCloudSync.shouldRefresh(0L, 1_000L, cooldown));
+        assertFalse(CalendarCloudSync.shouldRefresh(10_000_000_000L, 20_000_000_000L, cooldown));
+        assertTrue(CalendarCloudSync.shouldRefresh(10_000_000_000L, 25_000_000_000L, cooldown));
+        assertTrue(CalendarCloudSync.shouldRefresh(30_000_000_000L, 10_000_000_000L, cooldown));
+    }
+
+    @Test
+    public void resumeRecoveryRespectsCooldownWindow() {
+        assertTrue(CalendarUpdates.shouldRecoverOnResume(0L, 1_000L, 15_000L));
+        assertFalse(CalendarUpdates.shouldRecoverOnResume(10_000L, 24_999L, 15_000L));
+        assertTrue(CalendarUpdates.shouldRecoverOnResume(10_000L, 25_000L, 15_000L));
+        assertTrue(CalendarUpdates.shouldRecoverOnResume(30_000L, 5_000L, 15_000L));
+    }
+
+    @Test
+    public void reminderPlanAvoidsWritesWhenSinglePreferredReminderExists() {
+        CalendarSync.ReminderPlan noop = CalendarSync.planReminder(
+            java.util.List.of(new CalendarSync.ReminderRow(10L, 5, 1)), 1
+        );
+        assertEquals(CalendarSync.ReminderAction.NOOP, noop.action());
+        assertEquals(10L, noop.targetId());
+        assertFalse(noop.deleteOthers());
+
+        CalendarSync.ReminderPlan prune = CalendarSync.planReminder(
+            java.util.List.of(
+                new CalendarSync.ReminderRow(10L, 10, 1),
+                new CalendarSync.ReminderRow(11L, 5, 1)
+            ),
+            1
+        );
+        assertEquals(CalendarSync.ReminderAction.DELETE_OTHERS, prune.action());
+        assertEquals(11L, prune.targetId());
+        assertTrue(prune.deleteOthers());
+
+        CalendarSync.ReminderPlan upgradeMethod = CalendarSync.planReminder(
+            java.util.List.of(new CalendarSync.ReminderRow(12L, 5, 0)), 1
+        );
+        assertEquals(CalendarSync.ReminderAction.UPDATE, upgradeMethod.action());
+        assertEquals(12L, upgradeMethod.targetId());
+        assertFalse(upgradeMethod.deleteOthers());
+
+        CalendarSync.ReminderPlan insertClean = CalendarSync.planReminder(java.util.List.of(), 1);
+        assertEquals(CalendarSync.ReminderAction.INSERT, insertClean.action());
+        assertFalse(insertClean.deleteOthers());
+
+        CalendarSync.ReminderPlan insertWithStale = CalendarSync.planReminder(
+            java.util.List.of(new CalendarSync.ReminderRow(13L, 10, 1)), 1
+        );
+        assertEquals(CalendarSync.ReminderAction.INSERT, insertWithStale.action());
+        assertTrue(insertWithStale.deleteOthers());
+    }
+
+    @Test
+    public void preferredReminderPrioritizesAlertOverDefault() {
+        assertEquals(1, CalendarSync.preferredReminder("0,1,4"));
+        assertEquals(4, CalendarSync.preferredReminder("0,4"));
+        assertEquals(0, CalendarSync.preferredReminder("0"));
+        assertEquals(1, CalendarSync.preferredReminder(null));
+    }
 }

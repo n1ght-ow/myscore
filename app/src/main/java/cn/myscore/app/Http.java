@@ -573,7 +573,9 @@ final class Http {
                     if (primaryError == null || !route.relay) primaryError = retryFailed;
                 }
             } catch (HttpStatusException statusError) {
-                noteFailure(initial.getHost(), route.id);
+                if (statusError.retryableRoute()) {
+                    noteFailure(initial.getHost(), route.id);
+                }
                 if (primaryError == null || !route.relay) primaryError = statusError;
                 if (!statusError.retryableRoute()) break;
             } catch (Exception e) {

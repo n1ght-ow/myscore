@@ -56,12 +56,19 @@ final class WatchRepository {
     private final Context context;
     private final File dir;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newFixedThreadPool(2);
+    private final ExecutorService worker = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "myscore-watch");
+        t.setDaemon(true);
+        return t;
+    });
     private final Map<String, MiguMatches.Hit> miguHits = new ConcurrentHashMap<>();
     private final Map<String, Long> miguChecked = new ConcurrentHashMap<>();
     private final Map<String, Long> miguFailed = new ConcurrentHashMap<>();
     private final Map<String, List<Runnable>> miguWaiters = new LinkedHashMap<>();
 
+    private final Object loadLock = new Object();
+    private volatile boolean diskLoaded;
+    private final Object packLock = new Object();
     private final Object biliLock = new Object();
     private final Map<BilibiliVods.Source, List<Runnable>> biliWaiters = new LinkedHashMap<>();
     private final Map<BilibiliVods.Source, BiliState> bili = new ConcurrentHashMap<>();
@@ -75,8 +82,17 @@ final class WatchRepository {
         this.context = context.getApplicationContext();
         this.dir = new File(this.context.getCacheDir(), "watch-v1");
         if (!dir.exists()) dir.mkdirs();
-        for (BilibiliVods.Source source : BilibiliVods.Source.values()) loadBili(source);
-        loadMigu();
+        worker.execute(this::ensureLoaded);
+    }
+
+    private void ensureLoaded() {
+        if (diskLoaded) return;
+        synchronized (loadLock) {
+            if (diskLoaded) return;
+            for (BilibiliVods.Source source : BilibiliVods.Source.values()) loadBili(source);
+            loadMigu();
+            diskLoaded = true;
+        }
     }
 
     static WatchRepository get(Context context) {
@@ -162,6 +178,18 @@ final class WatchRepository {
             biliWaiters.put(source, waiters);
         }
         worker.execute(() -> {
+            ensureLoaded();
+            BiliState loadedState = bili.get(source);
+            if (loadedState != null && System.currentTimeMillis() - loadedState.fetched() < BILI_TTL) {
+                List<Runnable> waiters;
+                synchronized (biliLock) { waiters = biliWaiters.remove(source); }
+                if (waiters != null && !waiters.isEmpty()) main.post(() -> {
+                    for (Runnable waiter : waiters) {
+                        try { waiter.run(); } catch (RuntimeException ignored) {}
+                    }
+                });
+                return;
+            }
             List<BilibiliVods.Episode> episodes = null;
             boolean complete = false;
             Log.i(TAG, "Bilibili fetch start " + source);
@@ -240,6 +268,20 @@ final class WatchRepository {
             miguWaiters.put(key, waiters);
         }
         worker.execute(() -> {
+            ensureLoaded();
+            Long loadedChecked = miguChecked.get(key);
+            if (miguHits.containsKey(key) && loadedChecked != null && System.currentTimeMillis() - loadedChecked < MIGU_FOUND_TTL) {
+                List<Runnable> waiters;
+                synchronized (miguWaiters) { waiters = miguWaiters.remove(key); }
+                if (waiters != null && !waiters.isEmpty()) main.post(() -> {
+                    for (Runnable waiter : waiters) {
+                        try { waiter.run(); } catch (RuntimeException e) {
+                            Log.w(TAG, "Migu watch callback failed", e);
+                        }
+                    }
+                });
+                return;
+            }
             MiguMatches.Hit hit = null;
             Log.i(TAG, "Migu lookup start " + match.league + " " + match.home + " vs " + match.away);
             try {
@@ -288,23 +330,28 @@ final class WatchRepository {
         long now = System.currentTimeMillis();
         String cached = packId;
         if (cached != null && !cached.isBlank() && now - packFetched < PACK_TTL) return cached;
-        try {
-            JSONObject root = new JSONObject(httpGet(MiguMatches.SETTINGS_URL, Collections.emptyMap()));
-            JSONObject body = root.optJSONObject("body");
-            String value = body == null ? "" : body.optString("paramValue");
-            if (!value.isBlank()) {
-                packId = value;
-                packFetched = now;
-                saveMigu();
-                return value;
+        synchronized (packLock) {
+            now = System.currentTimeMillis();
+            cached = packId;
+            if (cached != null && !cached.isBlank() && now - packFetched < PACK_TTL) return cached;
+            try {
+                JSONObject root = new JSONObject(httpGet(MiguMatches.SETTINGS_URL, Collections.emptyMap()));
+                JSONObject body = root.optJSONObject("body");
+                String value = body == null ? "" : body.optString("paramValue");
+                if (!value.isBlank()) {
+                    packId = value;
+                    packFetched = now;
+                    saveMigu();
+                    return value;
+                }
+            } catch (Exception e) {
+                Log.i(TAG, "Migu search settings unavailable: " + e.getMessage());
             }
-        } catch (Exception e) {
-            Log.i(TAG, "Migu search settings unavailable: " + e.getMessage());
+            String fallback = cached == null || cached.isBlank() ? DEFAULT_PACK : cached;
+            packId = fallback;
+            packFetched = now;
+            return fallback;
         }
-        String fallback = cached == null || cached.isBlank() ? DEFAULT_PACK : cached;
-        packId = fallback;
-        packFetched = now;
-        return fallback;
     }
 
     private String search(String keyword, String pack) throws Exception {

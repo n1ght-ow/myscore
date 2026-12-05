@@ -932,15 +932,16 @@ final class LiquidGlass {
 
         private int selectedIndex = -1;
         private int hoverIndex = -1;
+        private int pendingDateIndex = -1;
         private boolean initialized = false;
         private boolean scheduled = false;
         private long lastFrameNanos = 0L;
 
         // At high refresh rates, rounding a float at screen-sized coordinates can stop it
         // advancing before it reaches the tighter tolerance used by normalized springs.
-        private final SpringMath.State slideX = new SpringMath.State(0f, LensMath.SETTLE_PIXELS);
-        private final SpringMath.State lensW = new SpringMath.State(0f, LensMath.SETTLE_PIXELS);
-        private final SpringMath.State lift = new SpringMath.State(0f);
+        private final SpringMath.State slideX;
+        private final SpringMath.State lensW;
+        private final SpringMath.State lift;
         private float slideK = LensMath.REST_SLIDE_K;
         private float slideC = LensMath.REST_SLIDE_C;
         private float liftK = LensMath.REST_LIFT_K;
@@ -991,6 +992,12 @@ final class LiquidGlass {
         private Object runtimeShader;
         private boolean lensShaderUnavailable;
         private View tooltipAnchor;
+        private final Runnable dispatchSettledDate = () -> {
+            if (gestureActive || pendingDateIndex < 0 || !isLensSettled()) return;
+            int index = pendingDateIndex;
+            pendingDateIndex = -1;
+            dispatchSelection(index);
+        };
         private final Runnable showPressedTooltip = () -> {
             if (gestureActive && !dragging && pressedIndex >= 0 && pressedIndex < getChildCount()) {
                 View item = getChildAt(pressedIndex);
@@ -1014,6 +1021,10 @@ final class LiquidGlass {
             this.kind = kind;
             this.activeInk = activeInk;
             this.inactiveInk = inactiveInk;
+            float settlePixels = kind == Kind.DATE_RAIL ? 0.25f : LensMath.SETTLE_PIXELS;
+            slideX = new SpringMath.State(0f, settlePixels);
+            lensW = new SpringMath.State(0f, settlePixels);
+            lift = kind == Kind.DATE_RAIL ? new SpringMath.State(0f, 0.01f) : new SpringMath.State(0f);
 
             setOrientation(HORIZONTAL);
             setGravity(Gravity.CENTER_VERTICAL);
@@ -1077,6 +1088,7 @@ final class LiquidGlass {
         }
 
         void setSelectedIndex(int index, boolean animate) {
+            pendingDateIndex = -1;
             if (index < 0) {
                 selectedIndex = -1;
                 hoverIndex = -1;
@@ -1109,6 +1121,10 @@ final class LiquidGlass {
         void markSnapshotDirty() {
             snapshotDirty = true;
             invalidate();
+        }
+
+        boolean isSettlingDateSelection() {
+            return pendingDateIndex >= 0;
         }
 
         @Override
@@ -1146,6 +1162,8 @@ final class LiquidGlass {
         @Override
         protected void onDetachedFromWindow() {
             dismissPressedTooltip();
+            removeCallbacks(dispatchSettledDate);
+            pendingDateIndex = -1;
             if (scheduled) {
                 Choreographer.getInstance().removeFrameCallback(this);
                 scheduled = false;
@@ -1380,13 +1398,23 @@ final class LiquidGlass {
                     if (commit) {
                         selectedIndex = snapIdx;
                         performClick();
-                        if (onSelect != null) onSelect.onSelect(snapIdx);
-                        else getChildAt(snapIdx).performClick();
+                        if (kind == Kind.DATE_RAIL && wasDragging && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                            // Let the settling frame draw before selection rebinds the score list.
+                            pendingDateIndex = snapIdx;
+                        } else {
+                            pendingDateIndex = -1;
+                            dispatchSelection(snapIdx);
+                        }
                     }
                     return true;
                 }
             }
             return super.onTouchEvent(ev);
+        }
+
+        private void dispatchSelection(int index) {
+            if (onSelect != null) onSelect.onSelect(index);
+            else getChildAt(index).performClick();
         }
 
         private void updateDraggedLens() {
@@ -1431,6 +1459,7 @@ final class LiquidGlass {
                 lensW.velocity = 0f;
                 lift.value = lift.target = lift.velocity = 0f;
                 invalidate();
+                if (!gestureActive && pendingDateIndex >= 0) post(dispatchSettledDate);
                 return;
             }
             if (!scheduled && isAttachedToWindow()) {
@@ -1455,10 +1484,16 @@ final class LiquidGlass {
             boolean autoScrolling = gestureActive && dragging && autoScrollParentIfNeeded(dt);
 
             invalidate();
-            if (!slideX.settled() || !lensW.settled() || !lift.settled() || autoScrolling) {
+            if (!isLensSettled() || autoScrolling) {
                 scheduled = true;
                 Choreographer.getInstance().postFrameCallback(this);
+            } else if (!gestureActive && pendingDateIndex >= 0) {
+                post(dispatchSettledDate);
             }
+        }
+
+        private boolean isLensSettled() {
+            return slideX.settled() && lensW.settled() && lift.settled();
         }
 
         private void computeLensRect(RectF out, float liftVal) {
@@ -1476,6 +1511,14 @@ final class LiquidGlass {
             if (!initialized || selectedIndex < 0 || getChildCount() == 0) return;
 
             float liftVal = Math.max(0f, Math.min(1f, lift.value));
+            if (kind == Kind.DATE_RAIL) {
+                // One capsule follows the finger and settles back under the same date labels.
+                computeLensRect(wellRect, liftVal);
+                float radius = Math.min(cornerRadiusDp * density, wellRect.width() * 0.5f);
+                wellPaint.setColor(restingWellColor);
+                canvas.drawRoundRect(wellRect, radius, radius, wellPaint);
+                return;
+            }
             // Resting selection well behind items (fades smoothly into top-layer clear lens as lift -> UNDER_THRESHOLD)
             float restAlpha = Math.max(0f, Math.min(1f, 1f - liftVal / LensMath.UNDER_THRESHOLD));
             if (restAlpha > 0.01f) {
@@ -1562,7 +1605,7 @@ final class LiquidGlass {
 
         @Override
         protected void dispatchDraw(Canvas canvas) {
-            if (!initialized || selectedIndex < 0 || getChildCount() == 0) {
+            if (kind == Kind.DATE_RAIL || !initialized || selectedIndex < 0 || getChildCount() == 0) {
                 super.dispatchDraw(canvas);
                 return;
             }

@@ -4,6 +4,8 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.MotionEvent;
@@ -72,31 +74,94 @@ public final class DateLensInstrumentation extends Instrumentation {
             check(lift.target == 0f, "cancelling a drag returns the glass to rest");
             assertSelection(activity, rail, dates, 3);
 
-            down = SystemClock.uptimeMillis();
-            touch(rail, down, MotionEvent.ACTION_DOWN, 3);
-            touch(rail, down, MotionEvent.ACTION_MOVE, 5);
-            touch(rail, down, MotionEvent.ACTION_UP, 5);
-            assertSelection(activity, rail, dates, 5);
         });
 
-        SystemClock.sleep(1200);
+        verifyLanding(activity, rail, dates, 3, 5);
+        verifyLanding(activity, rail, dates, 5, 2);
         onMain(() -> {
-            assertSelection(activity, rail, dates, 5);
-            LiquidGlass.SpringMath.State center = (LiquidGlass.SpringMath.State) field(rail, "slideX");
-            LiquidGlass.SpringMath.State lift = (LiquidGlass.SpringMath.State) field(rail, "lift");
-            View selected = rail.getChildAt(5);
-            check(Math.abs(center.value - (selected.getLeft() + selected.getRight()) * 0.5f) < 1f,
-                "the resting glass aligns with the last date");
-            check(lift.value < 0.015f && !(boolean) field(rail, "scheduled"), "the rail stops drawing animation frames");
+            long down = SystemClock.uptimeMillis();
+            touch(rail, down, MotionEvent.ACTION_DOWN, 2);
+            touch(rail, down, MotionEvent.ACTION_MOVE, 5);
+            touch(rail, down, MotionEvent.ACTION_UP, 5);
+            tap(rail, 3);
+            assertSelection(activity, rail, dates, 3);
         });
+        SystemClock.sleep(400);
+        onMain(() -> assertSelection(activity, rail, dates, 3));
+    }
+
+    private void verifyLanding(MainActivity activity, LiquidGlass.LensBar rail, List<?> dates, int from, int to) {
+        var slide = (LiquidGlass.SpringMath.State) field(rail, "slideX");
+        var width = (LiquidGlass.SpringMath.State) field(rail, "lensW");
+        var lift = (LiquidGlass.SpringMath.State) field(rail, "lift");
+        long down = SystemClock.uptimeMillis();
+        int direction = Integer.signum(to - from);
+        float releaseX = childCenter(rail, to) - direction * rail.getChildAt(to).getWidth() * 0.3f;
+        onMain(() -> {
+            touch(rail, down, MotionEvent.ACTION_DOWN, from);
+            touchAt(rail, down, MotionEvent.ACTION_MOVE, (childCenter(rail, from) + releaseX) / 2f);
+        });
+        SystemClock.sleep(80);
+        onMain(() -> touchAt(rail, down, MotionEvent.ACTION_MOVE, releaseX));
+        SystemClock.sleep(250);
+        float[] lastCenter = {0f};
+        int[] liftedColor = {0};
+        onMain(() -> {
+            float centerAtRelease = slide.value;
+            float widthAtRelease = width.value;
+            float liftAtRelease = lift.value;
+            check(liftAtRelease > 0.9f, "a drag has visibly expanded the capsule before release");
+            check(Math.abs(centerAtRelease - childCenter(rail, to)) > 2f, "release occurs between date centers");
+            liftedColor[0] = fillAt(rail, centerAtRelease);
+            touchAt(rail, down, MotionEvent.ACTION_UP, releaseX);
+            check(selectedDate(activity).equals(dates.get(from)), "release lets the capsule land before rebinding the scores");
+            check(slide.value == centerAtRelease && width.value == widthAtRelease && lift.value == liftAtRelease,
+                "release preserves the displayed position and size");
+            lastCenter[0] = centerAtRelease;
+        });
+
+        boolean[] landed = {false};
+        int[] motionSamples = {0};
+        long until = SystemClock.uptimeMillis() + 1200;
+        while (!landed[0] && SystemClock.uptimeMillis() < until) {
+            SystemClock.sleep(16);
+            onMain(() -> {
+                float delta = (slide.value - lastCenter[0]) * direction;
+                check(delta >= -0.75f, "the capsule continues toward its selected date");
+                if (delta > 0.5f) motionSamples[0]++;
+                lastCenter[0] = slide.value;
+                landed[0] = selectedDate(activity).equals(dates.get(to));
+                if (landed[0]) {
+                    check(lift.value == 0f && Math.abs(slide.value - childCenter(rail, to)) < 1f,
+                        "the capsule is at rest when the schedule changes");
+                    check(fillAt(rail, slide.value) == liftedColor[0], "one selection fill is used while dragging and at rest");
+                }
+            });
+        }
+        check(motionSamples[0] >= 2, "settling travels over multiple rendered motion samples");
+        check(landed[0], "the date commits by the end of the settling animation");
+        onMain(() -> assertSelection(activity, rail, dates, to));
+    }
+
+    private static int fillAt(LiquidGlass.LensBar rail, float x) {
+        Bitmap frame = Bitmap.createBitmap(rail.getWidth(), rail.getHeight(), Bitmap.Config.ARGB_8888);
+        try {
+            rail.draw(new Canvas(frame));
+            return frame.getPixel(Math.round(x), rail.getPaddingTop() + 2);
+        } finally {
+            frame.recycle();
+        }
     }
 
     private void assertSelection(MainActivity activity, LiquidGlass.LensBar rail, List<?> dates, int selected) {
         for (int index = 0; index < dates.size(); index++) {
             check(rail.getChildAt(index).isSelected() == (index == selected), "only the expected date is selected");
         }
-        LocalDate date = Match.today(System.currentTimeMillis()).plusDays((int) field(activity, "dayOffset"));
-        check(date.equals(dates.get(selected)), "the score selection and the rail agree");
+        check(selectedDate(activity).equals(dates.get(selected)), "the score selection and the rail agree");
+    }
+
+    private static LocalDate selectedDate(MainActivity activity) {
+        return Match.today(System.currentTimeMillis()).plusDays((int) field(activity, "dayOffset"));
     }
 
     private static void tap(LiquidGlass.LensBar rail, int index) {
@@ -106,8 +171,15 @@ public final class DateLensInstrumentation extends Instrumentation {
     }
 
     private static void touch(LiquidGlass.LensBar rail, long down, int action, int index) {
+        touchAt(rail, down, action, childCenter(rail, index));
+    }
+
+    private static float childCenter(LiquidGlass.LensBar rail, int index) {
         View child = rail.getChildAt(index);
-        float x = (child.getLeft() + child.getRight()) * 0.5f;
+        return (child.getLeft() + child.getRight()) * 0.5f;
+    }
+
+    private static void touchAt(LiquidGlass.LensBar rail, long down, int action, float x) {
         MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, rail.getHeight() * 0.5f, 0);
         try {
             rail.dispatchTouchEvent(event);

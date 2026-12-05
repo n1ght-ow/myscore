@@ -637,7 +637,7 @@ final class Ui {
         return bar;
     }
 
-    /** Draggable Liquid Glass 7-day date selector rail with clear top-layer refracting droplet. */
+    /** Seven-day rail with a single blue selection surface from drag through rest. */
     LiquidGlass.LensBar dateRailTrack() {
         LiquidGlass.LensBar bar = new LiquidGlass.LensBar(c, dark, LiquidGlass.LensBar.Kind.DATE_RAIL, scheduleAccent, scheduleMuted);
         bar.setPadding(dp(4), dp(4), dp(4), dp(4));

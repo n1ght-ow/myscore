@@ -634,7 +634,7 @@ implements ScoreAdapter.Host {
                 }
                 this.renderedScores = "";
                 if (this.active) {
-                    this.updateScoreRows();
+                    this.render(true);
                 }
                 if (BuildConfig.DEBUG) {
                     Log.i((String)"MyScorePerf", (String)("selection cache group=" + selectedGroup + " items=" + cached.matches().size()));
@@ -834,7 +834,8 @@ implements ScoreAdapter.Host {
         }
         if (preserve && this.tab == STANDINGS_TAB) return;
         if (preserve && this.tab == 0 && this.scoreList != null) {
-            if (this.scoreList.isInteracting() || SystemClock.uptimeMillis() - this.lastScoreScroll < 250L) {
+            if (this.scoreList.isInteracting() || (this.dateLensBar != null && this.dateLensBar.isSettlingDateSelection())
+                || SystemClock.uptimeMillis() - this.lastScoreScroll < 250L) {
                 this.handler.removeCallbacks(this.renderSoon);
                 this.handler.postDelayed(this.renderSoon, 250L);
                 return;
@@ -1217,7 +1218,7 @@ implements ScoreAdapter.Host {
         this.cs2EventsAction.setVisibility(visibility);
     }
 
-    /** Modern interactive 7-day horizontal date rail with draggable Liquid Glass lens + calendar modal shortcut. */
+    /** Seven-day date rail with a draggable selection and a calendar shortcut. */
     private LinearLayout dateSelector() {
         LocalDate today = Match.today(System.currentTimeMillis());
         LocalDate selected = this.from();
@@ -1262,7 +1263,11 @@ implements ScoreAdapter.Host {
             numViews[i] = num;
 
             LocalDate targetDate = chip.date();
-            cell.setOnClickListener(v -> this.selectDay(targetDate));
+            int index = i;
+            cell.setOnClickListener(v -> {
+                rail.setSelectedIndex(index, true);
+                this.selectDay(targetDate);
+            });
             LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, -2, 1f);
             if (i > 0) cp.setMarginStart(this.ui.dp(2));
             rail.addView(cell, cp);

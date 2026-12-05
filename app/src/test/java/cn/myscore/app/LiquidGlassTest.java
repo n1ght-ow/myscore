@@ -10,6 +10,20 @@ import org.junit.Test;
 public final class LiquidGlassTest {
 
     @Test
+    public void lensSettlesAtScreenCoordinatesOnHighRefreshDisplays() {
+        for (int fps : new int[]{60, 90, 120, 144}) {
+            LiquidGlass.SpringMath.State lens = new LiquidGlass.SpringMath.State(64f, LiquidGlass.LensMath.SETTLE_PIXELS);
+            lens.target = 1392.5f;
+            for (int frame = 0; frame < fps; frame++) {
+                LiquidGlass.SpringMath.advance(lens, 1f / fps,
+                    LiquidGlass.LensMath.REST_SLIDE_K, LiquidGlass.LensMath.REST_SLIDE_C);
+            }
+            assertTrue("lens settled at " + fps + " Hz", lens.settled());
+            assertEquals(lens.target, lens.value, 0f);
+        }
+    }
+
+    @Test
     public void pressSpringOvershootsAndConverges() {
         LiquidGlass.SpringMath.State state = new LiquidGlass.SpringMath.State(0f);
         state.target = 1f;

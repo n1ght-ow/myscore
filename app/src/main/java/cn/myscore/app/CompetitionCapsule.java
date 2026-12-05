@@ -78,7 +78,7 @@ final class CompetitionCapsule extends HorizontalScrollView {
 
     void select(String value, boolean animate) {
         int index = keys.indexOf(value);
-        if (index < 0) return;
+        if (index < 0 || index == selection) return;
         selection = index;
         tabs.setSelectedIndex(index, animate);
         View item = tabs.getChildAt(index);

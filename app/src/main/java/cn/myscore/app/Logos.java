@@ -34,12 +34,12 @@ final class Logos {
         t.setDaemon(true);
         return t;
     });
-    private static final ExecutorService WARM_POOL=Executors.newFixedThreadPool(2,r->{
+    private static final ExecutorService WARM_POOL=new ThreadPoolExecutor(2,2,0L,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(16),r->{
         Thread t=new Thread(r,"myscore-logo-warm");
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
         return t;
-    });
+    },new ThreadPoolExecutor.DiscardPolicy());
     private static final ExecutorService CLEANUP_POOL=Executors.newSingleThreadExecutor(r->{
         Thread t=new Thread(r,"myscore-logo-cleanup");
         t.setDaemon(true);
@@ -146,8 +146,12 @@ final class Logos {
         long now=System.currentTimeMillis();
         Long failed=FAILED.get(url);
         if(failed!=null&&now-failed<30_000)return;
+        requestVisible(crest,url,key,true);
+    }
+
+    private static void requestVisible(Crest crest,String url,String key,boolean retryWarmFailure) {
         crest.pendingKey=key;
-        Context app=image.getContext().getApplicationContext();
+        Context app=crest.image.getContext().getApplicationContext();
         CompletableFuture<Bitmap> future=new CompletableFuture<>(),existing=IN_FLIGHT.putIfAbsent(key,future);
         if(existing!=null)future=existing;
         else {
@@ -174,6 +178,9 @@ final class Logos {
             if(slot==null||!key.equals(slot.pendingKey)||!url.equals(slot.image.getTag()))return;
             slot.pendingKey=null;
             if(failure==null){slot.image.setImageBitmap(bitmap);slot.initials.setVisibility(android.view.View.GONE);}
+            else if(retryWarmFailure&&!FAILED.containsKey(url)&&slot.box.isAttachedToWindow()) {
+                requestVisible(slot,url,key,false);
+            }
         }));
     }
 
@@ -214,10 +221,11 @@ final class Logos {
             Long failed=FAILED.get(url);
             if(failed!=null&&System.currentTimeMillis()-failed<30_000)continue;
             String key=url+"@"+target+":crest:"+foreground;
-            if(MEMORY.get(key)!=null)continue;
-            CompletableFuture<Bitmap> created=new CompletableFuture<>(),running=IN_FLIGHT.putIfAbsent(key,created);
-            if(running!=null)continue;
-            WARM_POOL.submit(()-> {
+            if(MEMORY.get(key)!=null||IN_FLIGHT.containsKey(key))continue;
+            WARM_POOL.execute(()-> {
+                if(MEMORY.get(key)!=null)return;
+                CompletableFuture<Bitmap> created=new CompletableFuture<>();
+                if(IN_FLIGHT.putIfAbsent(key,created)!=null)return;
                 try {
                     if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Image warm cancelled");
                     Bitmap bitmap=crestBitmap(app,url,target,foreground,null);
@@ -225,6 +233,7 @@ final class Logos {
                     created.complete(bitmap);
                 } catch(Throwable e) {
                     // A quiet warm must not block the visible bind from trying again.
+                    IN_FLIGHT.remove(key,created);
                     created.completeExceptionally(e instanceof Exception?(Exception)e:new IOException("Image unavailable"));
                 } finally {IN_FLIGHT.remove(key,created);}
             });
@@ -321,14 +330,30 @@ final class Logos {
         });
     }
     private static void cleanup(File dir) {
-        File[] old=dir.listFiles();if(old==null)return;
-        long now=System.currentTimeMillis();
-        for(File f:old)if(now-f.lastModified()>14L*86400_000&&!f.delete())android.util.Log.d("MyScore","Image cache cleanup deferred");
+        expireImages(dir,14L*86400_000);
         cap(dir,300,64L*1024*1024);
+    }
+    private static boolean cacheImage(File file) {
+        String name=file.getName();
+        return file.isFile()&&!name.endsWith(".tmp")&&!name.endsWith(".new")&&!name.endsWith(".bak");
+    }
+    private static void expireImages(File dir,long maxAge) {
+        File[] files=dir.listFiles();if(files==null)return;
+        long cutoff=System.currentTimeMillis()-maxAge;
+        for(File file:files) {
+            if(file.lastModified()>=cutoff)continue;
+            if(file.getName().endsWith(".tmp")) {
+                file.delete(); // An abandoned prepared-image write from an older process.
+            } else if(cacheImage(file)) {
+                synchronized(fileLock(file)) {
+                    if(file.lastModified()<cutoff)new AtomicFile(file).delete();
+                }
+            }
+        }
     }
     /** Keep the disk cache bounded even when many teams/players are browsed. */
     private static void cap(File dir,int maxFiles,long maxBytes) {
-        File[] files=dir.listFiles();
+        File[] files=dir.listFiles(Logos::cacheImage);
         if(files==null||files.length==0)return;
         long total=0;for(File file:files)total+=file.length();
         if(files.length<=maxFiles&&total<=maxBytes)return;
@@ -336,8 +361,10 @@ final class Logos {
         int count=files.length;
         for(File file:files) {
             if(count<=maxFiles&&total<=maxBytes)break;
-            long length=file.length();
-            if(file.delete()){count--;total-=length;}
+            synchronized(fileLock(file)) {
+                long length=file.length();
+                if(file.delete()){count--;total-=length;}
+            }
         }
     }
     /** The trimmed, colour-corrected square that is actually drawn, cached per draw size. */
@@ -391,9 +418,7 @@ final class Logos {
         });
     }
     private static void cleanupPrepared(File dir) {
-        File[] files=dir==null?null:dir.listFiles();if(files==null)return;
-        long cutoff=System.currentTimeMillis()-21L*86400_000;
-        for(File f:files)if((f.getName().endsWith(".tmp")||f.lastModified()<cutoff)&&!f.delete())android.util.Log.d("MyScore","Prepared crest cleanup deferred");
+        expireImages(dir,21L*86400_000);
         cap(dir,800,96L*1024*1024);
     }
     private static String key(String url,Crest crest){return url+"@"+crest.targetPx+(crest.artwork?":art":":crest:"+crest.foreground);}

@@ -502,7 +502,9 @@ extends Activity {
                         this.load(true);
                         return;
                     }
-                    if (!this.match.finalised() && !this.match.cancelled() || !failure.isEmpty()) {
+                    if (RefreshPolicy.incompleteF1(this.detail)) {
+                        this.handler.postDelayed(this.tick, RefreshPolicy.retry(RefreshPolicy.SLOW_POLL, this.failures));
+                    } else if (!this.match.finalised() && !this.match.cancelled() || !failure.isEmpty()) {
                         long interval = RefreshPolicy.detail(this.match, System.currentTimeMillis());
                         long elapsed = result == null ? 0L : Math.max(0L, System.currentTimeMillis() - result.fetched);
                         this.handler.postDelayed(this.tick, RefreshPolicy.remaining(RefreshPolicy.retry(interval, this.failures), elapsed));

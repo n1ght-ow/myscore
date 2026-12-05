@@ -15,7 +15,6 @@ public final class BootReceiver extends BroadcastReceiver {
         Context target = app == null ? context : app;
         PendingResult pending = goAsync();
         if (pending == null) {
-            Http.init(target);
             CalendarJob.schedule(target);
             return;
         }

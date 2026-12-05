@@ -81,15 +81,20 @@ final class LiquidGlass {
             float value;
             float target;
             float velocity;
+            private final float settleDistance;
 
             State(float initial) {
+                this(initial, 1e-4f);
+            }
+
+            State(float initial, float settleDistance) {
                 this.value = initial;
                 this.target = initial;
-                this.velocity = 0f;
+                this.settleDistance = settleDistance;
             }
 
             boolean settled() {
-                return Math.abs(value - target) < 1e-4f && Math.abs(velocity) < 1e-3f;
+                return Math.abs(value - target) < settleDistance && Math.abs(velocity) < 10f * settleDistance;
             }
         }
 
@@ -772,6 +777,7 @@ final class LiquidGlass {
      * and variable-width lens interpolation deterministically.
      */
     static final class LensMath {
+        static final float SETTLE_PIXELS = 0.05f;
         // Exact spring parameters from glisse src/internal/segments.tsx (REST & DRAG)
         static final float REST_SLIDE_K = 1024.0f;
         static final float REST_SLIDE_C = 58.9f;
@@ -930,8 +936,10 @@ final class LiquidGlass {
         private boolean scheduled = false;
         private long lastFrameNanos = 0L;
 
-        private final SpringMath.State slideX = new SpringMath.State(0f);
-        private final SpringMath.State lensW = new SpringMath.State(0f);
+        // At high refresh rates, rounding a float at screen-sized coordinates can stop it
+        // advancing before it reaches the tighter tolerance used by normalized springs.
+        private final SpringMath.State slideX = new SpringMath.State(0f, LensMath.SETTLE_PIXELS);
+        private final SpringMath.State lensW = new SpringMath.State(0f, LensMath.SETTLE_PIXELS);
         private final SpringMath.State lift = new SpringMath.State(0f);
         private float slideK = LensMath.REST_SLIDE_K;
         private float slideC = LensMath.REST_SLIDE_C;
@@ -975,6 +983,7 @@ final class LiquidGlass {
         private final int[] viewportLocation = new int[2];
         private final int[] contentLocation = new int[2];
         private final int[] lensLocation = new int[2];
+        private final int[] scrollerLocation = new int[2];
         private int snapshotBackdropLeft, snapshotBackdropTop;
         private boolean backdropCaptured;
         private boolean backdropVisible;
@@ -1141,6 +1150,15 @@ final class LiquidGlass {
                 Choreographer.getInstance().removeFrameCallback(this);
                 scheduled = false;
             }
+            gestureActive = dragging = false;
+            if (selectedIndex >= 0 && selectedIndex < centers.length) {
+                slideX.value = slideX.target = centers[selectedIndex];
+                lensW.value = lensW.target = widths[selectedIndex];
+                setHoverIndex(selectedIndex, false);
+            }
+            slideX.velocity = lensW.velocity = 0f;
+            lift.value = lift.target = lift.velocity = 0f;
+            updateBackgroundTouch(0f, 0f, 0f);
             releaseSnapshot();
             backdropPixels = null;
             backdropCaptured = false;
@@ -1307,7 +1325,8 @@ final class LiquidGlass {
                     }
                     slideX.target = anchorCenterX;
                     lensW.target = widths[pressedIndex];
-                    lift.target = 1f;
+                    // Date taps move the resting selection. Refraction is reserved for dragging.
+                    lift.target = kind == Kind.DATE_RAIL ? 0f : 1f;
                     setHoverIndex(pressedIndex, false);
                     updateBackgroundTouch(localX, localY, 1f);
                     startFrames();
@@ -1318,6 +1337,7 @@ final class LiquidGlass {
                     float dxRaw = rawX - downRawX;
                     if (!dragging && Math.abs(dxRaw) > 6f * density) {
                         dragging = true;
+                        lift.target = 1f;
                         dismissPressedTooltip();
                     }
                     touchLocalX = localX;
@@ -1328,7 +1348,7 @@ final class LiquidGlass {
                     startFrames();
                     return true;
                 }
-                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
                     if (!gestureActive) return false;
                     removeCallbacks(showPressedTooltip);
                     boolean up = action == MotionEvent.ACTION_UP;
@@ -1377,11 +1397,10 @@ final class LiquidGlass {
             setHoverIndex(LensMath.nearestIndex(center, centers), true);
         }
 
-        private void autoScrollParentIfNeeded(float dt) {
-            if (!(getParent() instanceof HorizontalScrollView scroller)) return;
-            int[] location = new int[2];
-            scroller.getLocationOnScreen(location);
-            float x = lastRawX - location[0];
+        private boolean autoScrollParentIfNeeded(float dt) {
+            if (!(getParent() instanceof HorizontalScrollView scroller)) return false;
+            scroller.getLocationOnScreen(scrollerLocation);
+            float x = lastRawX - scrollerLocation[0];
             float edge = 32f * density;
             int step = Math.max(1, Math.round(dt * 420f * density));
             int previous = scroller.getScrollX();
@@ -1391,9 +1410,10 @@ final class LiquidGlass {
                 scroller.scrollBy(step, 0);
             }
             int delta = scroller.getScrollX() - previous;
-            if (delta == 0) return;
+            if (delta == 0) return false;
             touchLocalX += delta;
             updateDraggedLens();
+            return true;
         }
 
         private void updateBackgroundTouch(float x, float y, float active) {
@@ -1432,12 +1452,10 @@ final class LiquidGlass {
             SpringMath.advance(lift, dt, liftK, liftC);
 
             // Auto-scroll smoothly while holding finger near HorizontalScrollView edge
-            if (gestureActive && dragging) {
-                autoScrollParentIfNeeded(dt);
-            }
+            boolean autoScrolling = gestureActive && dragging && autoScrollParentIfNeeded(dt);
 
             invalidate();
-            if (!slideX.settled() || !lensW.settled() || !lift.settled() || gestureActive) {
+            if (!slideX.settled() || !lensW.settled() || !lift.settled() || autoScrolling) {
                 scheduled = true;
                 Choreographer.getInstance().postFrameCallback(this);
             }

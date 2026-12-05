@@ -26,12 +26,14 @@ public final class EnglishUiInstrumentation extends Instrumentation {
     private int checks;
     private String theme;
     private String only;
+    private boolean cachedDetails;
     private final List<String> untranslated = new ArrayList<>();
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         theme = args == null ? "dark" : args.getString("theme", "dark");
         only = args == null ? "all" : args.getString("routes", "all");
+        cachedDetails = args != null && "true".equals(args.getString("cachedDetails"));
         start();
     }
 
@@ -54,11 +56,12 @@ public final class EnglishUiInstrumentation extends Instrumentation {
             if (!only.equals("detail")) chrome();
             if (!only.equals("chrome")) details();
             check(untranslated.isEmpty(), "Untranslated content: " + untranslated);
-            report.putString("stream", "\nPASS: " + checks + " English UI checks (" + theme + ", " + only + ").\n");
+            report.putString("stream", "\nPASS: " + checks + " English UI checks (" + theme + ", " + only
+                + (cachedDetails ? ", cached details" : "") + ").\n");
         } catch (Throwable failure) {
             code = Activity.RESULT_CANCELED;
             android.util.Log.e("MyScoreEnglish", "Audit failed", failure);
-            report.putString("stream", "\nFAIL after " + checks + ": " + android.util.Log.getStackTraceString(failure));
+            report.putString("stream", "\nFAIL after " + checks + ": " + failure + "\n" + android.util.Log.getStackTraceString(failure));
         } finally { settings.edit().putString("theme", original).commit(); }
         finish(code, report);
     }
@@ -208,8 +211,8 @@ public final class EnglishUiInstrumentation extends Instrumentation {
         for (String[] target : targets) {
             Match request = new Match();
             request.league = target[0]; request.id = target[1]; request.group = Competition.find(target[0]).group;
-            MatchDetail detail = repository.fetch(request, true);
-            check(detail.match.id.equals(request.id), "real detail " + request.league);
+            MatchDetail detail = cachedDetails ? repository.cached(request) : repository.fetch(request, true);
+            check(detail != null && detail.match.id.equals(request.id), "real detail " + request.league);
             Activity screen = launch(new Intent(getTargetContext(), DetailActivity.class).putExtra("match", detail.match.json().toString()));
             waitFor(screen, "Overview", 5000);
             SystemClock.sleep(250);

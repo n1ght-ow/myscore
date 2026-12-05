@@ -709,18 +709,48 @@ final class Ui {
         return bar;
     }
 
-    /** Centers both glass capsules and reserves their measured height at the end of scrolling content. */
-    void placeBottomNavigation(FrameLayout host, LiquidGlass.LensBar navigation,
+    /** Fits both glass capsules to the viewport and keeps the end of the page reachable. */
+    void placeBottomNavigation(FrameLayout host, View page, LiquidGlass.LensBar navigation,
                                View filters, java.util.function.IntConsumer reserve) {
+        int bottomMargin = dp(10);
         LinearLayout dock = new LinearLayout(c) {
+            private boolean separateFromPage;
+            private int lastReserve = -1;
+
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 int available = MeasureSpec.getSize(widthSpec);
                 int capsuleWidth = Math.min(dp(352), Math.round(available * 0.82f));
+                boolean hasFilters = filters != null && filters.getVisibility() == View.VISIBLE;
+                int gap = dp(8);
+                separateFromPage = available >= 2 * capsuleWidth + gap
+                    && MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED && MeasureSpec.getSize(heightSpec) < dp(440);
+                boolean sideBySide = hasFilters && separateFromPage;
+                setOrientation(sideBySide ? HORIZONTAL : VERTICAL);
+                setGravity(sideBySide ? Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM : Gravity.CENTER_HORIZONTAL);
                 navigation.getLayoutParams().width = capsuleWidth;
                 if (filters != null) filters.getLayoutParams().width = capsuleWidth;
-                ((LinearLayout.LayoutParams) navigation.getLayoutParams()).topMargin =
-                    filters != null && filters.getVisibility() == View.VISIBLE ? dp(8) : 0;
+                LinearLayout.LayoutParams navigationParams = (LinearLayout.LayoutParams) navigation.getLayoutParams();
+                navigationParams.topMargin = hasFilters && !sideBySide ? gap : 0;
+                boolean rtl = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+                navigationParams.leftMargin = sideBySide && !rtl ? gap : 0;
+                navigationParams.rightMargin = sideBySide && rtl ? gap : 0;
                 super.onMeasure(widthSpec, heightSpec);
+            }
+
+            @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+                super.onLayout(changed, left, top, right, bottom);
+                int dockSpace = bottom - top + bottomMargin + dp(8);
+                FrameLayout.LayoutParams pageParams = (FrameLayout.LayoutParams) page.getLayoutParams();
+                int margin = separateFromPage ? dockSpace : 0;
+                if (pageParams.bottomMargin != margin) {
+                    pageParams.bottomMargin = margin;
+                    page.setLayoutParams(pageParams);
+                }
+                int contentReserve = separateFromPage ? dp(8) : dockSpace;
+                if (lastReserve != contentReserve) {
+                    lastReserve = contentReserve;
+                    reserve.accept(contentReserve);
+                }
             }
         };
         dock.setOrientation(LinearLayout.VERTICAL);
@@ -731,14 +761,9 @@ final class Ui {
         LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-2, -2);
         dock.addView(navigation, barParams);
 
-        int bottomMargin = dp(10);
         FrameLayout.LayoutParams dockParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         dockParams.setMargins(dp(12), 0, dp(12), bottomMargin);
         host.addView(dock, dockParams);
-        dock.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            int height = bottom - top;
-            if (height > 0 && height != oldBottom - oldTop) reserve.accept(height + bottomMargin + dp(8));
-        });
     }
 
     HorizontalScrollView scrollableSegments(LinearLayout track) {

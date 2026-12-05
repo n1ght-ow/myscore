@@ -72,7 +72,12 @@ final class DetailRepository {
         // After SETTLED_RECHECK it is re-read once so a source correction can still land.
         boolean frozen=old!=null&&old.fetched>0&&RefreshPolicy.frozenDetail(m,old.match)
             && now-old.fetched>=0&&now-old.fetched<RefreshPolicy.SETTLED_RECHECK;
-        if(!force&&old!=null&&!migration&&(frozen||RefreshPolicy.freshDetail(m,old.match,old.fetched,now)))return observed(old);
+        boolean fresh=old!=null&&RefreshPolicy.freshDetail(m,old.match,old.fetched,now);
+        if(RefreshPolicy.incompleteF1(old)) {
+            frozen=false;
+            fresh&=now-old.fetched<RefreshPolicy.SLOW_POLL;
+        }
+        if(!force&&old!=null&&!migration&&(frozen||fresh))return observed(old);
         MatchDetail next=DetailSources.fetch(m);
         if(m.group.equals("足球")&&next.facts.stream().noneMatch(f->f.label().equals("阵容资料版本")))next.fact("阵容资料版本","0");
         next.bodySignature();
@@ -131,9 +136,7 @@ final class DetailRepository {
             }
         }
         if(newerRaw==null&&WRITES.incrementAndGet()%32==1) {
-            Repository.scheduleCacheCleanup(dir,14L*86400_000,path->{
-                synchronized(CACHE_LOCK) {HOT_CACHE.remove(path);}
-            });
+            Repository.scheduleCacheCleanup(dir,14L*86400_000,CACHE_LOCK,HOT_CACHE::remove);
         }
         if(newerRaw!=null) {
             try {

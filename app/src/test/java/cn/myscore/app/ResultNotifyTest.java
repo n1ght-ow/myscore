@@ -106,10 +106,13 @@ public class ResultNotifyTest {
     }
 
     @Test public void shouldRescheduleFinishAvoidsResettingMatchingWindow() {
-        assertTrue(CalendarJob.shouldRescheduleFinish(false, 0L, 8 * 60_000L));
-        assertFalse(CalendarJob.shouldRescheduleFinish(true, 8 * 60_000L, 8 * 60_000L));
-        assertFalse(CalendarJob.shouldRescheduleFinish(true, 165 * 60_000L, 165 * 60_000L - 30_000L));
-        assertTrue(CalendarJob.shouldRescheduleFinish(true, 165 * 60_000L, 55 * 60_000L));
-        assertTrue(CalendarJob.shouldRescheduleFinish(true, 8 * 60_000L, 9 * 60_000L));
+        long now=60_000L;
+        long pending=now+8*60_000L;
+        assertTrue(CalendarJob.shouldRescheduleFinish(0L,pending,now,false));
+        assertFalse(CalendarJob.shouldRescheduleFinish(pending,pending,now,false));
+        assertFalse(CalendarJob.shouldRescheduleFinish(pending,pending-30_000L,now,false));
+        assertTrue(CalendarJob.shouldRescheduleFinish(pending,pending-60_000L,now,false));
+        assertFalse(CalendarJob.shouldRescheduleFinish(now,pending,now,false));
+        assertTrue(CalendarJob.shouldRescheduleFinish(pending,pending,now,true));
     }
 }

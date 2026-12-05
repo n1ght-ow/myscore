@@ -235,6 +235,12 @@ public final class DomesticEsports {
     }
     /** Flat parallel submission prevents nested pool starvation inside WORKERS. */
     public static List<Match> cs2(LocalDate from,LocalDate to,long now,boolean force) throws Exception {
+        return cs2Schedule(from,to,now,force).matches();
+    }
+
+    record Schedule(List<Match> matches, boolean incomplete) {}
+
+    static Schedule cs2Schedule(LocalDate from,LocalDate to,long now,boolean force) throws Exception {
         Future<List<Match>> spiritFutureTask=WORKERS.submit(()->spiritPages("future",from,now));
         Future<List<Match>> spiritPastTask=WORKERS.submit(()->spiritPages("past",from,now));
         Future<List<Match>> liveTask=WORKERS.submit(()->liveSessions(now,force));
@@ -264,6 +270,7 @@ public final class DomesticEsports {
                 if(e instanceof InterruptedException) throw e;
                 if(failure==null) failure=e;
             }
+            boolean scheduleIncomplete=failure!=null;
             List<Match> liveMatches=null;
             try {
                 liveMatches=awaitTask(liveTask);
@@ -274,7 +281,9 @@ public final class DomesticEsports {
             if(!spiritOk && tierMatches==null && liveMatches==null) {
                 throw failure!=null?failure:new Exception("CS2 赛程读取失败");
             }
-            return mergeLive(merge(spiritOk?spiritMatches:null,tierMatches),liveMatches);
+            boolean liveIncomplete=liveMatches==null&&!Match.today(now).isBefore(from)&&!Match.today(now).isAfter(to);
+            return new Schedule(mergeLive(merge(spiritOk?spiritMatches:null,tierMatches),liveMatches),
+                scheduleIncomplete||liveIncomplete);
         } finally {
             if(!spiritFutureTask.isDone())spiritFutureTask.cancel(true);
             if(!spiritPastTask.isDone())spiritPastTask.cancel(true);

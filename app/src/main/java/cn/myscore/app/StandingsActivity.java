@@ -50,7 +50,7 @@ public final class StandingsActivity extends Activity {
             if (index != 1) openMainTab(index == 0 ? 0 : 1);
         });
         nav.setBackdropSource(page.scrollView(), nav, ui.scheduleBackground);
-        ui.placeBottomNavigation(root, nav, page.filters(), page::reserveBottom);
+        ui.placeBottomNavigation(root, page.view(), nav, page.filters(), page::reserveBottom);
         setContentView(root);
         root.requestApplyInsets();
     }

@@ -232,7 +232,6 @@ final class WatchRepository {
                     bili.put(source, new BiliState(complete ? fetchedAt : fetchedAt - BILI_TTL + BILI_FAIL, episodes));
                     if (complete) biliFailedUntil.remove(source);
                     else biliFailedUntil.put(source, System.currentTimeMillis() + BILI_FAIL);
-                    saveBili(source);
                 } else {
                     biliFailedUntil.put(source, System.currentTimeMillis() + BILI_FAIL);
                 }
@@ -243,6 +242,7 @@ final class WatchRepository {
                     try { waiter.run(); } catch (RuntimeException ignored) {}
                 }
             });
+            if (episodes != null) saveBili(source);
         });
     }
 

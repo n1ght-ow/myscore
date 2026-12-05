@@ -6,6 +6,7 @@ import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
+import android.os.PersistableBundle;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -19,25 +20,34 @@ import java.util.concurrent.FutureTask;
 public final class CalendarJob extends JobService {
     private static final int ID=24701;
     private static final int ID_FINISH=24705;
+    private static final String FINISH_AT="finish_at";
     private static final long FINISH_RESCHEDULE_TOLERANCE_MS=60_000L;
     private static final ExecutorService WORKER=Executors.newSingleThreadExecutor(r->{
         Thread t=new Thread(r,"myscore-calendar-job");
         t.setDaemon(true);
         return t;
     });
+    private static final ExecutorService SCHEDULER=Executors.newSingleThreadExecutor(r->{
+        Thread t=new Thread(r,"myscore-calendar-schedule");
+        t.setDaemon(true);
+        return t;
+    });
     private final ConcurrentHashMap<Integer,Future<?>> tasks=new ConcurrentHashMap<>();
 
     static void scheduleAsync(Context context,Runnable onDone) {
+        scheduleAsync(context,false,onDone);
+    }
+
+    private static void scheduleAsync(Context context,boolean finishedOneShot,Runnable onDone) {
         if(context==null) {
             if(onDone!=null)onDone.run();
             return;
         }
         Context app=context.getApplicationContext();
         Context target=app==null?context:app;
-        WORKER.execute(()->{
+        SCHEDULER.execute(()->{
             try {
-                Http.init(target);
-                schedule(target);
+                applySchedule(target,finishedOneShot);
             } catch(RuntimeException ignored) {
             } finally {
                 if(onDone!=null)onDone.run();
@@ -46,9 +56,10 @@ public final class CalendarJob extends JobService {
     }
 
     public static void schedule(Context context) {
-        if(context==null)return;
-        Context app=context.getApplicationContext();
-        if(app==null)app=context;
+        scheduleAsync(context,null);
+    }
+
+    private static void applySchedule(Context app,boolean finishedOneShot) {
         JobScheduler scheduler=app.getSystemService(JobScheduler.class);
         if(scheduler==null)return;
         CalendarSync calendar=new CalendarSync(app);
@@ -65,15 +76,22 @@ public final class CalendarJob extends JobService {
                 .setPeriodic(60*60_000L,15*60_000L)
                 .build());
         }
-        long finishDelay=nextFinishCheckDelay(calendar.subscriptions(),System.currentTimeMillis());
+        long now=System.currentTimeMillis();
+        long finishDelay=nextFinishCheckDelay(calendar.subscriptions(),now);
         if(finishDelay<0) {
             scheduler.cancel(ID_FINISH);
         } else {
             JobInfo existing=scheduler.getPendingJob(ID_FINISH);
-            if(shouldRescheduleFinish(existing!=null,existing==null?0L:existing.getMinLatencyMillis(),finishDelay)) {
+            long desiredAt=now+finishDelay;
+            long existingAt=existing==null?0L:existing.getExtras().getLong(FINISH_AT,now+existing.getMinLatencyMillis());
+            // A pending job can be waiting on connectivity. Do not keep pushing it back.
+            if(shouldRescheduleFinish(existingAt,desiredAt,now,finishedOneShot)) {
+                PersistableBundle extras=new PersistableBundle();
+                extras.putLong(FINISH_AT,desiredAt);
                 scheduler.schedule(new JobInfo.Builder(ID_FINISH,component)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setPersisted(true)
+                    .setExtras(extras)
                     .setMinimumLatency(finishDelay)
                     .setBackoffCriteria(60_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
                     .build());
@@ -81,9 +99,9 @@ public final class CalendarJob extends JobService {
         }
     }
 
-    static boolean shouldRescheduleFinish(boolean hasExisting,long existingLatencyMs,long desiredDelayMs) {
-        if(!hasExisting)return true;
-        return Math.abs(existingLatencyMs-desiredDelayMs)>=FINISH_RESCHEDULE_TOLERANCE_MS;
+    static boolean shouldRescheduleFinish(long existingAt,long desiredAt,long now,boolean finishedOneShot) {
+        if(finishedOneShot||existingAt==0L)return true;
+        return existingAt>now&&Math.abs(existingAt-desiredAt)>=FINISH_RESCHEDULE_TOLERANCE_MS;
     }
 
     static long nextFinishCheckDelay(List<Match> subscriptions,long now) {
@@ -146,11 +164,12 @@ public final class CalendarJob extends JobService {
                 retry=result.failed>0;
             } catch(RuntimeException e) {retry=true;}
             finally {
-                tasks.remove(jobId,holder[0]);
-                jobFinished(params,retry);
-                if(!retry) {
-                    try{schedule(app);}catch(RuntimeException ignored){}
-                }
+                boolean needsRetry=retry;
+                getMainExecutor().execute(()->{
+                    if(!tasks.remove(jobId,holder[0]))return;
+                    jobFinished(params,needsRetry);
+                    if(!needsRetry)scheduleAsync(app,jobId==ID_FINISH,null);
+                });
             }
         },null);
         holder[0]=task;

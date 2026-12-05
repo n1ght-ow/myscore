@@ -58,8 +58,8 @@ public final class DetailSources {
             for(Map.Entry<String,Future<JSONObject>> t:tasks.entrySet()){
                 long remaining=deadline-System.nanoTime();
                 try{
-                    if(remaining<=0){t.getValue().cancel(true);failures++;continue;}
-                    statistics.put(t.getKey(),t.getValue().get(remaining,TimeUnit.NANOSECONDS));
+                    // A completed driver is still usable after another driver used up the budget.
+                    statistics.put(t.getKey(),t.getValue().get(Math.max(0L,remaining),TimeUnit.NANOSECONDS));
                 }catch(InterruptedException e){
                     Thread.currentThread().interrupt();
                     throw e;

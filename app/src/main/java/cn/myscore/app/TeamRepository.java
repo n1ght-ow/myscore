@@ -140,9 +140,7 @@ final class TeamRepository {
             }
         }
         if(WRITES.incrementAndGet()%32==1) {
-            Repository.scheduleCacheCleanup(target.getParentFile(),14L*24*60*60_000,path->{
-                synchronized(LOCK) {HOT_CACHE.remove(path);}
-            });
+            Repository.scheduleCacheCleanup(target.getParentFile(),14L*24*60*60_000,LOCK,HOT_CACHE::remove);
         }
     }
 }

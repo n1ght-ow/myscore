@@ -3,9 +3,16 @@ package cn.myscore.app;
 import android.app.Application;
 import android.content.SharedPreferences;
 import java.io.File;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 
 /** Process-wide hooks for memory pressure; activities keep their own UI state. */
 public final class MyScoreApp extends Application {
+    private final Executor trimWorker=Executors.newSingleThreadExecutor(r->{
+        Thread t=new Thread(r,"myscore-cache-trim");
+        t.setDaemon(true);
+        return t;
+    });
     @Override public void onCreate() {
         super.onCreate();
         Http.init(this);
@@ -62,11 +69,14 @@ public final class MyScoreApp extends Application {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         Logos.trimMemory(level);
-        FootballProfiles.trimMemory(level);
-        Repository.trimMemory(level);
-        DetailRepository.trimMemory(level);
-        TeamRepository.trimMemory(level);
-        DomesticEsports.trimMemory(level);
-        StandingsStore.trimMemory(level);
+        // A cache writer can hold its lock through disk I/O. Do not wait for it on the UI thread.
+        trimWorker.execute(()->{
+            FootballProfiles.trimMemory(level);
+            Repository.trimMemory(level);
+            DetailRepository.trimMemory(level);
+            TeamRepository.trimMemory(level);
+            DomesticEsports.trimMemory(level);
+            StandingsStore.trimMemory(level);
+        });
     }
 }

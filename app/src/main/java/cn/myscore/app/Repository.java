@@ -101,7 +101,7 @@ public final class Repository {
         }
     }
 
-    static void scheduleCacheCleanup(File dir,long maxAgeMs,java.util.function.Consumer<String> onDeleted) {
+    static void scheduleCacheCleanup(File dir,long maxAgeMs,Object writeLock,java.util.function.Consumer<String> onDeleted) {
         if(dir==null)return;
         String dirKey=dir.getAbsolutePath();
         if(!CLEANUP_IN_FLIGHT.add(dirKey))return;
@@ -111,7 +111,9 @@ public final class Repository {
                 if(files==null)return;
                 long cutoff=System.currentTimeMillis()-maxAgeMs;
                 for(File old:files) {
-                    if(old.isFile()&&old.lastModified()<cutoff) {
+                    if(!old.isFile()||old.lastModified()>=cutoff)continue;
+                    synchronized(writeLock) {
+                        if(!old.isFile()||old.lastModified()>=cutoff)continue;
                         if(old.delete()&&onDeleted!=null)onDeleted.accept(old.getAbsolutePath());
                     }
                 }
@@ -194,7 +196,7 @@ public final class Repository {
         if(previous!=null&&previous.epoch!=currentEpoch){failures.remove(key,previous);previous=null;}
         // A settled view is re-read only after a long interval, so a later reschedule or a
         // source correction can still reach an open page without polling every ten seconds.
-        if(!force && !scoreMigration && b.error.isEmpty() && b.fetched>0 && RefreshPolicy.settled(b.matches)
+        if(!force && previous==null && !scoreMigration && b.error.isEmpty() && b.fetched>0 && RefreshPolicy.settled(b.matches)
             && now-b.fetched>=0 && now-b.fetched<RefreshPolicy.SETTLED_RECHECK) {
             android.util.Log.i("MyScorePerf","skip settled view source="+c.id);
             return b;
@@ -211,7 +213,14 @@ public final class Repository {
             if(Thread.currentThread().isInterrupted())throw new InterruptedException();
             b.error="";
             List<Match> matches;
-            if(c.id.equals("cs2")) matches=DomesticEsports.cs2(from,to,now,force);
+            if(c.id.equals("cs2")) {
+                DomesticEsports.Schedule schedule=DomesticEsports.cs2Schedule(from,to,now,force);
+                matches=schedule.matches();
+                if(schedule.incomplete()) {
+                    b.error="Some CS2 schedule sources are unavailable";
+                    matches=DomesticEsports.mergeLive(b.matches,matches);
+                }
+            }
             else if(c.id.equals(NationalTeams.LEAGUE)) matches=national(b,force);
             else {
                 matches=espn(c,from,to,now,force,retry,b);
@@ -423,9 +432,7 @@ public final class Repository {
         }
         // Keep score cache bounded without holding CACHE_LOCK across directory scans.
         if(CACHE_WRITES.incrementAndGet()%32==1) {
-            scheduleCacheCleanup(target.getParentFile(),14L*24*60*60_000,path->{
-                synchronized(CACHE_LOCK) {HOT_CACHE.remove(path);}
-            });
+            scheduleCacheCleanup(target.getParentFile(),14L*24*60*60_000,CACHE_LOCK,HOT_CACHE::remove);
         }
     }
 }

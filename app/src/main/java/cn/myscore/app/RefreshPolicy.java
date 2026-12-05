@@ -158,6 +158,10 @@ final class RefreshPolicy {
         if(!sameDetailState(requested,cached))return false;
         long age=now-fetched;return fetched>0&&age>=0&&age<Math.max(1000,detail(requested,now)-500);
     }
+
+    static boolean incompleteF1(MatchDetail detail) {
+        return detail!=null&&"F1".equals(detail.match.group)&&!detail.warning.isBlank();
+    }
     static long retry(long interval,int failures){return interval>=120_000?interval:Math.min(120_000,interval*(1L<<Math.min(4,Math.max(0,failures))));}
     static long remaining(long interval,long elapsed){return Math.max(1000,interval-Math.max(0,elapsed));}
     /** Wake once at the next Beijing midnight so an open page re-anchors its relative date. */

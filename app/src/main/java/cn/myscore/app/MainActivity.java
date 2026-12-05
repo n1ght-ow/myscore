@@ -272,6 +272,8 @@ implements ScoreAdapter.Host {
                 }
                 this.load(false);
             });
+        });
+        this.calendarWorker.submit(() -> {
             if (CalendarSync.permitted((Context)this)) {
                 this.ensureCalendar(false);
                 this.handler.post(() -> {
@@ -961,7 +963,7 @@ implements ScoreAdapter.Host {
         }
         List<Match> all = this.snapshot.matches();
         this.watches.prepare(all, this::onWatchChanged);
-        this.refreshFeedBar();
+        this.refreshFeedBar(all);
         String signature = this.scoreSignature(all);
         if (signature.equals(this.renderedScores)) {
             return;
@@ -1102,7 +1104,6 @@ implements ScoreAdapter.Host {
     private void toggleLens(String target) {
         this.lens = target.equals(this.lens) ? ScoreFeedOrganizer.LENS_ALL : target;
         this.renderedScores = "";
-        this.refreshFeedBar();
         this.updateScoreRows();
     }
 
@@ -1148,9 +1149,8 @@ implements ScoreAdapter.Host {
         parent.addView(bar);
     }
 
-    private void refreshFeedBar() {
+    private void refreshFeedBar(List<Match> all) {
         if (this.feedStatus == null || this.tab != 0) return;
-        List<Match> all = this.snapshot.matches();
         ScoreFeedOrganizer.FeedSummary summary = ScoreFeedOrganizer.summarize(all, this.subscribed);
 
         if (summary.live() > 0) {
@@ -1357,7 +1357,6 @@ implements ScoreAdapter.Host {
         if (!ScoreFeedOrganizer.LENS_ALL.equals(this.lens)) {
             this.lens = ScoreFeedOrganizer.LENS_ALL;
             this.renderedScores = "";
-            this.refreshFeedBar();
             this.updateScoreRows();
             return;
         }
@@ -1909,7 +1908,7 @@ implements ScoreAdapter.Host {
             this.scoreFilters = new CompetitionCapsule(this.ui, true, filter -> this.select(0, filter, this.dayOffset));
             this.dockFilters = new FrameLayout(this);
             this.dockFilters.addView(this.scoreFilters, new FrameLayout.LayoutParams(-1, -2));
-            this.ui.placeBottomNavigation(this.stage, this.nav, this.dockFilters, bottom -> {
+            this.ui.placeBottomNavigation(this.stage, this.pages, this.nav, this.dockFilters, bottom -> {
                 this.dockBottom = bottom;
                 this.reserveDockSpace(bottom);
             });

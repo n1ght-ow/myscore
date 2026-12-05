@@ -199,4 +199,44 @@ public class F1StandingsTest {
         assertEquals("车队", standings.sections().get(0).title());
         assertFalse(Thread.interrupted());
     }
+
+    @Test public void loadParallelFetchesBothTablesConcurrently() throws Exception {
+        java.util.concurrent.CountDownLatch bothStarted = new java.util.concurrent.CountDownLatch(2);
+        F1Standings.Fetcher fetcher = url -> {
+            bothStarted.countDown();
+            assertTrue("expected both F1 standings requests to run concurrently",
+                bothStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            return url.contains("driverstandings") ? DRIVERS : CONSTRUCTORS;
+        };
+
+        Standings standings = F1Standings.loadParallel(fetcher);
+
+        assertEquals(2, standings.sections().size());
+        assertEquals("车手", standings.sections().get(0).title());
+        assertEquals("车队", standings.sections().get(1).title());
+    }
+
+    @Test public void loadParallelHandlesSingleSourceTimeoutAndPropagatesInterrupt() throws Exception {
+        F1Standings.Fetcher timeoutDrivers = url -> {
+            if (url.contains("driverstandings")) throw new SocketTimeoutException("slow");
+            return CONSTRUCTORS;
+        };
+        Standings partial = F1Standings.loadParallel(timeoutDrivers);
+        assertEquals(1, partial.sections().size());
+        assertEquals("车队", partial.sections().get(0).title());
+        assertFalse(Thread.interrupted());
+
+        F1Standings.Fetcher interrupted = url -> {
+            if (url.contains("driverstandings")) throw new InterruptedIOException("cancelled");
+            return CONSTRUCTORS;
+        };
+        try {
+            F1Standings.loadParallel(interrupted);
+            fail("interrupt must be rethrown");
+        } catch (InterruptedIOException expected) {
+            assertEquals("cancelled", expected.getMessage());
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+    }
 }

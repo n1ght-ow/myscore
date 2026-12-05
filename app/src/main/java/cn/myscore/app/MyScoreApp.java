@@ -8,9 +8,12 @@ import java.io.File;
 public final class MyScoreApp extends Application {
     @Override public void onCreate() {
         super.onCreate();
-        removeLegacyLolData();
         Http.init(this);
         CalendarCloudSync.initialize(this);
+        Thread cleanup=new Thread(this::removeLegacyLolData,"myscore-legacy-migration");
+        cleanup.setDaemon(true);
+        cleanup.setPriority(Thread.MIN_PRIORITY);
+        cleanup.start();
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             private int started;
             private boolean rotating;
@@ -59,5 +62,11 @@ public final class MyScoreApp extends Application {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         Logos.trimMemory(level);
+        FootballProfiles.trimMemory(level);
+        Repository.trimMemory(level);
+        DetailRepository.trimMemory(level);
+        TeamRepository.trimMemory(level);
+        DomesticEsports.trimMemory(level);
+        StandingsStore.trimMemory(level);
     }
 }

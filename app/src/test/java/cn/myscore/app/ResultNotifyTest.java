@@ -104,4 +104,12 @@ public class ResultNotifyTest {
         quali.title = "排位赛";
         assertEquals(65 * 60_000L, CalendarJob.expectedFinishOffsetMs(quali));
     }
+
+    @Test public void shouldRescheduleFinishAvoidsResettingMatchingWindow() {
+        assertTrue(CalendarJob.shouldRescheduleFinish(false, 0L, 8 * 60_000L));
+        assertFalse(CalendarJob.shouldRescheduleFinish(true, 8 * 60_000L, 8 * 60_000L));
+        assertFalse(CalendarJob.shouldRescheduleFinish(true, 165 * 60_000L, 165 * 60_000L - 30_000L));
+        assertTrue(CalendarJob.shouldRescheduleFinish(true, 165 * 60_000L, 55 * 60_000L));
+        assertTrue(CalendarJob.shouldRescheduleFinish(true, 8 * 60_000L, 9 * 60_000L));
+    }
 }

@@ -63,6 +63,14 @@ public final class DomesticEsports {
     static void clearCacheForTests() {
         synchronized(FEED_CACHE_LOCK) {FEED_CACHE.clear();}
     }
+    static void trimMemory(int level) {
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            synchronized(FEED_CACHE_LOCK) {FEED_CACHE.clear();}
+        }
+    }
     static boolean isTierOne(String grade,String label){
         return "1".equals(grade)||"2".equals(grade)||"7".equals(grade)
             ||"Major".equals(label)||"S+赛事".equals(label)||"S级赛事".equals(label);

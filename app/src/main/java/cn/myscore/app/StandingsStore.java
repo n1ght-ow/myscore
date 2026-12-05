@@ -27,6 +27,15 @@ final class StandingsStore {
 
     StandingsStore(File cacheDirectory) { directory = new File(cacheDirectory, "standings-v1"); }
 
+    static void trimMemory(int level) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            || level == android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            HOT.clear();
+        }
+    }
+
     Snapshot hot(String sport, long now) {
         Snapshot result = HOT.get(sport);
         return result != null && result.usable(now) ? result : null;
@@ -35,23 +44,33 @@ final class StandingsStore {
     Snapshot read(String sport, long now) {
         Snapshot result = hot(sport, now);
         if (result != null) return result;
+        byte[] bytes;
         synchronized (DISK_LOCK) {
             result = hot(sport, now);
             if (result != null) return result;
             try {
                 File path = path(sport);
                 if (path.length() > MAX_BYTES) return null;
-                byte[] bytes = new AtomicFile(path).readFully();
+                bytes = new AtomicFile(path).readFully();
                 if (bytes.length > MAX_BYTES) return null;
-                result = decode(sport, new JSONObject(new String(bytes, StandardCharsets.UTF_8)));
-                if (!result.usable(now)) return null;
-                HOT.put(sport, result);
-                return result;
             } catch (Exception unavailable) { return null; }
         }
+        try {
+            Snapshot decoded = decode(sport, new JSONObject(new String(bytes, StandardCharsets.UTF_8)));
+            if (!decoded.usable(now)) return null;
+            return HOT.compute(sport, (key, existing) ->
+                existing != null && existing.fetched() >= decoded.fetched() ? existing : decoded);
+        } catch (Exception unavailable) { return null; }
     }
 
     void write(String sport, Snapshot snapshot) {
+        Snapshot existing = HOT.get(sport);
+        if (existing != null && existing.fetched() > snapshot.fetched()) return;
+        byte[] bytes;
+        try {
+            bytes = encode(sport, snapshot).toString().getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > MAX_BYTES) return;
+        } catch (Exception unavailable) { return; }
         synchronized (DISK_LOCK) {
             Snapshot previous = HOT.get(sport);
             if (previous != null && previous.fetched() > snapshot.fetched()) return;
@@ -59,8 +78,6 @@ final class StandingsStore {
             AtomicFile file = new AtomicFile(path(sport));
             FileOutputStream stream = null;
             try {
-                byte[] bytes = encode(sport, snapshot).toString().getBytes(StandardCharsets.UTF_8);
-                if (bytes.length > MAX_BYTES) return;
                 stream = file.startWrite();
                 stream.write(bytes);
                 file.finishWrite(stream);

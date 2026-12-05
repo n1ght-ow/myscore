@@ -32,6 +32,15 @@ final class TeamRepository {
     private final Context context;
     TeamRepository(Context c){context=c.getApplicationContext();}
 
+    static void trimMemory(int level) {
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            synchronized(LOCK) {HOT_CACHE.clear();}
+        }
+    }
+
     Result cached(Team team) {
         Result result=new Result();
         File file=file(team);
@@ -129,13 +138,11 @@ final class TeamRepository {
                 if(out!=null)file.failWrite(out);
                 android.util.Log.w("MyScore","Cannot persist team cache");
             }
-            if(WRITES.incrementAndGet()%32==1) {
-                File[] files=target.getParentFile().listFiles();
-                if(files!=null)for(File old:files)if(System.currentTimeMillis()-old.lastModified()>14L*24*60*60_000) {
-                    if(old.delete())HOT_CACHE.remove(old.getAbsolutePath());
-                    else android.util.Log.d("MyScore","Team cache cleanup deferred");
-                }
-            }
+        }
+        if(WRITES.incrementAndGet()%32==1) {
+            Repository.scheduleCacheCleanup(target.getParentFile(),14L*24*60*60_000,path->{
+                synchronized(LOCK) {HOT_CACHE.remove(path);}
+            });
         }
     }
 }

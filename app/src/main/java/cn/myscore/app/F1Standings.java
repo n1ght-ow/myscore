@@ -7,17 +7,86 @@ import java.io.InterruptedIOException;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 final class F1Standings {
     private static final String SOURCE = "Jolpica F1";
     private static final String DRIVERS_URL = "https://api.jolpi.ca/ergast/f1/current/driverstandings.json?limit=100";
     private static final String CONSTRUCTORS_URL = "https://api.jolpi.ca/ergast/f1/current/constructorstandings.json?limit=100";
     private static final List<String> COLUMNS = List.of("积分", "胜场");
+    private static final ExecutorService WORKERS = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "myscore-f1-standings");
+        t.setDaemon(true);
+        return t;
+    });
 
     private F1Standings() {}
 
     static Standings load() throws Exception {
-        return load(Repository::get);
+        return loadParallel(Repository::get);
+    }
+
+    static Standings loadParallel(Fetcher fetcher) throws Exception {
+        Future<JSONObject> driversTask = WORKERS.submit(() -> new JSONObject(fetcher.get(DRIVERS_URL)));
+        Future<JSONObject> constructorsTask = WORKERS.submit(() -> new JSONObject(fetcher.get(CONSTRUCTORS_URL)));
+        JSONObject drivers = null;
+        JSONObject constructors = null;
+        Exception driversFailure = null;
+        Exception constructorsFailure = null;
+        try {
+            try {
+                drivers = awaitTable(driversTask);
+            } catch (SocketTimeoutException e) {
+                driversFailure = e;
+            } catch (InterruptedException | InterruptedIOException e) {
+                throw e;
+            } catch (Exception e) {
+                driversFailure = e;
+            }
+            try {
+                constructors = awaitTable(constructorsTask);
+            } catch (SocketTimeoutException e) {
+                constructorsFailure = e;
+            } catch (InterruptedException | InterruptedIOException e) {
+                throw e;
+            } catch (Exception e) {
+                constructorsFailure = e;
+            }
+        } finally {
+            if (!driversTask.isDone()) driversTask.cancel(true);
+            if (!constructorsTask.isDone()) constructorsTask.cancel(true);
+        }
+        if (drivers == null && constructors == null) {
+            throw new Exception("F1 积分榜来源不可用", driversFailure != null ? driversFailure : constructorsFailure);
+        }
+        return parse(drivers, constructors);
+    }
+
+    private static JSONObject awaitTable(Future<JSONObject> task) throws Exception {
+        try {
+            return task.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw ie;
+            }
+            if (cause instanceof InterruptedIOException iio) {
+                if (iio instanceof SocketTimeoutException) {
+                    throw iio;
+                }
+                Thread.currentThread().interrupt();
+                throw iio;
+            }
+            if (cause instanceof Exception ex) throw ex;
+            throw new Exception(cause);
+        }
     }
 
     static Standings load(Fetcher fetcher) throws Exception {

@@ -20,7 +20,11 @@ public final class UpdateService extends Service {
     private static final String CHANNEL="app-updates";
     private static final int NOTIFICATION=24702;
     private static volatile String active="";
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService worker=Executors.newSingleThreadExecutor(r->{
+        Thread t=new Thread(r,"myscore-update-download");
+        t.setDaemon(true);
+        return t;
+    });
     private Future<?> task;
     private String token="";
     private UpdateRepository repository;
@@ -62,7 +66,7 @@ public final class UpdateService extends Service {
                 try {
                     UpdateTransfer.downloadAttempt(release,partial,bytes->{
                         long now=android.os.SystemClock.elapsedRealtime();
-                        if(now-last[0]>=1000||bytes==release.size){last[0]=now;repository.changed(requested,DownloadManager.STATUS_RUNNING,bytes,"");if(running(requested))foreground(notification(bytes,release.size));}
+                        if(now-last[0]>=1000||bytes==release.size){last[0]=now;repository.changed(requested,DownloadManager.STATUS_RUNNING,bytes,"");if(running(requested)&&notifications!=null)notifications.notify(NOTIFICATION,notification(bytes,release.size));}
                     },()->!repository.owns(requested),attempt,true);
                     synchronized(UpdateRepository.LOCK) {
                         if(!repository.owns(requested)||Thread.currentThread().isInterrupted())return;

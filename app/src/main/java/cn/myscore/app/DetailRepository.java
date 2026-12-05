@@ -29,6 +29,15 @@ final class DetailRepository {
     private final File dir;
     private final Context context;
     DetailRepository(Context c){context=c.getApplicationContext();dir=new File(c.getCacheDir(),"details-v4");if(!dir.exists())dir.mkdirs();}
+
+    static void trimMemory(int level) {
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            synchronized(CACHE_LOCK) {HOT_CACHE.clear();}
+        }
+    }
     private File file(Match m){return new File(dir,m.id.replaceAll("[^a-zA-Z0-9_-]","_")+".json");}
     MatchDetail cached(Match m){
         File f=file(m);
@@ -119,8 +128,12 @@ final class DetailRepository {
                 HOT_CACHE.put(key,new CachedDetail(next.fetched,payload));
                 AtomicFile atomic=new AtomicFile(target);FileOutputStream out=null;
                 try{out=atomic.startWrite();out.write(payload.getBytes(StandardCharsets.UTF_8));atomic.finishWrite(out);}catch(Exception e){if(out!=null)atomic.failWrite(out);}
-                if(WRITES.incrementAndGet()%32==1){File[] oldFiles=dir.listFiles();if(oldFiles!=null)for(File f:oldFiles)if(System.currentTimeMillis()-f.lastModified()>14L*86400_000&&f.delete())HOT_CACHE.remove(f.getAbsolutePath());}
             }
+        }
+        if(newerRaw==null&&WRITES.incrementAndGet()%32==1) {
+            Repository.scheduleCacheCleanup(dir,14L*86400_000,path->{
+                synchronized(CACHE_LOCK) {HOT_CACHE.remove(path);}
+            });
         }
         if(newerRaw!=null) {
             try {

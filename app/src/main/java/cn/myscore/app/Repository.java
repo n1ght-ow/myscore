@@ -70,6 +70,13 @@ public final class Repository {
         t.setDaemon(true);
         return t;
     });
+    private static final ExecutorService CACHE_CLEANUP=Executors.newSingleThreadExecutor(r->{
+        Thread t=new Thread(r,"myscore-cache-cleanup");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        return t;
+    });
+    private static final Set<String> CLEANUP_IN_FLIGHT=ConcurrentHashMap.newKeySet();
     private record Request(String url,Map<String,String> headers){}
     private static final SingleFlight<Request,String> REQUESTS=new SingleFlight<>();
     private final Context context;
@@ -84,6 +91,36 @@ public final class Repository {
     private record Failure(int count,long until,long epoch,String message){}
     private final Map<String,Failure> failures=new ConcurrentHashMap<>();
     public Repository(Context c) {context=c.getApplicationContext();}
+
+    static void trimMemory(int level) {
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            synchronized(CACHE_LOCK) {HOT_CACHE.clear();}
+        }
+    }
+
+    static void scheduleCacheCleanup(File dir,long maxAgeMs,java.util.function.Consumer<String> onDeleted) {
+        if(dir==null)return;
+        String dirKey=dir.getAbsolutePath();
+        if(!CLEANUP_IN_FLIGHT.add(dirKey))return;
+        CACHE_CLEANUP.execute(()->{
+            try {
+                File[] files=dir.listFiles();
+                if(files==null)return;
+                long cutoff=System.currentTimeMillis()-maxAgeMs;
+                for(File old:files) {
+                    if(old.isFile()&&old.lastModified()<cutoff) {
+                        if(old.delete()&&onDeleted!=null)onDeleted.accept(old.getAbsolutePath());
+                    }
+                }
+            } catch(RuntimeException ignored) {
+            } finally {
+                CLEANUP_IN_FLIGHT.remove(dirKey);
+            }
+        });
+    }
 
     public Snapshot cached(LocalDate from, LocalDate to, String group) {
         Snapshot result=new Snapshot();
@@ -383,14 +420,12 @@ public final class Repository {
             try {
                 out=file.startWrite();out.write(payload.getBytes(StandardCharsets.UTF_8));file.finishWrite(out);
             } catch(Exception e) {if(out!=null)file.failWrite(out);android.util.Log.w("MyScore","Cannot persist score cache");}
-            // Keep score cache bounded; no personal calendar data is stored here.
-            if(CACHE_WRITES.incrementAndGet()%32==1) {
-                File[] files=target.getParentFile().listFiles();
-                if(files!=null)for(File old:files)if(System.currentTimeMillis()-old.lastModified()>14L*24*60*60_000) {
-                    if(old.delete())HOT_CACHE.remove(old.getAbsolutePath());
-                    else android.util.Log.d("MyScore","Cache cleanup deferred");
-                }
-            }
+        }
+        // Keep score cache bounded without holding CACHE_LOCK across directory scans.
+        if(CACHE_WRITES.incrementAndGet()%32==1) {
+            scheduleCacheCleanup(target.getParentFile(),14L*24*60*60_000,path->{
+                synchronized(CACHE_LOCK) {HOT_CACHE.remove(path);}
+            });
         }
     }
 }

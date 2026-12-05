@@ -188,4 +188,18 @@ public class DomesticEsportsTest {
         assertEquals("{\"call\":2}",DomesticEsports.cachedGet(url,true,source));
         assertEquals(2,calls[0]);
     }
+
+    @Test public void trimMemoryEvictsFeedCacheUnderMemoryPressure() throws Exception {
+        DomesticEsports.clearCacheForTests();
+        int[] calls={0};
+        DomesticEsports.Source source=url->"{\"call\":"+(++calls[0])+"}";
+        String url=DomesticEsports.TIER_ONE+"&page=2";
+        assertEquals("{\"call\":1}",DomesticEsports.cachedGet(url,false,source));
+        DomesticEsports.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        assertEquals("{\"call\":1}",DomesticEsports.cachedGet(url,false,source));
+        DomesticEsports.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND);
+        assertEquals("{\"call\":2}",DomesticEsports.cachedGet(url,false,source));
+        DomesticEsports.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW);
+        assertEquals("{\"call\":3}",DomesticEsports.cachedGet(url,false,source));
+    }
 }

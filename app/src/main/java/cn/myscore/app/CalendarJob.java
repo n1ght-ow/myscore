@@ -13,17 +13,37 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 
 /** Non-resident background refresh & finish-window push for single-match subscriptions. */
 public final class CalendarJob extends JobService {
     private static final int ID=24701;
     private static final int ID_FINISH=24705;
+    private static final long FINISH_RESCHEDULE_TOLERANCE_MS=60_000L;
     private static final ExecutorService WORKER=Executors.newSingleThreadExecutor(r->{
         Thread t=new Thread(r,"myscore-calendar-job");
         t.setDaemon(true);
         return t;
     });
     private final ConcurrentHashMap<Integer,Future<?>> tasks=new ConcurrentHashMap<>();
+
+    static void scheduleAsync(Context context,Runnable onDone) {
+        if(context==null) {
+            if(onDone!=null)onDone.run();
+            return;
+        }
+        Context app=context.getApplicationContext();
+        Context target=app==null?context:app;
+        WORKER.execute(()->{
+            try {
+                Http.init(target);
+                schedule(target);
+            } catch(RuntimeException ignored) {
+            } finally {
+                if(onDone!=null)onDone.run();
+            }
+        });
+    }
 
     public static void schedule(Context context) {
         if(context==null)return;
@@ -49,13 +69,21 @@ public final class CalendarJob extends JobService {
         if(finishDelay<0) {
             scheduler.cancel(ID_FINISH);
         } else {
-            scheduler.schedule(new JobInfo.Builder(ID_FINISH,component)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPersisted(true)
-                .setMinimumLatency(finishDelay)
-                .setBackoffCriteria(60_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-                .build());
+            JobInfo existing=scheduler.getPendingJob(ID_FINISH);
+            if(shouldRescheduleFinish(existing!=null,existing==null?0L:existing.getMinLatencyMillis(),finishDelay)) {
+                scheduler.schedule(new JobInfo.Builder(ID_FINISH,component)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true)
+                    .setMinimumLatency(finishDelay)
+                    .setBackoffCriteria(60_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                    .build());
+            }
         }
+    }
+
+    static boolean shouldRescheduleFinish(boolean hasExisting,long existingLatencyMs,long desiredDelayMs) {
+        if(!hasExisting)return true;
+        return Math.abs(existingLatencyMs-desiredDelayMs)>=FINISH_RESCHEDULE_TOLERANCE_MS;
     }
 
     static long nextFinishCheckDelay(List<Match> subscriptions,long now) {
@@ -103,29 +131,32 @@ public final class CalendarJob extends JobService {
     }
 
     @Override public boolean onStartJob(JobParameters params) {
-        Http.init(this);
-        CalendarSync calendar=new CalendarSync(this);
-        if(!CalendarSync.permitted(this)||!calendar.hasSubscriptions()) {
-            schedule(this);
-            return false;
-        }
         Context app=getApplicationContext();
         int jobId=params.getJobId();
-        Future<?> submitted=WORKER.submit(()-> {
+        FutureTask<Void>[] holder=new FutureTask[1];
+        FutureTask<Void> task=new FutureTask<>(()-> {
             boolean retry=false;
             try {
+                Http.init(app);
+                CalendarSync calendar=new CalendarSync(app);
+                if(!CalendarSync.permitted(app)||!calendar.hasSubscriptions()) {
+                    return;
+                }
                 CalendarSync.Result result=calendar.sync(Collections.emptyList(),System.currentTimeMillis());
                 retry=result.failed>0;
             } catch(RuntimeException e) {retry=true;}
             finally {
-                tasks.remove(jobId);
+                tasks.remove(jobId,holder[0]);
                 jobFinished(params,retry);
                 if(!retry) {
                     try{schedule(app);}catch(RuntimeException ignored){}
                 }
             }
-        });
-        tasks.put(jobId,submitted);
+        },null);
+        holder[0]=task;
+        Future<?> previous=tasks.put(jobId,task);
+        if(previous!=null)previous.cancel(true);
+        WORKER.execute(task);
         return true;
     }
     @Override public boolean onStopJob(JobParameters params) {

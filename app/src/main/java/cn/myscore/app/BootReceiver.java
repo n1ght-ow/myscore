@@ -11,7 +11,14 @@ public final class BootReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
             && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) return;
-        Http.init(context);
-        CalendarJob.schedule(context);
+        Context app = context.getApplicationContext();
+        Context target = app == null ? context : app;
+        PendingResult pending = goAsync();
+        if (pending == null) {
+            Http.init(target);
+            CalendarJob.schedule(target);
+            return;
+        }
+        CalendarJob.scheduleAsync(target, pending::finish);
     }
 }

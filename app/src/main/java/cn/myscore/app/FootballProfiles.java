@@ -27,6 +27,16 @@ final class FootballProfiles {
     };
     private final File dir;
     FootballProfiles(Context context){dir=new File(context.getCacheDir(),"football-profiles-v1");if(!dir.exists())dir.mkdirs();}
+
+    static void trimMemory(int level) {
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            || level==android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            synchronized(HOT_LOCK) {HOT_CACHE.clear();}
+            RETRY.clear();
+        }
+    }
     void enrich(MatchDetail detail){
         Competition competition=Competition.find(detail.match.league);
         if(competition==null||!detail.match.group.equals("足球"))return;

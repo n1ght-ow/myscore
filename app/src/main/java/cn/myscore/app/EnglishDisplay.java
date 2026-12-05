@@ -397,6 +397,8 @@ final class EnglishDisplay {
         球员资料来源=Player data source
         英超官方 FPL（照片按姓名与出生日期匹配）=Official Premier League FPL (photos matched by name and date of birth)
         地图比分仅展示已结束小局；选手统计按来源更新。=Map scores show completed maps only. Player stats follow the source.
+        进行中地图比分与选手统计按来源更新。=Live map scores and player stats update from the source.
+        部分进行中地图比分暂未同步；选手统计按来源更新。=Some live map scores are not synced yet. Player stats follow the source.
         战队赛程=Team schedule
         一线赛程=Top-tier fixtures
         球队赛程=Team schedule

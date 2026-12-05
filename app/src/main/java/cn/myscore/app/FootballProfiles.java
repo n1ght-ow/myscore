@@ -11,10 +11,20 @@ import java.util.concurrent.*;
 
 /** Public biographical sources only. FPL points, form and BPS are never match ratings. */
 final class FootballProfiles {
-    private static final ExecutorService NETWORK=Executors.newFixedThreadPool(3);
+    private static final ExecutorService NETWORK=Executors.newFixedThreadPool(3,r->{
+        Thread t=new Thread(r,"myscore-football-profiles");
+        t.setDaemon(true);
+        return t;
+    });
     private static final ConcurrentHashMap<String,Long> RETRY=new ConcurrentHashMap<>();
     private static volatile long retryEpoch=Http.epoch();
     private static final SingleFlight<String,JSONObject> REQUESTS=new SingleFlight<>();
+    private record Cached(JSONObject data,long modified,long storedAt){}
+    private static final int HOT_CACHE_LIMIT=16;
+    private static final Object HOT_LOCK=new Object();
+    private static final Map<String,Cached> HOT_CACHE=new LinkedHashMap<String,Cached>(HOT_CACHE_LIMIT,0.75f,true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String,Cached> eldest) {return size()>HOT_CACHE_LIMIT;}
+    };
     private final File dir;
     FootballProfiles(Context context){dir=new File(context.getCacheDir(),"football-profiles-v1");if(!dir.exists())dir.mkdirs();}
     void enrich(MatchDetail detail){
@@ -51,7 +61,9 @@ final class FootballProfiles {
     }
     String backup(MatchDetail.Person person){
         try{
-            JSONObject roster=new JSONObject(new String(new AtomicFile(new File(dir,"team-"+person.teamId()+".json")).readFully(),StandardCharsets.UTF_8));
+            File rosterFile=new File(dir,"team-"+person.teamId()+".json");
+            JSONObject roster=readCached(rosterFile);
+            if(roster==null)return "";
             JSONArray athletes=DetailParsers.arr(roster,"athletes");JSONObject athlete=null;
             for(int i=0;i<athletes.length();i++){JSONObject candidate=DetailParsers.objAt(athletes,i);if(candidate.optString("id").equals(person.id())&&normal(candidate.optString("displayName")).equals(normal(person.name())))athlete=candidate;}
             if(athlete==null)return "";
@@ -85,18 +97,33 @@ final class FootballProfiles {
     static String normal(String value){return Normalizer.normalize(value,Normalizer.Form.NFKD).replaceAll("\\p{M}","").toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]","");}
     private static Set<String> tokens(String value){Set<String> result=new HashSet<>();for(String token:Normalizer.normalize(value,Normalizer.Form.NFKD).replaceAll("\\p{M}","").toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+"))if(!token.isBlank())result.add(token);return result;}
     private static void set(MatchDetail.Table table,int row,String key,String value){int column=table.columns.indexOf(key);if(column<0||value.isBlank()||row>=table.rows.size())return;List<String> values=new ArrayList<>(table.rows.get(row));while(values.size()<=column)values.add("—");if(FootballMetrics.missing(values.get(column))){values.set(column,value);table.rows.set(row,values);}}
+    private JSONObject readCached(File file){
+        String path=file.getAbsolutePath();
+        long modified=file.lastModified();
+        synchronized(HOT_LOCK){
+            Cached entry=HOT_CACHE.get(path);
+            if(entry!=null&&entry.modified==modified)return entry.data;
+        }
+        try{
+            JSONObject parsed=new JSONObject(new String(new AtomicFile(file).readFully(),StandardCharsets.UTF_8));
+            long actualModified=file.lastModified();
+            synchronized(HOT_LOCK){HOT_CACHE.put(path,new Cached(parsed,actualModified,System.currentTimeMillis()));}
+            return parsed;
+        }catch(Exception ignored){return null;}
+    }
     private JSONObject load(String key,String url){
         try{return REQUESTS.execute(dir.getAbsolutePath()+key,()->{
             long currentEpoch=Http.epoch();
             if(currentEpoch!=retryEpoch){retryEpoch=currentEpoch;RETRY.clear();}
-            File file=new File(dir,key+".json");JSONObject cached=null;long now=System.currentTimeMillis();
-            try{cached=new JSONObject(new String(new AtomicFile(file).readFully(),StandardCharsets.UTF_8));}catch(Exception ignored){}
+            File file=new File(dir,key+".json");long now=System.currentTimeMillis();
+            JSONObject cached=readCached(file);
             if(cached!=null&&now-file.lastModified()<86400_000)return cached;
             if(now<RETRY.getOrDefault(key,0L))return cached==null?new JSONObject():cached;
             try{
                 JSONObject data=new JSONObject(Repository.get(url));boolean valid=key.equals("fpl")?DetailParsers.arr(data,"elements").length()>0:key.startsWith("backup-")?data.has("player"):DetailParsers.arr(data,"athletes").length()>0;
                 if(!valid)throw new IOException("Empty player source");
                 AtomicFile atomic=new AtomicFile(file);FileOutputStream out=null;try{out=atomic.startWrite();out.write(data.toString().getBytes(StandardCharsets.UTF_8));atomic.finishWrite(out);}catch(Exception e){if(out!=null)atomic.failWrite(out);}
+                synchronized(HOT_LOCK){HOT_CACHE.put(file.getAbsolutePath(),new Cached(data,file.lastModified(),System.currentTimeMillis()));}
                 return data;
             }catch(InterruptedException e){
                 // Future.get cleared the interrupt flag; restore it so the caller aborts the write.

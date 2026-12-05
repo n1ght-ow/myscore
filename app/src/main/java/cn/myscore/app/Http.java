@@ -62,6 +62,10 @@ final class Http {
             Security.setProperty("networkaddress.cache.negative.ttl", "0");
             Security.setProperty("networkaddress.cache.ttl", "30");
         } catch (RuntimeException ignored) {}
+        try {
+            if (System.getProperty("http.keepAlive") == null) System.setProperty("http.keepAlive", "true");
+            if (System.getProperty("http.maxConnections") == null) System.setProperty("http.maxConnections", "24");
+        } catch (RuntimeException ignored) {}
     }
 
     interface Opener {

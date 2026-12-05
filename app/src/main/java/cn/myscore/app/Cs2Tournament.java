@@ -43,20 +43,25 @@ final class Cs2Tournament {
     record Team(String name, String logo, String record, String status) {}
     private record Dated(Event event, LocalDate start, LocalDate end) {}
 
+    private static final ExecutorService CATALOG_WORKERS = Executors.newFixedThreadPool(3, r -> {
+        Thread t = new Thread(r, "myscore-cs2-catalog");
+        t.setDaemon(true);
+        return t;
+    });
+
     private Cs2Tournament() {}
 
     static List<Event> catalog(LocalDate around, Consumer<List<Event>> onRecent) throws Exception {
-        return catalog(around, Repository::get, onRecent);
+        return catalog(around, url -> DomesticEsports.cachedGet(url, false), onRecent);
     }
 
     static List<Event> catalog(LocalDate around, DomesticEsports.Source source, Consumer<List<Event>> onRecent) throws Exception {
         Map<String, Dated> events = new LinkedHashMap<>();
-        ExecutorService readers = Executors.newFixedThreadPool(3);
         List<Future<JSONArray>> pages = new ArrayList<>();
         try {
             for (int number = 1; number <= 3; number++) {
                 String url = DomesticEsports.TIER_ONE + "&page=" + number;
-                pages.add(readers.submit(() -> response(new JSONObject(source.get(url))).getJSONArray("matches")));
+                pages.add(CATALOG_WORKERS.submit(() -> response(new JSONObject(source.get(url))).getJSONArray("matches")));
             }
             for (int index = 0; index < pages.size(); index++) {
                 JSONArray rows;
@@ -78,8 +83,7 @@ final class Cs2Tournament {
             }
             return nearEvents(events, around);
         } finally {
-            for (Future<JSONArray> page : pages) page.cancel(true);
-            readers.shutdownNow();
+            for (Future<JSONArray> page : pages) if (!page.isDone()) page.cancel(true);
         }
     }
 

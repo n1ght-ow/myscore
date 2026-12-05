@@ -109,24 +109,55 @@ final class TeamSchedule {
     private static List<Match> five(Team team,long now)throws Exception {
         // The public team feed accepts the same ids as match rows, including hltv_ aliases.
         if(!team.id.matches("[a-zA-Z0-9_]+"))throw new Exception("球队标识无效");
-        Map<String,Match> unique=new LinkedHashMap<>();
-        for(String status:new String[]{"future","past"}) {
-            JSONObject root=new JSONObject(Repository.get(DomesticEsports.FIVE+"team/matches_v1/"+team.id+"?page=1&limit=30&status="+status));
-            if(!root.optBoolean("success"))throw new Exception("5EPlay 暂未返回该队赛程，请稍后刷新重试");
-            for(Match m:parseFive(team,root,now))unique.put(m.id,m);
-        }
-        // The team feed's future page is often empty even when the team has a published tier-one
-        // match; fill "接下来" from the same global tier-one list used by the main schedule.
-        List<Match> enrichment=new ArrayList<>();
-        try {
+        Future<List<Match>> futureTask=WORKERS.submit(()->fetchFiveStatus(team,"future",now));
+        Future<List<Match>> pastTask=WORKERS.submit(()->fetchFiveStatus(team,"past",now));
+        Future<List<Match>> tierTask=WORKERS.submit(()->{
+            List<Match> enrichment=new ArrayList<>();
             LocalDate today=Match.today(now);
-            for(Match m:DomesticEsports.tierOneMatches(today,today.plusDays(60),now)) {
+            for(Match m:DomesticEsports.tierOneMatches(today,today.plusDays(60),now,false)) {
                 if(team.id.equals(m.homeId)||team.id.equals(m.awayId))enrichment.add(m);
             }
-        } catch(Exception e) {
-            android.util.Log.i("MyScore","CS2 team upcoming enrichment unavailable: "+e.getMessage());
+            return enrichment;
+        });
+        Future<List<Match>> liveTask=WORKERS.submit(()->{
+            List<Match> live=new ArrayList<>();
+            for(Match m:DomesticEsports.liveMatches(now,false)) {
+                if(team.id.equals(m.homeId)||team.id.equals(m.awayId))live.add(m);
+            }
+            return live;
+        });
+        try {
+            Map<String,Match> unique=new LinkedHashMap<>();
+            for(Match m:awaitList(futureTask))unique.put(m.id,m);
+            for(Match m:awaitList(pastTask))unique.put(m.id,m);
+            List<Match> enrichment=new ArrayList<>();
+            try {enrichment=awaitList(tierTask);}
+            catch(InterruptedException e){Thread.currentThread().interrupt();throw e;}
+            catch(Exception e){android.util.Log.i("MyScore","CS2 team upcoming enrichment unavailable: "+e.getMessage());}
+            List<Match> live=new ArrayList<>();
+            try {live=awaitList(liveTask);}
+            catch(InterruptedException e){Thread.currentThread().interrupt();throw e;}
+            catch(Exception e){android.util.Log.i("MyScore","CS2 team live enrichment unavailable: "+e.getMessage());}
+            return DomesticEsports.mergeLive(merge(new ArrayList<>(unique.values()),enrichment),live);
+        } finally {
+            if(!futureTask.isDone())futureTask.cancel(true);
+            if(!pastTask.isDone())pastTask.cancel(true);
+            if(!tierTask.isDone())tierTask.cancel(true);
+            if(!liveTask.isDone())liveTask.cancel(true);
         }
-        return merge(new ArrayList<>(unique.values()),enrichment);
+    }
+    private static List<Match> fetchFiveStatus(Team team,String status,long now)throws Exception {
+        JSONObject root=new JSONObject(Repository.get(DomesticEsports.FIVE+"team/matches_v1/"+team.id+"?page=1&limit=30&status="+status));
+        if(!root.optBoolean("success"))throw new Exception("5EPlay 暂未返回该队赛程，请稍后刷新重试");
+        return parseFive(team,root,now);
+    }
+    private static List<Match> awaitList(Future<List<Match>> task)throws Exception {
+        try{return task.get();}
+        catch(ExecutionException e){
+            if(e.getCause() instanceof InterruptedException ie)throw ie;
+            if(e.getCause() instanceof Exception ex)throw ex;
+            throw new RuntimeException(e.getCause());
+        }
     }
     static List<Match> merge(List<Match> feed,List<Match> tierOne) {
         Map<String,Match> unique=new LinkedHashMap<>();

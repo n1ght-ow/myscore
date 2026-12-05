@@ -155,11 +155,55 @@ public final class DetailParsers {
     }
     private static MatchDetail.Person person(JSONObject p,JSONObject team,Match match){JSONObject a=obj(p,"athlete"),position=obj(p,"position");String role=text(position,"displayName",text(obj(a,"position"),"abbreviation"));String photo=text(obj(a,"headshot"),"href");if(match.group.equals("足球"))photo=soccerPhoto(photo,text(a,"id"));String shortName=text(a,"shortName",DetailFormat.shortName(text(a,"displayName")));if((match.group.equals("NBA")||match.group.equals("NFL"))&&!text(a,"firstName").isBlank()&&!text(a,"lastName").isBlank())shortName=text(a,"firstName").substring(0,1)+". "+text(a,"lastName");return new MatchDetail.Person(text(a,"id"),text(a,"displayName"),shortName,photo,text(p,"jersey",text(a,"jersey")),label(role),text(team,"id"),text(team,"displayName"),text(team,"logo",text(team,"id").equals(match.homeId)?match.homeLogo:text(team,"id").equals(match.awayId)?match.awayLogo:""),p.optBoolean("starter"),p.optBoolean("didNotPlay"));}
     public static MatchDetail five(JSONObject root,Match previous,long now)throws Exception {
+        return five(root,previous,now,Collections.emptyMap());
+    }
+    public static MatchDetail five(JSONObject root,Match previous,long now,Map<String,String[]> liveBouts)throws Exception {
         JSONObject match=obj(obj(root,"data"),"match");if(!root.optBoolean("success"))throw new Exception("CS2 详情读取失败");Match actual=DomesticEsports.fiveMatch(match,now,true);if(!actual.id.equals(previous.id))throw new Exception("CS2 比赛身份不匹配");MatchDetail d=new MatchDetail(actual);d.fetched=now;JSONObject mc=obj(match,"mc_info"),tt=obj(match,"tt_info");d.fact("赛事",actual.event);d.fact("级别",DetailParsers.text(tt,"grade_label"));d.fact("赛制",mc.optString("format").isBlank()?"":"BO"+mc.optString("format"));d.fact("阶段",mc.optString("tt_stage_desc"));d.fact("地点",DetailParsers.text(tt,"addr").strip());d.fact("奖金",DetailParsers.text(tt,"bonus").strip());
         JSONObject global=obj(match,"global_state");csPlayers(d,global,"全场",actual.home,actual.away,"t1_player_stats","t2_player_stats");
         MatchDetail.Table maps=new MatchDetail.Table("overview","地图比分","地图",actual.home,actual.away,"状态");JSONArray bouts=arr(match,"bouts_state");
-        for(int i=0;i<bouts.length();i++){JSONObject b=objAt(bouts,i);String name=b.optString("map_name");if(name.isBlank())continue;String status=b.optString("status");boolean done=status.equals("2");JSONObject hs=obj(b,"t1_stats"),as=obj(b,"t2_stats");maps.row((i+1)+"  "+name,done?show(val(hs,"all_score")):"—",done?show(val(as,"all_score")):"—",done?"已结束":status.equals("1")?"进行中":"未开始");if(done){csPlayers(d,b,name,actual.home,actual.away,"t1_pr_stats","t2_pr_stats");boolean sides=hasSides(hs)&&hasSides(as);MatchDetail.Table halves=sides?new MatchDetail.Table("events",name+" · T / CT","球队","首开方","T 方","CT 方","加时","总分"):new MatchDetail.Table("events",name+" · 攻守半场","球队","上半场","下半场","加时","总分");if(sides){halves.row(actual.home,firstSide(hs),sideScore(hs,"T"),sideScore(hs,"CT"),show(val(hs,"ot_score")),show(val(hs,"all_score")));halves.row(actual.away,firstSide(as),sideScore(as,"T"),sideScore(as,"CT"),show(val(as,"ot_score")),show(val(as,"all_score")));}else{halves.row(actual.home,show(val(hs,"fh_score")),show(val(hs,"sh_score")),show(val(hs,"ot_score")),show(val(hs,"all_score")));halves.row(actual.away,show(val(as,"fh_score")),show(val(as,"sh_score")),show(val(as,"ot_score")),show(val(as,"all_score")));}d.table(halves);}}
-        d.table(maps);d.warning="地图比分仅展示已结束小局；选手统计按来源更新。";return d;
+        boolean missingLiveScore=false;
+        for(int i=0;i<bouts.length();i++){
+            JSONObject b=objAt(bouts,i);String name=b.optString("map_name").trim();if(name.isBlank())continue;
+            String boutNum=b.optString("bout_num").trim();if(boutNum.isBlank())boutNum=String.valueOf(i+1);
+            String status=b.optString("status");boolean done=status.equals("2"),live=status.equals("1");
+            JSONObject hs=obj(b,"t1_stats"),as=obj(b,"t2_stats");
+            String hScore=csMapScore(hs),aScore=csMapScore(as);
+            if(live&&(hScore.isEmpty()||aScore.isEmpty())&&liveBouts!=null&&!liveBouts.isEmpty()) {
+                String[] fallback=liveBouts.get("num:"+boutNum);
+                if(fallback==null) fallback=liveBouts.get("map:"+name.toLowerCase(Locale.ROOT));
+                if(fallback!=null&&fallback.length>=2) {
+                    if(hScore.isEmpty()) hScore=fallback[0];
+                    if(aScore.isEmpty()) aScore=fallback[1];
+                }
+            }
+            if(live&&(hScore.isEmpty()||aScore.isEmpty())) missingLiveScore=true;
+            maps.row((i+1)+"  "+name,(done||live)?show(hScore):"—",(done||live)?show(aScore):"—",done?"已结束":live?"进行中":"未开始");
+            if(live&&actual.live()) {
+                String liveLabel=DomesticEsports.liveMapStatus(boutNum,name,hScore,aScore);
+                if(!liveLabel.isEmpty()) actual.status=liveLabel;
+            }
+            if(done||live){
+                boolean hasPlayers=arr(b,"t1_pr_stats").length()>0||arr(b,"t2_pr_stats").length()>0;
+                if(done||hasPlayers) csPlayers(d,b,name,actual.home,actual.away,"t1_pr_stats","t2_pr_stats");
+                boolean sides=hasSides(hs)&&hasSides(as);
+                boolean hasHalfData=done||sides||!hScore.isEmpty()||!aScore.isEmpty()||!val(hs,"fh_score").isBlank()||!val(as,"fh_score").isBlank();
+                if(hasHalfData){
+                    MatchDetail.Table halves=sides?new MatchDetail.Table("events",name+" · T / CT","球队","首开方","T 方","CT 方","加时","总分"):new MatchDetail.Table("events",name+" · 攻守半场","球队","上半场","下半场","加时","总分");
+                    if(sides){halves.row(actual.home,firstSide(hs),sideScore(hs,"T"),sideScore(hs,"CT"),show(val(hs,"ot_score")),show(hScore));halves.row(actual.away,firstSide(as),sideScore(as,"T"),sideScore(as,"CT"),show(val(as,"ot_score")),show(aScore));}
+                    else{halves.row(actual.home,show(val(hs,"fh_score")),show(val(hs,"sh_score")),show(val(hs,"ot_score")),show(hScore));halves.row(actual.away,show(val(as,"fh_score")),show(val(as,"sh_score")),show(val(as,"ot_score")),show(aScore));}
+                    d.table(halves);
+                }
+            }
+        }
+        d.table(maps);
+        if(missingLiveScore) d.warning="部分进行中地图比分暂未同步；选手统计按来源更新。";
+        else if(actual.live()) d.warning="进行中地图比分与选手统计按来源更新。";
+        else d.warning="";
+        return d;
+    }
+    private static String csMapScore(JSONObject stats){
+        String score=val(stats,"all_score").trim();
+        return score.isEmpty()?val(stats,"quick_score").trim():score;
     }
     private static boolean hasSides(JSONObject stats){String first=stats.optString("fh_role"),second=stats.optString("sh_role");return first.equals("T")&&second.equals("CT")||first.equals("CT")&&second.equals("T");}
     private static String firstSide(JSONObject stats){String first=stats.optString("fh_role");return first.equals("T")||first.equals("CT")?first:"";}

@@ -14,7 +14,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -30,6 +29,11 @@ final class Cs2Standings {
     private static final Pattern HEADING = Pattern.compile("### (?:Regional )?Standings(?: for (Europe|Americas|Asia))? as of (\\d{4}_\\d{2}_\\d{2})(?:<br\\s*/?>)?");
     private static final Pattern NUMBER = Pattern.compile("\\d+");
     private static final Map<String, String> HEADERS = Map.of("Accept", "application/vnd.github+json");
+    private static final ExecutorService WORKERS = Executors.newFixedThreadPool(SCOPES.size(), r -> {
+        Thread t = new Thread(r, "myscore-cs2-standings");
+        t.setDaemon(true);
+        return t;
+    });
 
     private Cs2Standings() {}
 
@@ -45,15 +49,14 @@ final class Cs2Standings {
         }
         if (published == null) throw new IOException("Valve VRS 未发布完整榜单");
         LocalDate release = published;
-        ExecutorService workers = Executors.newFixedThreadPool(SCOPES.size());
+        List<Future<Standings.Section>> futures = new ArrayList<>(SCOPES.size());
         try {
-            List<Callable<Standings.Section>> tasks = new ArrayList<>();
-            for (String scope : SCOPES) tasks.add(() -> fetch(scope, release));
-            List<Standings.Section> sections = new ArrayList<>();
-            for (Future<Standings.Section> result : workers.invokeAll(tasks)) sections.add(result.get());
+            for (String scope : SCOPES) futures.add(WORKERS.submit(() -> fetch(scope, release)));
+            List<Standings.Section> sections = new ArrayList<>(SCOPES.size());
+            for (Future<Standings.Section> result : futures) sections.add(result.get());
             return new Standings("Valve VRS", release + " 榜单", sections, List.of());
         } finally {
-            workers.shutdownNow();
+            for (Future<Standings.Section> result : futures) if (!result.isDone()) result.cancel(true);
         }
     }
 

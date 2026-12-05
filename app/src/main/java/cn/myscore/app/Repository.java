@@ -174,7 +174,7 @@ public final class Repository {
             if(Thread.currentThread().isInterrupted())throw new InterruptedException();
             b.error="";
             List<Match> matches;
-            if(c.id.equals("cs2")) matches=DomesticEsports.cs2(from,to,now);
+            if(c.id.equals("cs2")) matches=DomesticEsports.cs2(from,to,now,force);
             else if(c.id.equals(NationalTeams.LEAGUE)) matches=national(b,force);
             else {
                 matches=espn(c,from,to,now,force,retry,b);

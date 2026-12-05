@@ -38,9 +38,12 @@ public class DomesticEsportsTest {
         JSONObject root=new JSONObject("{\"success\":true,\"data\":{\"items\":{\"matches\":[{\"mc_info\":{\"id\":\"csgo_mc_1\",\"status\":\"past\",\"home_info\":{\"id\":\"csgo_tm_7020\",\"disp_name\":\"Spirit\"},\"opponent_info\":{\"id\":\"other\",\"disp_name\":\"Aurora\"},\"home_score\":\"0\",\"opponent_score\":\"2\",\"t1_score\":\"2\",\"t2_score\":\"0\"}}]}}}");
         Match m=DomesticEsports.history(root,1).get(0);assertEquals("Spirit",m.home);assertEquals("0 : 2",m.score());
     }
-    @Test public void discoveryShowsOnlyCompletedMapsAndFiltersExactSpiritId() throws Exception {
+    @Test public void discoveryShowsLiveAndCompletedMapsAndFiltersExactSpiritId() throws Exception {
         JSONObject row=new JSONObject("{\"mc_info\":{\"id\":\"csgo_mc_1\",\"ts\":\"1791652200\",\"t1_info\":{\"id\":\"csgo_tm_7020\",\"disp_name\":\"Spirit\",\"logo\":\"//oss.5eplay.com/sport/csgo/team/a.png\"},\"t2_info\":{\"id\":\"other\",\"disp_name\":\"BB\"}},\"state\":{\"status\":\"1\",\"t1_score\":\"1\",\"t2_score\":\"0\",\"bout_states\":[{\"status\":\"2\",\"bout_num\":\"1\",\"map_name\":\"Anubis\",\"t1_score\":\"13\",\"t2_score\":\"10\",\"result\":\"t1\"},{\"status\":\"1\",\"bout_num\":\"2\",\"map_name\":\"Ancient\",\"t1_score\":\"2\",\"t2_score\":\"7\"}]}}");
-        Match m=DomesticEsports.fiveMatch(row,1,false);assertEquals("1 : 0",m.score());assertEquals(1,m.results.size());assertTrue(m.results.get(0).contains("13 : 10"));
+        Match m=DomesticEsports.fiveMatch(row,1,false);assertEquals("1 : 0",m.score());assertEquals(2,m.results.size());
+        assertTrue(m.results.get(0).contains("13 : 10"));
+        assertTrue(m.results.get(1).contains("Ancient")&&m.results.get(1).contains("2 : 7")&&m.results.get(1).contains("进行中"));
+        assertEquals("M2 Ancient 2:7",m.status);
         assertTrue(m.timeConfirmed);assertEquals(1_791_652_200_000L,m.start);assertEquals("https://oss.5eplay.com/sport/csgo/team/a.png",m.homeLogo);
         assertFalse(DomesticEsports.spirit(new JSONObject("{\"id\":\"csgo_tm_7020_academy\"}"),new JSONObject()));
     }
@@ -145,5 +148,44 @@ public class DomesticEsportsTest {
         assertEquals("EPL S24",copy.event);assertTrue(copy.tierOne);
         Match legacy=Match.fromJson(new JSONObject().put("id","five:cs2:csgo_mc_2").put("league","cs2"));
         assertEquals("",legacy.event);assertFalse(legacy.tierOne);
+    }
+
+    @Test public void liveSessionsIncludesNonSpiritTierOneAndSkipsLowerTiers() throws Exception {
+        JSONObject liveTierOne=row("csgo_mc_8001",at(DAY,20),"7","S+赛事");
+        liveTierOne.getJSONObject("state").put("status","1").put("t1_score","1").put("t2_score","1")
+            .put("bout_states",new JSONArray().put(new JSONObject().put("status","1").put("bout_num","3").put("map_name","Inferno").put("t1_score","11").put("t2_score","9")));
+        JSONObject liveATier=row("csgo_mc_8002",at(DAY,20),"3","A级赛事");
+        liveATier.getJSONObject("state").put("status","1").put("t1_score","0").put("t2_score","1");
+        JSONArray list=new JSONArray().put(liveTierOne).put(liveATier);
+        List<Match> live=DomesticEsports.liveSessions(100,url->page(list).toString(),false,false);
+        assertEquals(1,live.size());
+        assertEquals("five:cs2:csgo_mc_8001",live.get(0).id);
+        assertEquals("1 : 1",live.get(0).score());
+        assertEquals("M3 Inferno 11:9",live.get(0).status);
+        java.util.Map<String,String[]> extracted=DomesticEsports.extractLiveBoutScores(page(list),"csgo_mc_8001");
+        assertArrayEquals(new String[]{"11","9"},extracted.get("num:3"));
+        assertArrayEquals(new String[]{"11","9"},extracted.get("map:inferno"));
+    }
+
+    @Test public void mergeLiveOverlaysLiveScoresWithoutRegressingFinalMatch() {
+        Match scheduled=new Match();scheduled.id="five:cs2:csgo_mc_9001";scheduled.state="scheduled";scheduled.tierOne=true;
+        Match finished=new Match();finished.id="five:cs2:csgo_mc_9002";finished.state="final";finished.homeScore="2";finished.awayScore="0";
+        Match liveUpdated=new Match();liveUpdated.id="five:cs2:csgo_mc_9001";liveUpdated.state="live";liveUpdated.homeScore="1";liveUpdated.awayScore="0";liveUpdated.status="M2 Dust2 6:4";
+        Match staleLive=new Match();staleLive.id="five:cs2:csgo_mc_9002";staleLive.state="live";staleLive.homeScore="1";staleLive.awayScore="0";
+        List<Match> merged=DomesticEsports.mergeLive(List.of(scheduled,finished),List.of(liveUpdated,staleLive));
+        assertEquals(2,merged.size());
+        assertEquals("live",merged.get(0).state);assertTrue(merged.get(0).tierOne);assertEquals("M2 Dust2 6:4",merged.get(0).status);
+        assertEquals("final",merged.get(1).state);assertEquals("2 : 0",merged.get(1).score());
+    }
+
+    @Test public void cachedGetReusesRecentResponseAndForceBypassesCache() throws Exception {
+        DomesticEsports.clearCacheForTests();
+        int[] calls={0};
+        DomesticEsports.Source source=url->"{\"call\":"+(++calls[0])+"}";
+        String url=DomesticEsports.TIER_ONE+"&page=1";
+        assertEquals("{\"call\":1}",DomesticEsports.cachedGet(url,false,source));
+        assertEquals("{\"call\":1}",DomesticEsports.cachedGet(url,false,source));
+        assertEquals("{\"call\":2}",DomesticEsports.cachedGet(url,true,source));
+        assertEquals(2,calls[0]);
     }
 }

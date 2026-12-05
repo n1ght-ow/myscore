@@ -4,8 +4,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -17,9 +19,17 @@ public final class DomesticEsports {
     public static final String FIVE="https://esports-data.5eplaycdn.com/v1/api/csgo/";
     // Major (1), S+ (7) and S (2) are tier one; A/B/C, qualifiers and showmatches are not.
     static final String TIER_ONE="https://app.5eplay.com/api/tournament/session_list?game_type=1&game_status=0&grades=1%2C2%2C7&limit=100";
-    private static final String CURRENT_SESSIONS="https://app.5eplay.com/api/tournament/session_list?game_type=1&game_status=1&grades=&limit=100";
+    static final String CURRENT_SESSIONS="https://app.5eplay.com/api/tournament/session_list?game_type=1&game_status=1&grades=&limit=100";
     static final int MAX_TIER_PAGES=8;
-    private static final ExecutorService WORKERS=Executors.newFixedThreadPool(6,r->{
+    private static final long TIER_CACHE_MS=20_000L;
+    private static final long LIVE_CACHE_MS=8_000L;
+    private static final int FEED_CACHE_LIMIT=32;
+    private record CachedFeed(String body,long fetched,long epoch){}
+    private static final Object FEED_CACHE_LOCK=new Object();
+    private static final Map<String,CachedFeed> FEED_CACHE=new LinkedHashMap<String,CachedFeed>(FEED_CACHE_LIMIT,0.75f,true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String,CachedFeed> eldest) {return size()>FEED_CACHE_LIMIT;}
+    };
+    private static final ExecutorService WORKERS=Executors.newFixedThreadPool(8,r->{
         Thread t=new Thread(r,"myscore-esports");
         t.setDaemon(true);
         return t;
@@ -27,8 +37,32 @@ public final class DomesticEsports {
     interface Source {String get(String url) throws Exception;}
     private static JSONObject obj(JSONObject o,String k){JSONObject v=o.optJSONObject(k);return v==null?new JSONObject():v;}
     private static JSONArray arr(JSONObject o,String k){JSONArray v=o.optJSONArray(k);return v==null?new JSONArray():v;}
-    private static String score(JSONObject o,String k){return o.isNull(k)?"":o.optString(k);}
+    private static String score(JSONObject o,String k){return o.isNull(k)?"":o.optString(k).trim();}
     private static long seconds(String s){try{return Long.parseLong(s)*1000;}catch(RuntimeException e){return 0;}}
+    static String cachedGet(String url,boolean force) throws Exception {
+        return cachedGet(url,force,Repository::get);
+    }
+    static String cachedGet(String url,boolean force,Source source) throws Exception {
+        long ttl=url.contains("game_status=1")?LIVE_CACHE_MS:TIER_CACHE_MS;
+        long now=System.currentTimeMillis();
+        long epoch=Http.epoch();
+        if(!force) {
+            synchronized(FEED_CACHE_LOCK) {
+                CachedFeed cached=FEED_CACHE.get(url);
+                if(cached!=null && cached.epoch==epoch && now-cached.fetched>=0 && now-cached.fetched<ttl) {
+                    return cached.body;
+                }
+            }
+        }
+        String body=source.get(url);
+        synchronized(FEED_CACHE_LOCK) {
+            FEED_CACHE.put(url,new CachedFeed(body,System.currentTimeMillis(),epoch));
+        }
+        return body;
+    }
+    static void clearCacheForTests() {
+        synchronized(FEED_CACHE_LOCK) {FEED_CACHE.clear();}
+    }
     static boolean isTierOne(String grade,String label){
         return "1".equals(grade)||"2".equals(grade)||"7".equals(grade)
             ||"Major".equals(label)||"S+赛事".equals(label)||"S级赛事".equals(label);
@@ -59,6 +93,21 @@ public final class DomesticEsports {
         }
         return rank.matches("[1-9][0-9]*") ? "#" + rank : "";
     }
+    private static String mapScore(JSONObject map,boolean confirmed,boolean home) {
+        if(!confirmed) return score(map,home?"t1_score":"t2_score");
+        JSONObject stats=obj(map,home?"t1_stats":"t2_stats");
+        String value=score(stats,"all_score");
+        if(value.isEmpty()) value=score(stats,"quick_score");
+        return value;
+    }
+    static String liveMapStatus(String boutNum,String mapName,String hs,String as) {
+        String cleanMap=mapName==null?"":mapName.trim();
+        if(cleanMap.isEmpty()||cleanMap.equalsIgnoreCase("TBD")||cleanMap.equals("待定")) return "";
+        String cleanNum=boutNum==null?"":boutNum.trim();
+        String prefix=cleanNum.matches("[1-9][0-9]*")?"M"+cleanNum+" ":"";
+        if(!hs.isEmpty()&&!as.isEmpty()) return prefix+cleanMap+" "+hs+":"+as;
+        return prefix+cleanMap;
+    }
     private static Match fiveBase(JSONObject mc,JSONObject tournament,long fetched) {
         Match m=new Match();m.id="five:cs2:"+mc.optString("id");m.league="cs2";m.group="CS2";m.source="5EPlay";m.updated=fetched;
         JSONObject home=obj(mc,"t1_info"),away=obj(mc,"t2_info");
@@ -85,10 +134,27 @@ public final class DomesticEsports {
         if(!m.scheduled()){m.homeScore=score(state,"t1_score");m.awayScore=score(state,"t2_score");}
         JSONArray maps=arr(confirmed?match:state,confirmed?"bouts_state":"bout_states");
         for(int i=0;i<maps.length();i++) {
-            JSONObject map=maps.optJSONObject(i);if(map==null || !map.optString("status").equals("2"))continue;
-            String text="第 "+map.optString("bout_num")+" 图 · "+map.optString("map_name");
-            if(!confirmed && !score(map,"t1_score").isEmpty() && !score(map,"t2_score").isEmpty())text+=" · "+score(map,"t1_score")+" : "+score(map,"t2_score");
-            String winner=map.optString("result");text+=winner.equals("t1")?" · "+m.home+" 获胜":winner.equals("t2")?" · "+m.away+" 获胜":" · 已结束";m.results.add(text);
+            JSONObject map=maps.optJSONObject(i);if(map==null)continue;
+            String mapStatus=map.optString("status");
+            String boutNum=map.optString("bout_num").trim();
+            String mapName=map.optString("map_name").trim();
+            if("2".equals(mapStatus)) {
+                String text="第 "+boutNum+" 图 · "+mapName;
+                if(!confirmed && !score(map,"t1_score").isEmpty() && !score(map,"t2_score").isEmpty())text+=" · "+score(map,"t1_score")+" : "+score(map,"t2_score");
+                String winner=map.optString("result");text+=winner.equals("t1")?" · "+m.home+" 获胜":winner.equals("t2")?" · "+m.away+" 获胜":" · 已结束";m.results.add(text);
+            } else if("1".equals(mapStatus)) {
+                String hs=mapScore(map,confirmed,true),as=mapScore(map,confirmed,false);
+                if(!mapName.isEmpty()) {
+                    String text="第 "+boutNum+" 图 · "+mapName;
+                    if(!hs.isEmpty()&&!as.isEmpty()) text+=" · "+hs+" : "+as;
+                    text+=" · 进行中";
+                    m.results.add(text);
+                }
+                if(m.live()) {
+                    String liveLabel=liveMapStatus(boutNum,mapName,hs,as);
+                    if(!liveLabel.isEmpty()) m.status=liveLabel;
+                }
+            }
         }
         return m;
     }
@@ -99,7 +165,10 @@ public final class DomesticEsports {
         return fiveMatch(row,fetched,false);
     }
     public static List<Match> tierOneMatches(LocalDate from,LocalDate to,long now) throws Exception {
-        return tierOneMatches(from,to,now,Repository::get);
+        return tierOneMatches(from,to,now,false);
+    }
+    static List<Match> tierOneMatches(LocalDate from,LocalDate to,long now,boolean force) throws Exception {
+        return tierOneMatches(from,to,now,url->cachedGet(url,force));
     }
     static List<Match> tierOneMatches(LocalDate from,LocalDate to,long now,Source source) throws Exception {
         if(to.isBefore(from))to=from;
@@ -137,20 +206,76 @@ public final class DomesticEsports {
         if(tierOne!=null)for(Match m:tierOne)if(m!=null)all.putIfAbsent(m.id,m);
         return new ArrayList<>(all.values());
     }
+    static List<Match> mergeLive(List<Match> base,List<Match> live) {
+        Map<String,Match> all=new LinkedHashMap<>();
+        if(base!=null)for(Match m:base)if(m!=null)all.put(m.id,m);
+        if(live!=null) {
+            for(Match m:live) {
+                if(m==null)continue;
+                Match existing=all.get(m.id);
+                if(existing!=null) {
+                    if(existing.tierOne) m.tierOne=true;
+                    if(existing.finalised()&&!m.finalised()) continue;
+                }
+                all.put(m.id,m);
+            }
+        }
+        return new ArrayList<>(all.values());
+    }
     public static List<Match> cs2(LocalDate from,LocalDate to,long now) throws Exception {
-        Future<List<Match>> spiritTask=WORKERS.submit(()->spirit(from,now));
-        Future<List<Match>> tierTask=WORKERS.submit(()->tierOneMatches(from,to,now));
+        return cs2(from,to,now,false);
+    }
+    /** Flat parallel submission prevents nested pool starvation inside WORKERS. */
+    public static List<Match> cs2(LocalDate from,LocalDate to,long now,boolean force) throws Exception {
+        Future<List<Match>> spiritFutureTask=WORKERS.submit(()->spiritPages("future",from,now));
+        Future<List<Match>> spiritPastTask=WORKERS.submit(()->spiritPages("past",from,now));
+        Future<List<Match>> liveTask=WORKERS.submit(()->liveSessions(now,force));
+        Future<List<Match>> tierTask=WORKERS.submit(()->tierOneMatches(from,to,now,force));
         try {
-            List<Match> spiritMatches=null,tierMatches=null;
+            List<Match> spiritMatches=new ArrayList<>();
+            boolean spiritOk=false;
             Exception failure=null;
-            try{spiritMatches=spiritTask.get();}catch(ExecutionException e){failure=unwrap(e);}
-            try{tierMatches=tierTask.get();}catch(ExecutionException e){if(failure==null)failure=unwrap(e);}
-            if(spiritMatches==null&&tierMatches==null)throw failure!=null?failure:new Exception("CS2 赛程读取失败");
-            return merge(spiritMatches,tierMatches);
+            try {
+                spiritMatches.addAll(awaitTask(spiritFutureTask));
+                spiritOk=true;
+            } catch(Exception e) {
+                if(e instanceof InterruptedException) throw e;
+                failure=e;
+            }
+            try {
+                spiritMatches.addAll(awaitTask(spiritPastTask));
+                spiritOk=true;
+            } catch(Exception e) {
+                if(e instanceof InterruptedException) throw e;
+                if(failure==null) failure=e;
+            }
+            List<Match> tierMatches=null;
+            try {
+                tierMatches=awaitTask(tierTask);
+            } catch(Exception e) {
+                if(e instanceof InterruptedException) throw e;
+                if(failure==null) failure=e;
+            }
+            List<Match> liveMatches=null;
+            try {
+                liveMatches=awaitTask(liveTask);
+            } catch(Exception e) {
+                if(e instanceof InterruptedException) throw e;
+                if(failure==null) failure=e;
+            }
+            if(!spiritOk && tierMatches==null && liveMatches==null) {
+                throw failure!=null?failure:new Exception("CS2 赛程读取失败");
+            }
+            return mergeLive(merge(spiritOk?spiritMatches:null,tierMatches),liveMatches);
         } finally {
-            if(!spiritTask.isDone())spiritTask.cancel(true);
+            if(!spiritFutureTask.isDone())spiritFutureTask.cancel(true);
+            if(!spiritPastTask.isDone())spiritPastTask.cancel(true);
+            if(!liveTask.isDone())liveTask.cancel(true);
             if(!tierTask.isDone())tierTask.cancel(true);
         }
+    }
+    private static <T> T awaitTask(Future<T> task) throws Exception {
+        try{return task.get();}catch(ExecutionException e){throw unwrap(e);}
     }
     private static Exception unwrap(ExecutionException e) throws InterruptedException {
         Throwable c=e.getCause();
@@ -179,20 +304,17 @@ public final class DomesticEsports {
         Map<String,Match> all=new LinkedHashMap<>();
         Future<List<Match>> futureTask=WORKERS.submit(()->spiritPages("future",from,now));
         Future<List<Match>> pastTask=WORKERS.submit(()->spiritPages("past",from,now));
-        Future<List<Match>> liveTask=WORKERS.submit(()->spiritLive(now));
+        Future<List<Match>> liveTask=WORKERS.submit(()->liveSessions(now,false,true));
         try {
-            for(Match m:awaitSpirit(futureTask))all.put(m.id,m);
-            for(Match m:awaitSpirit(pastTask))all.put(m.id,m);
-            for(Match m:awaitSpirit(liveTask))all.put(m.id,m);
+            for(Match m:awaitTask(futureTask))all.put(m.id,m);
+            for(Match m:awaitTask(pastTask))all.put(m.id,m);
+            for(Match m:awaitTask(liveTask))all.put(m.id,m);
         } finally {
             if(!futureTask.isDone())futureTask.cancel(true);
             if(!pastTask.isDone())pastTask.cancel(true);
             if(!liveTask.isDone())liveTask.cancel(true);
         }
         return new ArrayList<>(all.values());
-    }
-    private static List<Match> awaitSpirit(Future<List<Match>> task) throws Exception {
-        try{return task.get();}catch(ExecutionException e){throw unwrap(e);}
     }
     private static List<Match> spiritPages(String status,LocalDate from,long now) throws Exception {
         List<Match> collected=new ArrayList<>();
@@ -207,31 +329,88 @@ public final class DomesticEsports {
         }
         return collected;
     }
-    private static List<Match> spiritLive(long now) throws Exception {
-        List<Match> current=new ArrayList<>();
-        boolean found=false;
-        for(int page=1;page<=2&&!found;page++) {
+    static List<Match> liveMatches(long now,boolean force) throws Exception {
+        return liveSessions(now,force,false);
+    }
+    private static List<Match> liveSessions(long now,boolean force) throws Exception {
+        return liveSessions(now,force,false);
+    }
+    private static List<Match> liveSessions(long now,boolean force,boolean spiritOnly) throws Exception {
+        return liveSessions(now,url->cachedGet(url,force),spiritOnly,true);
+    }
+    static List<Match> liveSessions(long now,Source source,boolean spiritOnly,boolean enrichSpirit) throws Exception {
+        Map<String,Match> current=new LinkedHashMap<>();
+        boolean foundSpirit=false;
+        for(int page=1;page<=2&&(!spiritOnly||!foundSpirit);page++) {
             if(Thread.currentThread().isInterrupted())throw new InterruptedException();
-            JSONObject root=new JSONObject(Repository.get(CURRENT_SESSIONS+"&page="+page));
+            JSONObject root=new JSONObject(source.get(CURRENT_SESSIONS+"&page="+page));
             if(!root.optBoolean("success") || obj(root,"data").optJSONArray("matches")==null)throw new Exception("5EPlay 当前赛程读取失败");
             JSONArray rows=arr(obj(root,"data"),"matches");
             for(int i=0;i<rows.length();i++) {
-                JSONObject row=rows.optJSONObject(i);if(row==null)continue;JSONObject mc=obj(row,"mc_info");if(!spirit(obj(mc,"t1_info"),obj(mc,"t2_info")))continue;
+                JSONObject row=rows.optJSONObject(i);if(row==null)continue;
+                JSONObject mc=obj(row,"mc_info");
+                boolean isSpirit=spirit(obj(mc,"t1_info"),obj(mc,"t2_info"));
+                if(spiritOnly?!isSpirit:(!isSpirit&&!tierOne(row))) continue;
                 String id=mc.optString("id");if(!id.matches("csgo_mc_[0-9]+"))continue;
                 Match m=fiveMatch(row,now,false);
-                if(m.live()) {
-                    JSONObject detail=new JSONObject(Repository.get(FIVE+"matches/"+id+"/data"));
-                    if(!detail.optBoolean("success"))throw new Exception("Spirit 比赛详情暂不可用");
-                    Match authoritative=fiveMatch(obj(obj(detail,"data"),"match"),now,true);
-                    if(!authoritative.id.equals(m.id))throw new Exception("Spirit 比赛详情标识不匹配");
-                    // Preserve only finished-map scores from the matching identity and source coordinates.
-                    if(authoritative.home.equals(m.home)&&authoritative.away.equals(m.away)&&!m.results.isEmpty()) {authoritative.results.clear();authoritative.results.addAll(m.results);}
-                    m=authoritative;found=true;
+                if(isSpirit && m.live() && enrichSpirit) {
+                    try {
+                        JSONObject detail=new JSONObject(Repository.get(FIVE+"matches/"+id+"/data"));
+                        if(detail.optBoolean("success")) {
+                            Match authoritative=fiveMatch(obj(obj(detail,"data"),"match"),now,true);
+                            if(authoritative.id.equals(m.id)) {
+                                if(authoritative.home.equals(m.home)&&authoritative.away.equals(m.away)) {
+                                    if(!m.results.isEmpty()) {authoritative.results.clear();authoritative.results.addAll(m.results);}
+                                    if(authoritative.live()&&authoritative.status.equals(Rules.stateLabel("live"))&&!m.status.isBlank()) {
+                                        authoritative.status=m.status;
+                                    }
+                                }
+                                m=authoritative;
+                            }
+                        }
+                    } catch(InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw e;
+                    } catch(Exception ignored) {
+                        // Keep the live session_list snapshot if per-match detail is briefly unavailable.
+                    }
+                    foundSpirit=true;
                 }
-                current.add(m);
+                current.put(m.id,m);
             }
             if(rows.length()<100)break;
         }
-        return current;
+        return new ArrayList<>(current.values());
+    }
+    /** Best-effort live map scores from the cached CURRENT_SESSIONS feed for a single match. */
+    static Map<String,String[]> liveBoutScores(String matchId) {
+        if(matchId==null||!matchId.matches("csgo_mc_[0-9]+")) return Collections.emptyMap();
+        try {
+            return extractLiveBoutScores(new JSONObject(cachedGet(CURRENT_SESSIONS+"&page=1",false)),matchId);
+        } catch(Exception ignored) {
+            return Collections.emptyMap();
+        }
+    }
+    static Map<String,String[]> extractLiveBoutScores(JSONObject root,String matchId) {
+        if(root==null||!root.optBoolean("success")||matchId==null) return Collections.emptyMap();
+        JSONArray rows=arr(obj(root,"data"),"matches");
+        for(int i=0;i<rows.length();i++) {
+            JSONObject row=rows.optJSONObject(i);if(row==null)continue;
+            if(!matchId.equals(obj(row,"mc_info").optString("id"))) continue;
+            JSONArray maps=arr(obj(row,"state"),"bout_states");
+            Map<String,String[]> scores=new LinkedHashMap<>();
+            for(int j=0;j<maps.length();j++) {
+                JSONObject map=maps.optJSONObject(j);if(map==null)continue;
+                String hs=score(map,"t1_score"),as=score(map,"t2_score");
+                if(hs.isEmpty()||as.isEmpty()) continue;
+                String[] pair=new String[]{hs,as};
+                String num=map.optString("bout_num").trim();
+                String name=map.optString("map_name").trim().toLowerCase(Locale.ROOT);
+                if(!num.isEmpty()) scores.put("num:"+num,pair);
+                if(!name.isEmpty()) scores.put("map:"+name,pair);
+            }
+            return scores;
+        }
+        return Collections.emptyMap();
     }
 }

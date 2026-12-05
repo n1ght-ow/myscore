@@ -21,6 +21,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -28,16 +29,43 @@ import java.util.concurrent.atomic.AtomicLong;
  * Rows are recycled, so images are rebound into existing views instead of allocating a new tree.
  */
 final class Logos {
-    private static final ExecutorService POOL=Executors.newFixedThreadPool(8);
+    private static final ExecutorService POOL=Executors.newFixedThreadPool(6,r->{
+        Thread t=new Thread(r,"myscore-logo-visible");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final ExecutorService WARM_POOL=Executors.newFixedThreadPool(2,r->{
+        Thread t=new Thread(r,"myscore-logo-warm");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        return t;
+    });
+    private static final ExecutorService CLEANUP_POOL=Executors.newSingleThreadExecutor(r->{
+        Thread t=new Thread(r,"myscore-logo-cleanup");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        return t;
+    });
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static final int MEMORY_BYTES=16*1024*1024;
     private static final LruCache<String,Bitmap> MEMORY=new LruCache<String,Bitmap>(MEMORY_BYTES){@Override protected int sizeOf(String k,Bitmap b){return b.getByteCount();}};
     private static final ConcurrentHashMap<String,CompletableFuture<Bitmap>> IN_FLIGHT=new ConcurrentHashMap<>();
     private static final SingleFlight<String,byte[]> SOURCES=new SingleFlight<>();
-    private static final Object DISK_LOCK=new Object();
+    private static final Object[] FILE_LOCKS=createLocks(32);
     private static final ConcurrentHashMap<String,Long> FAILED=new ConcurrentHashMap<>();
     private static final AtomicLong DECODES=new AtomicLong();
     private static final AtomicLong CRAFTED=new AtomicLong();
+    private static final AtomicBoolean CLEANUP_RUNNING=new AtomicBoolean();
+    private static final AtomicBoolean PREPARED_CLEANUP_RUNNING=new AtomicBoolean();
+
+    private static Object[] createLocks(int count) {
+        Object[] locks=new Object[count];
+        for(int i=0;i<count;i++)locks[i]=new Object();
+        return locks;
+    }
+    private static Object fileLock(File file) {
+        return FILE_LOCKS[Math.floorMod(file.getName().hashCode(),FILE_LOCKS.length)];
+    }
 
     /** A recyclable image slot: create once, then call {@link #bind} for every row. */
     static final class Crest {
@@ -189,7 +217,7 @@ final class Logos {
             if(MEMORY.get(key)!=null)continue;
             CompletableFuture<Bitmap> created=new CompletableFuture<>(),running=IN_FLIGHT.putIfAbsent(key,created);
             if(running!=null)continue;
-            POOL.submit(()-> {
+            WARM_POOL.submit(()-> {
                 try {
                     if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Image warm cancelled");
                     Bitmap bitmap=crestBitmap(app,url,target,foreground,null);
@@ -241,7 +269,7 @@ final class Logos {
         Bitmap bitmap;
         try{bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,options);}
         catch(OutOfMemoryError e){MEMORY.evictAll();throw new IOException("Image decode out of memory");}
-        if(bitmap==null){synchronized(DISK_LOCK){new AtomicFile(file).delete();}throw new IOException("Image decode failed");}
+        if(bitmap==null){synchronized(fileLock(file)){new AtomicFile(file).delete();}throw new IOException("Image decode failed");}
         int longest=Math.max(bitmap.getWidth(),bitmap.getHeight());
         if(longest>limit) {
             float scale=limit/(float)longest;
@@ -252,12 +280,13 @@ final class Logos {
                 bitmap=scaled;
             } catch(OutOfMemoryError e){bitmap.recycle();MEMORY.evictAll();throw new IOException("Image scale out of memory");}
         }
-        // Directory scans are cheap but not free; keep them off the common path.
-        if(DECODES.incrementAndGet()%32==0)cleanup(dir);
+        // Keep directory scans off the decode worker thread.
+        if(DECODES.incrementAndGet()%32==0)scheduleCleanup(dir);
         return bitmap;
     }
     private static byte[] sourceBytes(String url,File file)throws Exception {
-        synchronized(DISK_LOCK) {
+        Object lock=fileLock(file);
+        synchronized(lock) {
             if(file.exists()) {
                 byte[] bytes;
                 try(InputStream in=new AtomicFile(file).openRead()) {
@@ -272,7 +301,7 @@ final class Logos {
         }
         byte[] bytes=Http.bytes(url,java.util.Collections.emptyMap(),1_500_000,u->allowed(u.toString()));
         imageBounds(bytes);
-        synchronized(DISK_LOCK) {
+        synchronized(lock) {
             AtomicFile atomic=new AtomicFile(file);FileOutputStream out=null;
             try{out=atomic.startWrite();out.write(bytes);atomic.finishWrite(out);}
             catch(IOException e){if(out!=null)atomic.failWrite(out);android.util.Log.d("MyScore","Source crest cache skipped");}
@@ -283,6 +312,13 @@ final class Logos {
         BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);
         if(bounds.outWidth<1||bounds.outHeight<1||bounds.outWidth>4096||bounds.outHeight>4096)throw new IOException("Invalid image bounds");
         return bounds;
+    }
+    private static void scheduleCleanup(File dir) {
+        if(!CLEANUP_RUNNING.compareAndSet(false,true))return;
+        CLEANUP_POOL.execute(()->{
+            try{cleanup(dir);}
+            finally{CLEANUP_RUNNING.set(false);}
+        });
     }
     private static void cleanup(File dir) {
         File[] old=dir.listFiles();if(old==null)return;
@@ -314,32 +350,50 @@ final class Logos {
     }
     private static Bitmap prepared(Context c,String url,int edge,int foreground) {
         try {
-            File file=preparedFile(c,url,edge,foreground);if(!file.exists())return null;
-            // Validate the small prepared asset before allocating pixels, even if the disk
-            // cache was truncated or replaced with a full-size source image.
-            BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
-            BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
-            if(bounds.outWidth!=edge||bounds.outHeight!=edge){file.delete();return null;}
-            BitmapFactory.Options options=new BitmapFactory.Options();options.inPreferredConfig=Bitmap.Config.ARGB_8888;
-            Bitmap bitmap=BitmapFactory.decodeFile(file.getAbsolutePath(),options);
-            if(bitmap==null)return null;
-            if(bitmap.getWidth()!=edge||bitmap.getHeight()!=edge){bitmap.recycle();return null;}
-            return bitmap;
+            File file=preparedFile(c,url,edge,foreground);
+            synchronized(fileLock(file)) {
+                if(!file.exists())return null;
+                // Validate the small prepared asset before allocating pixels, even if the disk
+                // cache was truncated or replaced with a full-size source image.
+                BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+                BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
+                if(bounds.outWidth!=edge||bounds.outHeight!=edge){file.delete();return null;}
+                BitmapFactory.Options options=new BitmapFactory.Options();options.inPreferredConfig=Bitmap.Config.ARGB_8888;
+                Bitmap bitmap=BitmapFactory.decodeFile(file.getAbsolutePath(),options);
+                if(bitmap==null)return null;
+                if(bitmap.getWidth()!=edge||bitmap.getHeight()!=edge){bitmap.recycle();return null;}
+                return bitmap;
+            }
         } catch(Exception|OutOfMemoryError e) {return null;}
     }
     private static void savePrepared(Context c,String url,int edge,int foreground,Bitmap bitmap) {
+        File tmp=null;
         try {
-            File file=preparedFile(c,url,edge,foreground),tmp=new File(file.getPath()+".tmp");
+            File file=preparedFile(c,url,edge,foreground);
+            tmp=new File(file.getPath()+"."+Thread.currentThread().getId()+"."+System.nanoTime()+".tmp");
             try(OutputStream out=new FileOutputStream(tmp)){if(!bitmap.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Cannot encode prepared crest");}
-            if(file.exists()&&!file.delete())throw new IOException("Cannot replace prepared crest");
-            if(!tmp.renameTo(file)){tmp.delete();throw new IOException("Cannot store prepared crest");}
-            if(CRAFTED.incrementAndGet()%64==0)cleanupPrepared(file.getParentFile());
-        } catch(Exception|OutOfMemoryError e) {android.util.Log.d("MyScore","Prepared crest cache skipped");}
+            synchronized(fileLock(file)) {
+                if(file.exists()&&!file.delete())throw new IOException("Cannot replace prepared crest");
+                if(!tmp.renameTo(file))throw new IOException("Cannot store prepared crest");
+            }
+            tmp=null;
+            if(CRAFTED.incrementAndGet()%64==0)scheduleCleanupPrepared(file.getParentFile());
+        } catch(Exception|OutOfMemoryError e) {
+            if(tmp!=null)tmp.delete();
+            android.util.Log.d("MyScore","Prepared crest cache skipped");
+        }
+    }
+    private static void scheduleCleanupPrepared(File dir) {
+        if(dir==null||!PREPARED_CLEANUP_RUNNING.compareAndSet(false,true))return;
+        CLEANUP_POOL.execute(()->{
+            try{cleanupPrepared(dir);}
+            finally{PREPARED_CLEANUP_RUNNING.set(false);}
+        });
     }
     private static void cleanupPrepared(File dir) {
         File[] files=dir==null?null:dir.listFiles();if(files==null)return;
         long cutoff=System.currentTimeMillis()-21L*86400_000;
-        for(File f:files)if(f.lastModified()<cutoff&&!f.delete())android.util.Log.d("MyScore","Prepared crest cleanup deferred");
+        for(File f:files)if((f.getName().endsWith(".tmp")||f.lastModified()<cutoff)&&!f.delete())android.util.Log.d("MyScore","Prepared crest cleanup deferred");
         cap(dir,800,96L*1024*1024);
     }
     private static String key(String url,Crest crest){return url+"@"+crest.targetPx+(crest.artwork?":art":":crest:"+crest.foreground);}

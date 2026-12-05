@@ -107,5 +107,34 @@ public class DetailParsersTest {
         assertEquals("Broadcast",EnglishDisplay.text("转播"));
         assertEquals("Prize pool",EnglishDisplay.text("奖金"));
     }
+    @Test public void cs2LiveMapsShowScoresFallbackAndMissingGracefully()throws Exception {
+        JSONObject root=fixture("cs2");
+        JSONObject match=root.getJSONObject("data").getJSONObject("match");
+        match.getJSONObject("global_state").put("status","1").put("t1_score","1").put("t2_score","0");
+        JSONArray bouts=match.getJSONArray("bouts_state");
+        JSONObject liveMap=bouts.getJSONObject(1);
+        liveMap.put("status","1").put("result","");
+        liveMap.getJSONObject("t1_stats").put("all_score","").put("quick_score","8").put("fh_score","8").put("sh_score","");
+        liveMap.getJSONObject("t2_stats").put("all_score","").put("quick_score","5").put("fh_score","5").put("sh_score","");
+        bouts.getJSONObject(2).put("status","0");
+        Match previous=new Match();previous.id="five:cs2:csgo_mc_2398756";
+        MatchDetail direct=DetailParsers.five(root,previous,100);
+        MatchDetail.Table maps=direct.tables.stream().filter(t->t.title.equals("地图比分")).findFirst().orElseThrow();
+        assertEquals(List.of("2  Anubis","8","5","进行中"),maps.rows.get(1));
+        assertEquals("M2 Anubis 8:5",direct.match.status);
+        assertEquals("进行中地图比分与选手统计按来源更新。",direct.warning);
+
+        liveMap.getJSONObject("t1_stats").put("quick_score","");
+        liveMap.getJSONObject("t2_stats").put("quick_score","");
+        MatchDetail fallback=DetailParsers.five(root,previous,100,Map.of("num:2",new String[]{"9","6"}));
+        MatchDetail.Table fallbackMaps=fallback.tables.stream().filter(t->t.title.equals("地图比分")).findFirst().orElseThrow();
+        assertEquals(List.of("2  Anubis","9","6","进行中"),fallbackMaps.rows.get(1));
+        assertEquals("M2 Anubis 9:6",fallback.match.status);
+
+        MatchDetail missing=DetailParsers.five(root,previous,100,Map.of());
+        MatchDetail.Table missingMaps=missing.tables.stream().filter(t->t.title.equals("地图比分")).findFirst().orElseThrow();
+        assertEquals(List.of("2  Anubis","—","—","进行中"),missingMaps.rows.get(1));
+        assertEquals("部分进行中地图比分暂未同步；选手统计按来源更新。",missing.warning);
+    }
     private static String fact(MatchDetail detail,String label){return detail.facts.stream().filter(f->f.label().equals(label)).map(MatchDetail.Fact::value).findFirst().orElse("");}
 }

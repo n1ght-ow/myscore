@@ -90,6 +90,21 @@ final class AppIcons {
             case "chevron-down" -> {
                 p.moveTo(7f,9.5f);p.lineTo(12f,14.5f);p.lineTo(17f,9.5f);
             }
+            case "chevron-up" -> {
+                p.moveTo(7f,14.5f);p.lineTo(12f,9.5f);p.lineTo(17f,14.5f);
+            }
+            case "reorder" -> {
+                p.moveTo(4f,7f);p.lineTo(13f,7f);
+                p.moveTo(4f,12f);p.lineTo(11f,12f);
+                p.moveTo(4f,17f);p.lineTo(13f,17f);
+                p.moveTo(17.5f,6.5f);p.lineTo(17.5f,17.5f);
+                p.moveTo(15f,9f);p.lineTo(17.5f,6.5f);p.lineTo(20f,9f);
+                p.moveTo(15f,15f);p.lineTo(17.5f,17.5f);p.lineTo(20f,15f);
+            }
+            case "drag-handle" -> {
+                p.moveTo(5.5f,9.5f);p.lineTo(18.5f,9.5f);
+                p.moveTo(5.5f,14.5f);p.lineTo(18.5f,14.5f);
+            }
             case "layers" -> {
                 p.moveTo(12f,4f);p.lineTo(20f,8.5f);p.lineTo(12f,13f);p.lineTo(4f,8.5f);p.close();
                 p.moveTo(4f,12.5f);p.lineTo(12f,17f);p.lineTo(20f,12.5f);

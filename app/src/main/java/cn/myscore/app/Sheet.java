@@ -1,5 +1,6 @@
 package cn.myscore.app;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
@@ -8,10 +9,14 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -19,8 +24,11 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.WeakHashMap;
 
 /** Modern elevated modal sheets and calendar picker sharing the unified design system. */
@@ -29,6 +37,7 @@ final class Sheet {
     interface Pick { void onPick(int index); }
     interface PickDate { void onDate(LocalDate date); }
     interface Action { void run(); }
+    interface Reorder { void onSave(List<String> order); }
     static final class Item {
         final String title, detail;
         final boolean selected;
@@ -195,6 +204,264 @@ final class Sheet {
         LinearLayout content = content(activity, ui, dialog, title, message);
         content.addView(actions(activity, ui, dialog, confirmLabel, action, "Cancel"));
         show(activity, dialog, content);
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    static void reorderCompetitions(Activity activity, List<String> currentOrder, Reorder onSave) {
+        Ui ui = ui(activity);
+        Dialog dialog = base(activity, ui);
+        LinearLayout content = ui.column();
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
+        content.setBackground(ui.sheetGlassBg());
+        content.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(22));
+
+        View handle = new View(activity);
+        handle.setBackground(ui.shape(Ui.alpha(ui.text, ui.dark ? 72 : 44), 3));
+        handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(ui.dp(40), ui.dp(4));
+        handleParams.gravity = Gravity.CENTER_HORIZONTAL;
+        handleParams.topMargin = ui.dp(4);
+        content.addView(handle, handleParams);
+
+        LinearLayout header = ui.row();
+        header.setPadding(0, ui.dp(12), 0, 0);
+        TextView heading = ui.display("Competition bar order", 19, ui.text);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        List<String> working = new ArrayList<>(CompetitionOrder.normalize(currentOrder));
+        Map<String, LinearLayout> rowsById = new HashMap<>(working.size());
+        Map<String, FrameLayout> upById = new HashMap<>(working.size());
+        Map<String, FrameLayout> downById = new HashMap<>(working.size());
+        LinearLayout list = ui.column();
+        list.setClipChildren(false);
+        list.setClipToPadding(false);
+        int rowGap = ui.dp(6);
+
+        TextView[] resetRef = new TextView[1];
+        Runnable syncControls = () -> {
+            for (int i = 0; i < working.size(); i++) {
+                String id = working.get(i);
+                LinearLayout row = rowsById.get(id);
+                if (row != null && row.getLayoutParams() instanceof LinearLayout.LayoutParams lp) {
+                    int nextBottom = i == working.size() - 1 ? 0 : rowGap;
+                    if (lp.bottomMargin != nextBottom) {
+                        lp.bottomMargin = nextBottom;
+                        row.setLayoutParams(lp);
+                    }
+                }
+                FrameLayout up = upById.get(id);
+                if (up != null) {
+                    boolean canUp = i > 0;
+                    up.setEnabled(canUp);
+                    up.setClickable(canUp);
+                    up.setAlpha(canUp ? 1f : 0.25f);
+                }
+                FrameLayout down = downById.get(id);
+                if (down != null) {
+                    boolean canDown = i < working.size() - 1;
+                    down.setEnabled(canDown);
+                    down.setClickable(canDown);
+                    down.setAlpha(canDown ? 1f : 0.25f);
+                }
+            }
+            if (resetRef[0] != null) {
+                boolean changed = !CompetitionOrder.isDefault(working);
+                resetRef[0].setEnabled(changed);
+                resetRef[0].setClickable(changed);
+                resetRef[0].setAlpha(changed ? 1f : 0.35f);
+            }
+        };
+
+        TextView reset = ui.textButton("Reset", () -> {
+            working.clear();
+            working.addAll(CompetitionOrder.DEFAULT_ORDER);
+            list.removeAllViews();
+            for (String id : working) {
+                LinearLayout row = rowsById.get(id);
+                if (row != null) list.addView(row);
+            }
+            syncControls.run();
+        });
+        reset.setMinHeight(ui.dp(48));
+        reset.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        reset.setPadding(ui.dp(12), ui.dp(10), ui.dp(4), ui.dp(10));
+        resetRef[0] = reset;
+        header.addView(reset, new LinearLayout.LayoutParams(-2, -2));
+        content.addView(header);
+
+        TextView body = ui.text("Drag or use arrows to reorder. Applies to both Scores and Standings.", 13, ui.muted, false);
+        body.setLineSpacing(ui.dp(3), 1f);
+        body.setPadding(0, ui.dp(4), 0, ui.dp(12));
+        content.addView(body);
+
+        for (CompetitionCapsule.Entry entry : CompetitionCapsule.orderedEntries(working)) {
+            String id = entry.id();
+            LinearLayout row = ui.row();
+            row.setMinimumHeight(ui.dp(54));
+            row.setPadding(ui.dp(4), ui.dp(3), ui.dp(4), ui.dp(3));
+            row.setBackground(ui.glassField(Ui.CONTROL_RADIUS));
+            row.setTag("reorder-" + id);
+
+            FrameLayout grip = new FrameLayout(activity);
+            grip.setContentDescription("Drag " + entry.label() + " to reorder");
+            grip.setTooltipText("Drag to reorder");
+            grip.addView(new Ui.Icon(activity, "drag-handle", ui.dim),
+                new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
+            row.addView(grip, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(48)));
+
+            ImageView logo = new ImageView(activity);
+            logo.setImageDrawable(activity.getDrawable(entry.resource(ui.dark)));
+            logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(ui.dp(24), ui.dp(24));
+            logoLp.setMarginStart(ui.dp(2));
+            logoLp.setMarginEnd(ui.dp(12));
+            row.addView(logo, logoLp);
+
+            TextView label = ui.text(entry.label(), 15, ui.text, true);
+            row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            FrameLayout up = reorderArrowButton(activity, ui, "chevron-up", "Move " + entry.label() + " up", "Move up", () -> {
+                int idx = working.indexOf(id);
+                if (idx <= 0) return;
+                Collections.swap(working, idx, idx - 1);
+                list.removeViewAt(idx);
+                list.addView(row, idx - 1);
+                row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                syncControls.run();
+            });
+            FrameLayout down = reorderArrowButton(activity, ui, "chevron-down", "Move " + entry.label() + " down", "Move down", () -> {
+                int idx = working.indexOf(id);
+                if (idx < 0 || idx >= working.size() - 1) return;
+                Collections.swap(working, idx, idx + 1);
+                list.removeViewAt(idx);
+                list.addView(row, idx + 1);
+                row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                syncControls.run();
+            });
+            row.addView(up, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+            row.addView(down, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+
+            attachReorderDrag(grip, row, list, working, rowGap, ui, syncControls);
+
+            rowsById.put(id, row);
+            upById.put(id, up);
+            downById.put(id, down);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+            list.addView(row, rowLp);
+        }
+
+        syncControls.run();
+        content.addView(list, new LinearLayout.LayoutParams(-1, -2));
+        content.addView(actions(activity, ui, dialog, "Save", () -> {
+            if (onSave != null) onSave.onSave(CompetitionOrder.normalize(working));
+        }, "Cancel"));
+        show(activity, dialog, content);
+    }
+
+    private static FrameLayout reorderArrowButton(Activity activity, Ui ui, String icon, String description, String tooltip, Runnable action) {
+        FrameLayout button = new FrameLayout(activity);
+        button.addView(new Ui.Icon(activity, icon, ui.text),
+            new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.CENTER));
+        ui.clickable(button, Color.TRANSPARENT, Ui.PILL_RADIUS);
+        button.setFocusable(true);
+        button.setContentDescription(description);
+        button.setTooltipText(tooltip);
+        button.setOnClickListener(v -> action.run());
+        return button;
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private static void attachReorderDrag(View grip, LinearLayout row, LinearLayout list,
+                                          List<String> working, int rowGap, Ui ui, Runnable syncControls) {
+        final float[] anchorRawY = new float[1];
+        final boolean[] dragging = new boolean[1];
+        grip.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            switch (action) {
+                case MotionEvent.ACTION_DOWN -> {
+                    anchorRawY[0] = event.getRawY();
+                    dragging[0] = true;
+                    ViewParent parent = list.getParent();
+                    if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
+                    row.animate().cancel();
+                    row.setBackground(ui.glassLensBg(Ui.CONTROL_RADIUS));
+                    row.setTranslationZ(ui.dp(8));
+                    row.setScaleX(1.02f);
+                    row.setScaleY(1.02f);
+                    row.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (!dragging[0]) return false;
+                    float dy = event.getRawY() - anchorRawY[0];
+                    row.setTranslationY(dy);
+                    if (list.isLayoutRequested()) return true;
+                    int idx = list.indexOfChild(row);
+                    if (idx < 0) return true;
+                    float draggedCenter = row.getTop() + row.getHeight() * 0.5f + dy;
+                    if (idx > 0) {
+                        View prev = list.getChildAt(idx - 1);
+                        float prevCenter = prev.getTop() + prev.getHeight() * 0.5f;
+                        if (draggedCenter < prevCenter) {
+                            int shift = prev.getHeight() + rowGap;
+                            Collections.swap(working, idx, idx - 1);
+                            list.removeViewAt(idx);
+                            list.addView(row, idx - 1);
+                            anchorRawY[0] -= shift;
+                            row.setTranslationY(event.getRawY() - anchorRawY[0]);
+                            animateDisplacedRow(prev, -shift);
+                            row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                            syncControls.run();
+                            return true;
+                        }
+                    }
+                    if (idx < list.getChildCount() - 1) {
+                        View next = list.getChildAt(idx + 1);
+                        float nextCenter = next.getTop() + next.getHeight() * 0.5f;
+                        if (draggedCenter > nextCenter) {
+                            int shift = next.getHeight() + rowGap;
+                            Collections.swap(working, idx, idx + 1);
+                            list.removeViewAt(idx);
+                            list.addView(row, idx + 1);
+                            anchorRawY[0] += shift;
+                            row.setTranslationY(event.getRawY() - anchorRawY[0]);
+                            animateDisplacedRow(next, shift);
+                            row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                            syncControls.run();
+                            return true;
+                        }
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!dragging[0]) return false;
+                    dragging[0] = false;
+                    ViewParent parent = list.getParent();
+                    if (parent != null) parent.requestDisallowInterceptTouchEvent(false);
+                    row.setBackground(ui.glassField(Ui.CONTROL_RADIUS));
+                    if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                        row.animate().translationY(0f).translationZ(0f).scaleX(1f).scaleY(1f)
+                            .setDuration(140L).start();
+                    } else {
+                        row.setTranslationY(0f);
+                        row.setTranslationZ(0f);
+                        row.setScaleX(1f);
+                        row.setScaleY(1f);
+                    }
+                    syncControls.run();
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    private static void animateDisplacedRow(View neighbor, float fromTranslationY) {
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+        neighbor.animate().cancel();
+        neighbor.setTranslationY(fromTranslationY);
+        neighbor.animate().translationY(0f).setDuration(140L).start();
     }
 
     private static Ui ui(Activity activity) { return new Ui(activity, Ui.isDark(activity)); }

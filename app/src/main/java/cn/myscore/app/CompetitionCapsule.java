@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 final class CompetitionCapsule extends HorizontalScrollView {
-    private record Entry(String id, String scoreFilter, String label, int logo, int darkLogo) {
+    record Entry(String id, String scoreFilter, String label, int logo, int darkLogo) {
         int resource(boolean dark) { return dark && darkLogo != 0 ? darkLogo : logo; }
     }
 
@@ -28,12 +28,20 @@ final class CompetitionCapsule extends HorizontalScrollView {
         new Entry("cs2", "CS2", "Counter-Strike 2", R.drawable.competition_cs2, 0)
     );
 
+    private final Ui ui;
+    private final boolean scores;
+    private final Consumer<String> onSelect;
     private final List<String> keys = new ArrayList<>();
     private final LiquidGlass.LensBar tabs;
+    private List<String> currentOrder = List.of();
+    private String selectedKey;
     private int selection = -1;
 
     CompetitionCapsule(Ui ui, boolean scores, Consumer<String> onSelect) {
         super(ui.c);
+        this.ui = ui;
+        this.scores = scores;
+        this.onSelect = onSelect;
         setHorizontalScrollBarEnabled(false);
         setOverScrollMode(OVER_SCROLL_NEVER);
         setFillViewport(true);
@@ -45,13 +53,34 @@ final class CompetitionCapsule extends HorizontalScrollView {
         tabs.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
         addView(tabs, new LayoutParams(-2, -2));
 
+        tabs.setHoverStyler((index, view, highlighted) -> view.setSelected(highlighted));
+        tabs.setOnSelect(index -> {
+            if (index >= 0 && index < keys.size()) onSelect.accept(keys.get(index));
+        });
+        applyOrder(CompetitionOrder.load(ui.c));
+    }
+
+    void applyOrder(List<String> order) {
+        List<String> normalized = CompetitionOrder.normalize(order);
+        if (normalized.equals(currentOrder) && tabs.getChildCount() > 0) return;
+        String activeKey = selectedKey != null ? selectedKey
+            : (selection >= 0 && selection < keys.size() ? keys.get(selection) : null);
+        currentOrder = normalized;
+        keys.clear();
+        selection = -1;
+        tabs.removeAllViews();
+        tabs.resetSelection();
+
         if (scores) addTab(ui, "全部", "All", new Ui.Icon(ui.c, "layers", ui.scheduleMuted), null, onSelect);
-        for (Entry entry : COMPETITIONS) {
+        for (Entry entry : orderedEntries(normalized)) {
             Drawable logo = ui.c.getDrawable(entry.resource(ui.dark));
             addTab(ui, scores ? entry.scoreFilter : entry.id, entry.label, null, logo, onSelect);
         }
-        tabs.setHoverStyler((index, view, highlighted) -> view.setSelected(highlighted));
-        tabs.setOnSelect(index -> onSelect.accept(keys.get(index)));
+        if (activeKey != null) select(activeKey, false);
+    }
+
+    List<String> currentOrder() {
+        return currentOrder;
     }
 
     private void addTab(Ui ui, String key, String fullLabel, View glyph, Drawable logo, Consumer<String> onSelect) {
@@ -77,6 +106,7 @@ final class CompetitionCapsule extends HorizontalScrollView {
     }
 
     void select(String value, boolean animate) {
+        selectedKey = value;
         int index = keys.indexOf(value);
         if (index < 0 || index == selection) return;
         selection = index;
@@ -90,9 +120,29 @@ final class CompetitionCapsule extends HorizontalScrollView {
         });
     }
 
+    static Entry entry(String id) {
+        if (id == null) return null;
+        for (Entry entry : COMPETITIONS) if (entry.id.equals(id)) return entry;
+        return null;
+    }
+
+    static List<Entry> orderedEntries(List<String> order) {
+        List<String> normalized = CompetitionOrder.normalize(order);
+        List<Entry> result = new ArrayList<>(normalized.size());
+        for (String id : normalized) {
+            Entry entry = entry(id);
+            if (entry != null) result.add(entry);
+        }
+        return result;
+    }
+
     static String standingsFor(String filter) {
+        return standingsFor(filter, CompetitionOrder.DEFAULT_ORDER);
+    }
+
+    static String standingsFor(String filter, List<String> order) {
         for (Entry entry : COMPETITIONS) if (entry.scoreFilter.equals(filter)) return entry.id;
-        return "epl";
+        return CompetitionOrder.first(order);
     }
 
     static boolean isScoreFilter(String filter) {

@@ -68,12 +68,17 @@ final class StandingsPage {
             restoredPosition = saved.getInt("scroll");
         }
         build();
-        selectSport(competitionLinkLabel(initial).isBlank() ? SPORTS[0] : initial, false);
+        selectSport(competitionLinkLabel(initial).isBlank()
+            ? CompetitionOrder.first(CompetitionOrder.load(activity)) : initial, false);
     }
 
     View view() { return page; }
     ScrollView scrollView() { return scroll; }
     CompetitionCapsule filters() { return sportFilters; }
+
+    void applyCompetitionOrder(List<String> order) {
+        if (sportFilters != null) sportFilters.applyOrder(order);
+    }
 
     void reserveBottom(int bottom) {
         if (reading.getPaddingBottom() != bottom) {

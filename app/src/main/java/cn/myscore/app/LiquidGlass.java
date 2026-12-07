@@ -1099,7 +1099,7 @@ final class LiquidGlass {
             if (!gestureActive) {
                 setHoverIndex(index, false);
                 syncGeometry();
-                if (index < centers.length) {
+                if (index < centers.length && widths[index] > 1f) {
                     if (!animate || !initialized) {
                         slideX.value = slideX.target = centers[index];
                         slideX.velocity = 0f;
@@ -1116,6 +1116,15 @@ final class LiquidGlass {
                     }
                 }
             }
+        }
+
+        void resetSelection() {
+            selectedIndex = -1;
+            hoverIndex = -1;
+            pendingDateIndex = -1;
+            initialized = false;
+            snapshotDirty = true;
+            invalidate();
         }
 
         void markSnapshotDirty() {

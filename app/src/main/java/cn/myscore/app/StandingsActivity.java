@@ -31,7 +31,7 @@ public final class StandingsActivity extends Activity {
         String competition = getIntent().getStringExtra(EXTRA_COMPETITION);
         if (competition == null || competition.isBlank()) competition = getIntent().getStringExtra("league");
         String initial = competitionLinkLabel(competition).isBlank()
-            ? CompetitionCapsule.standingsFor(getIntent().getStringExtra("group")) : competition;
+            ? CompetitionCapsule.standingsFor(getIntent().getStringExtra("group"), CompetitionOrder.load(this)) : competition;
         page = new StandingsPage(this, ui, initial, saved);
         FrameLayout root = new FrameLayout(this);
         root.setClipChildren(false);
@@ -53,6 +53,11 @@ public final class StandingsActivity extends Activity {
         ui.placeBottomNavigation(root, page.view(), nav, page.filters(), page::reserveBottom);
         setContentView(root);
         root.requestApplyInsets();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (page != null) page.applyCompetitionOrder(CompetitionOrder.load(this));
     }
 
     private void openMainTab(int mainTab) {

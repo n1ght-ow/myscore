@@ -116,6 +116,7 @@ implements ScoreAdapter.Host {
     private String group = "全部";
     private String lens = ScoreFeedOrganizer.LENS_ALL;
     private String groupMode = ScoreFeedOrganizer.GROUP_COMPETITION;
+    private List<String> competitionOrder = CompetitionOrder.DEFAULT_ORDER;
     private boolean active = false;
     private boolean busy = false;
     private boolean calendarBusy = false;
@@ -200,6 +201,7 @@ implements ScoreAdapter.Host {
         this.watches = WatchRepository.get(this);
         this.watchLauncher = new WatchLauncher(this, this.watches);
         this.groupMode = this.prefs.getString("feed_group_mode", ScoreFeedOrganizer.GROUP_COMPETITION);
+        this.competitionOrder = CompetitionOrder.load(this.prefs);
         if (state != null) {
             this.tab = state.getInt("tab");
             if (state.getInt("navigation_schema", 0) < 2) {
@@ -362,6 +364,7 @@ implements ScoreAdapter.Host {
     public void onResume() {
         super.onResume();
         this.active = true;
+        this.applyCompetitionOrder(CompetitionOrder.load(this.prefs));
         if (this.nav != null) {
             this.nav.setSelectedIndex(this.navigationIndex(), false);
         }
@@ -887,7 +890,7 @@ implements ScoreAdapter.Host {
         this.dateRailDates = List.of();
         this.headerDay = null;
         if (this.tab == STANDINGS_TAB) {
-            String sport = CompetitionCapsule.standingsFor(this.group);
+            String sport = CompetitionCapsule.standingsFor(this.group, this.competitionOrder);
             if (this.standings == null) {
                 this.standings = new StandingsPage(this, this.ui, sport, this.savedStandings);
                 this.savedStandings = null;
@@ -1077,7 +1080,7 @@ implements ScoreAdapter.Host {
         key.append(CalendarSync.permitted((Context)this)).append('|');
         key.append(CalendarCloudSync.status(this)).append('|');
         key.append(Http.epoch()).append('|');
-        key.append(this.tab).append('|').append(this.calendarBusy).append('|').append(this.calendarName()).append('|').append(this.calendarSync.linkedEvents()).append('|').append(this.prefs.getLong("calendar_checked", 0L)).append('|').append(this.snapshot.failed());
+        key.append(this.tab).append('|').append(this.calendarBusy).append('|').append(this.calendarName()).append('|').append(this.calendarSync.linkedEvents()).append('|').append(this.prefs.getLong("calendar_checked", 0L)).append('|').append(this.snapshot.failed()).append('|').append(CompetitionOrder.encode(this.competitionOrder));
         for (Repository.Batch batch : this.snapshot.batches) {
             key.append('|').append(batch.competition.id).append(':').append(batch.error);
         }
@@ -1432,9 +1435,10 @@ implements ScoreAdapter.Host {
         this.section("Appearance & feed");
         LinearLayout appearance = this.ui.column();
         appearance.setBackground(this.ui.scheduleCard(false, false));
-        appearance.setPadding(this.ui.dp(16), this.ui.dp(14), this.ui.dp(16), this.ui.dp(16));
-        appearance.addView(this.ui.text("Theme", 13, this.ui.muted, true));
-        this.ui.gap(appearance, 8);
+        LinearLayout appearanceControls = this.ui.column();
+        appearanceControls.setPadding(this.ui.dp(16), this.ui.dp(14), this.ui.dp(16), this.ui.dp(14));
+        appearanceControls.addView(this.ui.text("Theme", 13, this.ui.muted, true));
+        this.ui.gap(appearanceControls, 8);
         LinearLayout themeTrack = this.ui.segmentedTrack();
         String currentTheme = this.prefs.getString("theme", "dark");
         String[] themeVals = new String[]{"dark", "light", "system"};
@@ -1449,10 +1453,10 @@ implements ScoreAdapter.Host {
             });
             themeTrack.addView(t, new LinearLayout.LayoutParams(-2, -2, 1f));
         }
-        appearance.addView(this.ui.scrollableSegments(themeTrack));
-        this.ui.gap(appearance, 14);
-        appearance.addView(this.ui.text("Default score grouping", 13, this.ui.muted, true));
-        this.ui.gap(appearance, 8);
+        appearanceControls.addView(this.ui.scrollableSegments(themeTrack));
+        this.ui.gap(appearanceControls, 14);
+        appearanceControls.addView(this.ui.text("Default score grouping", 13, this.ui.muted, true));
+        this.ui.gap(appearanceControls, 8);
         LinearLayout groupTrack = this.ui.segmentedTrack();
         boolean byLeague = ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode);
         groupTrack.addView(this.ui.tab("By Competition", byLeague, () -> {
@@ -1473,7 +1477,14 @@ implements ScoreAdapter.Host {
                 this.render(true);
             }
         }), new LinearLayout.LayoutParams(-2, -2, 1f));
-        appearance.addView(this.ui.scrollableSegments(groupTrack));
+        appearanceControls.addView(this.ui.scrollableSegments(groupTrack));
+        appearance.addView(appearanceControls);
+        View appearanceDivider = this.ui.divider();
+        LinearLayout.LayoutParams appearanceDividerLp = new LinearLayout.LayoutParams(-1, this.ui.dp(1.0f));
+        appearanceDividerLp.setMarginStart(this.ui.dp(16.0f));
+        appearanceDividerLp.setMarginEnd(this.ui.dp(16.0f));
+        appearance.addView(appearanceDivider, appearanceDividerLp);
+        this.settingRow(appearance, "reorder", "Competition bar order", CompetitionOrder.summary(this.competitionOrder), this::reorderCompetitions, false);
         this.body.addView(appearance);
 
         this.section("Calendar & sync");
@@ -1505,7 +1516,11 @@ implements ScoreAdapter.Host {
     }
 
     private void settingRow(LinearLayout into, String kind, String title, String detail, Runnable action) {
-        if (into.getChildCount() > 0) {
+        this.settingRow(into, kind, title, detail, action, true);
+    }
+
+    private void settingRow(LinearLayout into, String kind, String title, String detail, Runnable action, boolean withDivider) {
+        if (withDivider && into.getChildCount() > 0) {
             View line = this.ui.divider();
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, this.ui.dp(1.0f));
             lp.setMarginStart(this.ui.dp(62.0f));
@@ -1519,10 +1534,10 @@ implements ScoreAdapter.Host {
         row.setFocusable(true);
         int tint = "sources".equals(kind) && this.snapshot.failed() ? this.ui.error
             : kind.startsWith("calendar") || kind.contains("sub") ? this.ui.primary
-            : "app-update".equals(kind) ? this.ui.info : this.ui.text;
+            : "app-update".equals(kind) || "reorder".equals(kind) ? this.ui.info : this.ui.text;
         int fill = "sources".equals(kind) && this.snapshot.failed() ? this.ui.errorSoft
             : kind.startsWith("calendar") || kind.contains("sub") ? this.ui.primarySoft
-            : "app-update".equals(kind) ? this.ui.infoSoft : this.ui.tonal;
+            : "app-update".equals(kind) || "reorder".equals(kind) ? this.ui.infoSoft : this.ui.tonal;
         FrameLayout symbol = this.ui.iconBadge(kind, tint, fill, 36, 18);
         LinearLayout.LayoutParams symbolParams = new LinearLayout.LayoutParams(this.ui.dp(36.0f), this.ui.dp(36.0f));
         symbolParams.setMarginEnd(this.ui.dp(12.0f));
@@ -1542,6 +1557,32 @@ implements ScoreAdapter.Host {
         row.addView((View)new Ui.Icon((Context)this, "chevron", this.ui.dim), (ViewGroup.LayoutParams)ip);
         row.setOnClickListener(v -> action.run());
         into.addView((View)row);
+    }
+
+    private void reorderCompetitions() {
+        if (this.isFinishing() || this.isDestroyed()) {
+            return;
+        }
+        Sheet.reorderCompetitions(this, this.competitionOrder, next -> {
+            CompetitionOrder.save(this.prefs, next);
+            this.applyCompetitionOrder(next);
+            this.renderedSettings = "";
+            if (this.tab == 1) {
+                this.render(true);
+            }
+            Toast.makeText(this, "Competition bar order updated", Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void applyCompetitionOrder(List<String> order) {
+        List<String> normalized = CompetitionOrder.normalize(order);
+        this.competitionOrder = normalized;
+        if (this.scoreFilters != null) {
+            this.scoreFilters.applyOrder(normalized);
+        }
+        if (this.standings != null) {
+            this.standings.applyCompetitionOrder(normalized);
+        }
     }
 
     private void openCalendar() {

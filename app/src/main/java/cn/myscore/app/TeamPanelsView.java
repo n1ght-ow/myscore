@@ -28,6 +28,10 @@ final class TeamPanelsView {
     }
 
     void show(String sort, boolean descending, Consumer<Sort> changed, int scrollX, IntConsumer savedScroll) {
+        this.show("", null, sort, descending, changed, scrollX, savedScroll);
+    }
+
+    void show(String selectedTeam, Consumer<String> onTeamChanged, String sort, boolean descending, Consumer<Sort> changed, int scrollX, IntConsumer savedScroll) {
         boolean anyInjuries;
         boolean nba = this.nba();
         String category = this.scope(nba);
@@ -37,6 +41,78 @@ final class TeamPanelsView {
             this.body.addView((View)this.ui.text("Match data is not available", 18, this.ui.text, true));
             this.ui.gap(this.body, 10);
             this.body.addView((View)this.ui.text("Source-backed match data will appear after the next update.", 13, this.ui.muted, false));
+            return;
+        }
+        if (nba && onTeamChanged != null) {
+            Match match = this.detail.match;
+            boolean home = !match.awayId.equals(selectedTeam);
+            String teamId = home ? match.homeId : match.awayId;
+            LinearLayout selector = this.ui.segmentedTrack();
+            selector.setTag((Object)"nba-team-filter");
+            String[] ids = new String[]{match.homeId, match.awayId};
+            String[] names = new String[]{match.home, match.away};
+            String[] logos = new String[]{match.homeLogo, match.awayLogo};
+            for (int i = 0; i < 2; ++i) {
+                String id = ids[i];
+                boolean on = i == 0 ? home : !home;
+                LinearLayout choice = this.ui.row();
+                choice.setGravity(android.view.Gravity.CENTER);
+                choice.setPadding(this.ui.dp(10.0f), this.ui.dp(9.0f), this.ui.dp(10.0f), this.ui.dp(9.0f));
+                choice.setMinimumHeight(this.ui.dp(48.0f));
+                if (on) {
+                    this.ui.clickableDrawable(choice, this.ui.outlined(this.ui.elevated, this.ui.borderStrong, Ui.CONTROL_RADIUS - 2), Ui.CONTROL_RADIUS - 2);
+                } else {
+                    this.ui.clickable(choice, android.graphics.Color.TRANSPARENT, Ui.CONTROL_RADIUS - 2);
+                }
+                choice.addView((View)Logos.view(this.ui, logos[i], names[i], 22));
+                TextView name = Ui.singleLine(this.ui.text(names[i], 13, on ? this.ui.text : this.ui.muted, on));
+                name.setPadding(this.ui.dp(8.0f), 0, 0, 0);
+                choice.addView((View)name, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
+                choice.setContentDescription((CharSequence)EnglishDisplay.text(names[i] + (on ? ", selected" : ", view players")));
+                choice.setSelected(on);
+                choice.setFocusable(true);
+                choice.setOnClickListener(v -> onTeamChanged.accept(id));
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1.0f);
+                if (i > 0) {
+                    params.setMarginStart(this.ui.dp(4.0f));
+                }
+                selector.addView((View)choice, (ViewGroup.LayoutParams)params);
+            }
+            this.body.addView((View)selector);
+            this.ui.gap(this.body, 14);
+
+            List<MatchDetail.Table> tables = this.displayTables(this.teamTables(category, teamId));
+            List<String> columns = tables.isEmpty() ? List.of() : tables.get(0).columns;
+            String effective = this.effectiveSort(columns, sort);
+            List<DetailRows.Entry> rows = DetailRows.select(tables, category, teamId, effective, descending);
+
+            LinearLayout heading = this.ui.row();
+            heading.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            heading.addView((View)Ui.singleLine(this.ui.text("Player stats", 16, this.ui.text, true)), new LinearLayout.LayoutParams(0, -2, 1f));
+            heading.addView((View)this.ui.badge(players(rows.size()), this.ui.tonal, this.ui.muted));
+            this.body.addView(heading);
+            this.ui.gap(this.body, 2);
+            this.body.addView((View)Ui.singleLine(this.ui.text(rows.isEmpty() ? "Injury report follows the source" : "Tap column to sort · Tap player for details", 11, this.ui.dim, false)));
+            this.ui.gap(this.body, 8);
+
+            ArrayList<HorizontalScrollView> scrollers = new ArrayList<>();
+            if (rows.isEmpty()) {
+                this.body.addView((View)this.ui.text("The source did not provide data for this team.", 13, this.ui.muted, false));
+            } else {
+                String teamLabel = this.teamName(teamId);
+                View table = new DetailTableView(this.ui, true, false, false, 0).build(columns, rows, effective, descending, changed == null ? null : label -> changed.accept(new Sort(label, label.equals(effective) ? !descending : true)), null, scrollX);
+                table.setContentDescription((CharSequence)EnglishDisplay.text(teamLabel + " player stats"));
+                this.body.addView(table, new LinearLayout.LayoutParams(-1, -2));
+                HorizontalScrollView scroller = (HorizontalScrollView)table.findViewWithTag((Object)"detail-metrics-scroll");
+                if (scroller != null) {
+                    scrollers.add(scroller);
+                }
+            }
+            if (anyInjuries) {
+                this.ui.gap(this.body, 14);
+                this.injuries(this.body, teamId);
+            }
+            this.bind(scrollers, savedScroll);
             return;
         }
         String title = nba ? "Player stats" : (category.equals("全场") ? "Overall player stats" : EnglishDisplay.text(category) + " player stats");

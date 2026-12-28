@@ -53,21 +53,21 @@ public final class UpdateActivity extends Activity {
         pullRefresh=new PullRefreshLayout(ui,scroll,"Check for updates",()->check(false));
         root.addView(pullRefresh,new LinearLayout.LayoutParams(-1,0,1));
 
-        LinearLayout mainCard=ui.column();mainCard.setBackground(ui.heroPanel(ui.primary));mainCard.setPadding(ui.dp(20),ui.dp(20),ui.dp(20),ui.dp(20));
+        LinearLayout mainCard=ui.column();mainCard.setBackground(ui.heroPanel(ui.action));mainCard.setPadding(ui.dp(20),ui.dp(20),ui.dp(20),ui.dp(20));
         LinearLayout product=ui.row();
         FrameLayout markBox=ui.iconBadge("mark",ui.text,ui.tonal,36,24);
         LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(ui.dp(36),ui.dp(36));mp.setMarginEnd(ui.dp(12));product.addView(markBox,mp);
         product.addView(ui.display("N1ghtScore",20,ui.text),new LinearLayout.LayoutParams(0,-2,1));
-        TextView version=ui.badge("v"+BuildConfig.VERSION_NAME,ui.primarySoft,ui.primary);
+        TextView version=ui.badge("v"+BuildConfig.VERSION_NAME,ui.infoSoft,ui.action);
         LinearLayout.LayoutParams vp=new LinearLayout.LayoutParams(-2,-2);vp.setMarginStart(ui.dp(8));product.addView(version,vp);
         mainCard.addView(product);ui.gap(mainCard,14);mainCard.addView(ui.divider());ui.gap(mainCard,16);
 
         headline=ui.text("",18,ui.text,true);mainCard.addView(headline);ui.gap(mainCard,6);
         description=ui.text("",13,ui.muted,false);description.setLineSpacing(ui.dp(3),1);mainCard.addView(description);ui.gap(mainCard,16);
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(ui.primary));
+        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(ui.action));
         progress.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(ui.tonal));
-        progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ui.primary));
+        progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ui.action));
         LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(-1,ui.dp(6));pp.bottomMargin=ui.dp(8);mainCard.addView(progress,pp);
         progressText=ui.text("",12,ui.muted,false);
         LinearLayout.LayoutParams ptp=new LinearLayout.LayoutParams(-1,-2);ptp.bottomMargin=ui.dp(14);mainCard.addView(progressText,ptp);
@@ -88,11 +88,11 @@ public final class UpdateActivity extends Activity {
 
         TextView link=ui.button("Open release page",false,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(UpdateRelease.REPOSITORY+"/releases/latest")));}catch(android.content.ActivityNotFoundException e){Sheet.message(this,"Couldn't open release page","No browser is available. Try the in-app update check again later.");}});
         body.addView(link,new LinearLayout.LayoutParams(-1,-2));
-        ui.gap(body,12);body.addView(ui.text("In-place updates preserve your settings and calendar reminders.",12,ui.dim,false));
+        ui.gap(body,12);body.addView(ui.text("In-place updates preserve your settings and cloud alert setup.",12,ui.dim,false));
     }
     private <T> void run(Callable<T> task,Consumer<T> complete){
         long ticket=++operation;working=true;
-        worker.submit(()->{try{T result=task.call();handler.post(()->{if(isDestroyed()||ticket!=operation)return;working=false;complete.accept(result);});}catch(Exception e){handler.post(()->{if(isDestroyed()||ticket!=operation)return;working=false;state=State.ERROR;error=e instanceof java.io.IOException&&e.getMessage()!=null?e.getMessage():"Action didn't finish. Check your network and system download service, then retry.";render();});}});
+        worker.submit(()->{try{T result=task.call();handler.post(()->{if(isDestroyed()||ticket!=operation)return;working=false;complete.accept(result);});}catch(Exception e){handler.post(()->{if(isDestroyed()||ticket!=operation)return;working=false;state=State.ERROR;error=e instanceof java.io.IOException&&e.getMessage()!=null?Http.friendlyError(e.getMessage()):"Action didn't finish. Check your network and system download service, then retry.";render();});}});
     }
     private void check(boolean restore){
         state=State.CHECKING;release=null;render();
@@ -125,7 +125,7 @@ public final class UpdateActivity extends Activity {
         if(state!=State.CHECKING)pullRefresh.finishRefresh();
         boolean canCheck=state==State.CURRENT||state==State.AVAILABLE||state==State.ERROR&&release==null;
         pullRefresh.setRefreshEnabled(canCheck);
-        boolean canAct=state==State.AVAILABLE||state==State.READY||state==State.ERROR&&release!=null;
+        boolean canAct=state==State.AVAILABLE||state==State.READY||state==State.ERROR;
         action.setVisibility(canAct?View.VISIBLE:View.GONE);
         progress.setVisibility(busy&&!pullRefresh.isRefreshing()?View.VISIBLE:View.GONE);progress.setIndeterminate(state!=State.DOWNLOADING);progress.setProgress(percent);progressText.setVisibility(state==State.DOWNLOADING?View.VISIBLE:View.GONE);progressText.setText(waiting?"Connecting to the download server…":"Downloaded "+percent+"%");cancel.setVisibility(state==State.DOWNLOADING?View.VISIBLE:View.GONE);
         String summary=release==null?"":release.summary();
@@ -140,7 +140,7 @@ public final class UpdateActivity extends Activity {
             case DOWNLOADING->{headline.setText("Downloading "+release.version);description.setText("You can leave this screen. N1ghtScore will keep downloading.");action.setText("Downloading");}
             case VERIFYING->{headline.setText("Verifying update");description.setText("Checking file integrity and app signature…");action.setText("Verifying");}
             case READY->{headline.setText("Update ready");description.setText("Version "+release.version+" · Tap Install update, then confirm the over-install in the system dialog.");action.setText("Install update");}
-            case ERROR->{headline.setText("Update unavailable right now");description.setText(release==null?error+"\nPull down to check again.":error);action.setText("Download again");}
+            case ERROR->{headline.setText("Update unavailable right now");description.setText(error);action.setText(release==null?"Try again":"Download again");}
         }
     }
 }

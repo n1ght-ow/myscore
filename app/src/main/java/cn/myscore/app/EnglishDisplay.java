@@ -106,17 +106,21 @@ final class EnglishDisplay {
     }
 
     private static String tournamentTerms(String source) {
-        String converted = source.replace("拉斯维加斯大奖赛", "Las Vegas Grand Prix").replace("北京时间", "Beijing time").replace("新加坡", "Singapore").replace("科隆", "Cologne").replace("北京", "Beijing")
-            .replace("布加勒斯特", "Bucharest").replace("波尔图", "Porto").replace("里约", "Rio")
-            .replace("成都", "Chengdu").replace("达拉斯", "Dallas").replace("卡托维兹", "Katowice")
-            .replace("克拉科夫", "Krakow").replace("上海", "Shanghai").replace("伦敦", "London")
-            .replace("奥斯汀", "Austin").replace("布达佩斯", "Budapest").replace("哥本哈根", "Copenhagen")
-            .replace("拉斯维加斯", "Las Vegas")
-            .replace("第一阶段", "Stage 1").replace("第二阶段", "Stage 2").replace("第三阶段", "Stage 3")
-            .replace("大师赛", " Masters").replace("公开赛", " Open").replace("世界锦标赛", "World Championship")
-            .replace("电竞世俱杯", "Esports World Cup").replace("对抗赛", " Rivals").replace("春季赛", " Spring")
-            .replace("秋季赛", " Fall").replace("裂变天地", " Playground");
-        if (!converted.equals(source)) converted = converted.replaceAll(" {2,}", " ").strip();
+        String converted = source.replace("拉斯维加斯大奖赛", " Las Vegas Grand Prix ").replace("北京时间", " Beijing time ").replace("新加坡", " Singapore ").replace("科隆", " Cologne ").replace("北京", " Beijing ")
+            .replace("布加勒斯特", " Bucharest ").replace("波尔图", " Porto ").replace("里约", " Rio ")
+            .replace("成都", " Chengdu ").replace("达拉斯", " Dallas ").replace("卡托维兹", " Katowice ")
+            .replace("克拉科夫", " Krakow ").replace("上海", " Shanghai ").replace("伦敦", " London ")
+            .replace("奥斯汀", " Austin ").replace("布达佩斯", " Budapest ").replace("哥本哈根", " Copenhagen ")
+            .replace("拉斯维加斯", " Las Vegas ")
+            .replace("第一阶段", " Stage 1 ").replace("第二阶段", " Stage 2 ").replace("第三阶段", " Stage 3 ")
+            .replace("大师赛", " Masters ").replace("公开赛", " Open ").replace("世界锦标赛", " World Championship ")
+            .replace("电竞世俱杯", " Esports World Cup ").replace("对抗赛", " Rivals ").replace("春季赛", " Spring ")
+            .replace("秋季赛", " Fall ").replace("裂变天地", " Playground ");
+        if (!converted.equals(source)) {
+            converted = converted.replaceAll(" {2,}", " ")
+                .replaceAll(" ([,.)·])", "$1")
+                .strip();
+        }
         return converted;
     }
 

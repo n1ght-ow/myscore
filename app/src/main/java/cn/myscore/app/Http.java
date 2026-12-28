@@ -686,6 +686,56 @@ final class Http {
         throw new IOException("Too many redirects");
     }
 
+    private static final Pattern UNRESOLVED_HOST = Pattern.compile("Unable to resolve host \"([^\"]+)\"", Pattern.CASE_INSENSITIVE);
+    private static final Pattern HTTP_5XX = Pattern.compile("HTTP\\s+5\\d\\d");
+    private static final Pattern EXCEPTION_PREFIX = Pattern.compile("^(?:[a-z]+\\.)+[A-Za-z]+(?:Exception|Error):\\s*");
+
+    static String friendlyError(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "Connection failed. Check your network and try again.";
+        }
+        String text = raw.trim();
+        Matcher hostMatcher = UNRESOLVED_HOST.matcher(text);
+        if (hostMatcher.find()) {
+            String host = hostMatcher.group(1);
+            String lower = host == null ? "" : host.toLowerCase(Locale.ROOT);
+            String target;
+            if (lower.contains("espn")) target = "ESPN";
+            else if (lower.contains("github")) target = "GitHub";
+            else if (lower.contains("5eplay")) target = "5EPlay";
+            else if (lower.contains("jolpi")) target = "Jolpica F1";
+            else if (lower.contains("bilibili")) target = "Bilibili";
+            else if (lower.contains("migu")) target = "Migu";
+            else if (lower.contains("workers.dev")) target = "your cloud worker";
+            else target = host == null || host.isBlank() ? "the server" : host;
+            return "Couldn't reach " + target + ". Check your network or proxy.";
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.contains("unknownhostexception") || lower.contains("no address associated with hostname")) {
+            return "Couldn't reach the server. Check your network or proxy.";
+        }
+        if (lower.contains("timed out") || lower.contains("sockettimeoutexception")) {
+            return "Connection timed out. Try again in a moment.";
+        }
+        if (lower.contains("failed to connect") || lower.contains("connectexception") || lower.contains("connection refused")) {
+            return "Couldn't connect to the server. Check your network or proxy.";
+        }
+        if (lower.contains("ssl") || lower.contains("certpath") || lower.contains("handshake")) {
+            return "Secure connection failed. Check your proxy or device clock.";
+        }
+        if (lower.contains("http 429")) {
+            return "Too many requests right now. Try again shortly.";
+        }
+        if (HTTP_5XX.matcher(text).find()) {
+            return "The data source is temporarily unavailable.";
+        }
+        String cleaned = EXCEPTION_PREFIX.matcher(text).replaceFirst("").trim();
+        if (cleaned.isEmpty()) {
+            return "Connection failed. Check your network and try again.";
+        }
+        return cleaned.length() > 140 ? cleaned.substring(0, 137) + "…" : cleaned;
+    }
+
     private static boolean hasHeader(Map<String, String> headers, String target) {
         if (headers == null || headers.isEmpty()) return false;
         for (String key : headers.keySet()) if (target.equalsIgnoreCase(key)) return true;

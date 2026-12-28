@@ -70,10 +70,15 @@ implements ScoreAdapter.Host {
     private List<LocalDate> dateRailDates = List.of();
     private TextView feedStatus;
     private TextView feedSavedChip;
+    private TextView feedTodayChip;
     private LinearLayout feedLiveChip;
     private TextView feedLiveCount;
-    private FrameLayout groupToggle;
+    private LinearLayout feedSyncRow;
+    private Ui.Icon feedSyncIcon;
+    private TextView feedSyncText;
+    private LinearLayout groupToggle;
     private Ui.Icon groupToggleIcon;
+    private TextView groupToggleLabel;
     private LocalDate headerDay;
     private FrameLayout stage;
     private PageCrossfade pages;
@@ -780,8 +785,13 @@ implements ScoreAdapter.Host {
         this.feedLiveChip = null;
         this.feedLiveCount = null;
         this.feedSavedChip = null;
+        this.feedTodayChip = null;
+        this.feedSyncRow = null;
+        this.feedSyncIcon = null;
+        this.feedSyncText = null;
         this.groupToggle = null;
         this.groupToggleIcon = null;
+        this.groupToggleLabel = null;
         this.dateSelectorView = null;
         this.dateLensBar = null;
         this.dateRailDates = List.of();
@@ -894,6 +904,7 @@ implements ScoreAdapter.Host {
         long now = System.currentTimeMillis();
         StringBuilder key = new StringBuilder(256);
         key.append(this.group).append('|').append(this.lens).append('|').append(this.groupMode).append('|').append(this.tab).append('|').append((this.busy || this.selectionLoading) && all.isEmpty()).append('|').append(this.snapshot.failed());
+        key.append('|').append(CloudPushSync.pendingCount(this)).append('|').append(CloudPushSync.lastError(this));
         for (Repository.Batch batch : this.snapshot.batches) {
             key.append('|').append(batch.competition.id).append(':').append(batch.error);
         }
@@ -928,7 +939,7 @@ implements ScoreAdapter.Host {
                 return rows;
             }
             if (ScoreFeedOrganizer.LENS_SAVED.equals(this.lens)) {
-                rows.add(ScoreRow.empty("No saved matches on this day", "Tap Remind on any upcoming match card to track it here and in your calendar.", "Show all matches"));
+                rows.add(ScoreRow.empty("No saved matches on this day", "Tap Remind on any upcoming or live match card to track it here with cloud alerts.", "Show all matches"));
                 return rows;
             }
             rows.add(this.snapshot.failed()
@@ -998,7 +1009,8 @@ implements ScoreAdapter.Host {
 
     private void bindGroupToggle() {
         boolean byLeague = ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode);
-        this.groupToggleIcon.set(byLeague ? "layers" : "clock", this.ui.text);
+        this.groupToggleIcon.set(byLeague ? "reorder" : "clock", this.ui.scheduleMuted);
+        this.groupToggleLabel.setText(byLeague ? "By league" : "By status");
         this.groupToggle.setContentDescription(byLeague ? "Grouped by competition · Tap to group by status" : "Grouped by status · Tap to group by competition");
         this.groupToggle.setTooltipText(byLeague ? "Grouped by competition" : "Grouped by status");
     }
@@ -1011,18 +1023,36 @@ implements ScoreAdapter.Host {
 
     private void addFeedBar(LinearLayout parent) {
         LinearLayout bar = this.ui.row();
-        bar.setPadding(0, this.ui.dp(2), 0, this.ui.dp(8));
+        bar.setPadding(0, this.ui.dp(2), 0, this.ui.dp(6));
         this.feedStatus = this.ui.text("", 11, this.ui.scheduleMuted, false);
         bar.addView(this.feedStatus, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        this.groupToggle = new FrameLayout(this);
-        this.groupToggleIcon = new Ui.Icon(this, "layers", this.ui.text);
-        this.groupToggle.addView(this.groupToggleIcon, new FrameLayout.LayoutParams(this.ui.dp(18), this.ui.dp(18), Gravity.CENTER));
+        this.feedTodayChip = Ui.singleLine(this.ui.text("Today", 11, this.ui.scheduleAccent, true));
+        this.feedTodayChip.setGravity(Gravity.CENTER);
+        this.feedTodayChip.setMinHeight(this.ui.dp(48));
+        this.feedTodayChip.setPadding(this.ui.dp(10), 0, this.ui.dp(10), 0);
+        this.ui.clickable(this.feedTodayChip, android.graphics.Color.TRANSPARENT, Ui.PILL_RADIUS);
+        this.feedTodayChip.setFocusable(true);
+        this.feedTodayChip.setContentDescription("Jump back to today");
+        this.feedTodayChip.setOnClickListener(v -> this.selectDay(Match.today(System.currentTimeMillis())));
+        this.feedTodayChip.setVisibility(View.GONE);
+        bar.addView(this.feedTodayChip, new LinearLayout.LayoutParams(-2, -2));
+
+        this.groupToggle = this.ui.row();
+        this.groupToggle.setGravity(Gravity.CENTER_VERTICAL);
+        this.groupToggle.setMinimumHeight(this.ui.dp(48));
+        this.groupToggle.setPadding(this.ui.dp(10), 0, this.ui.dp(10), 0);
+        this.groupToggleIcon = new Ui.Icon(this, "reorder", this.ui.scheduleMuted);
+        LinearLayout.LayoutParams gip = new LinearLayout.LayoutParams(this.ui.dp(14), this.ui.dp(14));
+        gip.setMarginEnd(this.ui.dp(5));
+        this.groupToggle.addView(this.groupToggleIcon, gip);
+        this.groupToggleLabel = Ui.singleLine(this.ui.text("By league", 11, this.ui.scheduleMuted, true));
+        this.groupToggle.addView(this.groupToggleLabel);
         this.ui.clickable(this.groupToggle, 0, Ui.PILL_RADIUS);
         this.groupToggle.setFocusable(true);
         this.groupToggle.setOnClickListener(v -> this.toggleGroupMode());
         this.bindGroupToggle();
-        bar.addView(this.groupToggle, new LinearLayout.LayoutParams(this.ui.dp(48), this.ui.dp(48)));
+        bar.addView(this.groupToggle, new LinearLayout.LayoutParams(-2, -2));
 
         this.feedLiveChip = this.ui.row();
         this.feedLiveChip.setPadding(this.ui.dp(10), this.ui.dp(4), this.ui.dp(10), this.ui.dp(4));
@@ -1049,11 +1079,54 @@ implements ScoreAdapter.Host {
         savedParams.setMarginStart(this.ui.dp(8));
         bar.addView(this.feedSavedChip, savedParams);
         parent.addView(bar);
+
+        this.feedSyncRow = this.ui.row();
+        this.feedSyncRow.setGravity(Gravity.CENTER_VERTICAL);
+        this.feedSyncRow.setMinimumHeight(this.ui.dp(48));
+        this.feedSyncRow.setPadding(this.ui.dp(12), this.ui.dp(8), this.ui.dp(12), this.ui.dp(8));
+        this.feedSyncIcon = new Ui.Icon(this, "info", this.ui.warn);
+        LinearLayout.LayoutParams fsi = new LinearLayout.LayoutParams(this.ui.dp(15), this.ui.dp(15));
+        fsi.setMarginEnd(this.ui.dp(8));
+        this.feedSyncRow.addView(this.feedSyncIcon, fsi);
+        this.feedSyncText = this.ui.text("", 12, this.ui.warn, true);
+        this.feedSyncRow.addView(this.feedSyncText, new LinearLayout.LayoutParams(0, -2, 1f));
+        this.feedSyncRow.addView(new Ui.Icon(this, "chevron", this.ui.warn), new LinearLayout.LayoutParams(this.ui.dp(14), this.ui.dp(14)));
+        this.feedSyncRow.setFocusable(true);
+        this.feedSyncRow.setOnClickListener(v -> this.runCloudPushSync());
+        this.feedSyncRow.setVisibility(View.GONE);
+        LinearLayout.LayoutParams syncRowLp = new LinearLayout.LayoutParams(-1, -2);
+        syncRowLp.bottomMargin = this.ui.dp(6);
+        parent.addView(this.feedSyncRow, syncRowLp);
     }
 
     private void refreshFeedBar(List<Match> all) {
         if (this.feedStatus == null || this.tab != 0) return;
         ScoreFeedOrganizer.FeedSummary summary = ScoreFeedOrganizer.summarize(all, this.subscribed);
+
+        if (this.feedTodayChip != null) {
+            boolean todayVisible = this.dateRailDates != null && this.dateRailDates.contains(Match.today(System.currentTimeMillis()));
+            this.feedTodayChip.setVisibility(todayVisible ? View.GONE : View.VISIBLE);
+        }
+
+        if (this.feedSyncRow != null) {
+            boolean cloudOn = CloudPushSync.isEnabled(this);
+            int pendingCount = cloudOn ? CloudPushSync.pendingCount(this) : 0;
+            String lastErr = cloudOn ? CloudPushSync.lastError(this) : "";
+            boolean showSync = cloudOn && (pendingCount > 0 || !lastErr.isEmpty());
+            this.feedSyncRow.setVisibility(showSync ? View.VISIBLE : View.GONE);
+            if (showSync) {
+                boolean hasErr = !lastErr.isEmpty();
+                int ink = hasErr ? this.ui.error : this.ui.warn;
+                int soft = hasErr ? this.ui.errorSoft : this.ui.warnSoft;
+                this.ui.clickableDrawable(this.feedSyncRow, this.ui.outlined(soft, Ui.alpha(ink, 80), Ui.CONTROL_RADIUS), Ui.CONTROL_RADIUS);
+                this.feedSyncIcon.set("info", ink);
+                this.feedSyncText.setTextColor(ink);
+                this.feedSyncText.setText(pendingCount > 0
+                    ? "Cloud alerts: " + pendingCount + " pending · Tap to sync"
+                    : "Cloud alerts sync failed · Tap to retry");
+                ((Ui.Icon) this.feedSyncRow.getChildAt(2)).set("chevron", ink);
+            }
+        }
 
         if (summary.live() > 0) {
             boolean activeLive = ScoreFeedOrganizer.LENS_LIVE.equals(this.lens);
@@ -1277,16 +1350,16 @@ implements ScoreAdapter.Host {
     }
 
     private void settings() {
-        // Hero Subscriptions & Calendar Dashboard Card
+        // Hero Subscriptions & Alerts Dashboard Card
         LinearLayout hero = this.ui.column();
-        hero.setBackground(this.ui.heroPanel(this.ui.primary));
+        hero.setBackground(this.ui.heroPanel(this.ui.action));
         hero.setPadding(this.ui.dp(18), this.ui.dp(16), this.ui.dp(18), this.ui.dp(16));
         LinearLayout heroTop = this.ui.row();
-        heroTop.addView(this.ui.iconBadge("subscriptions", this.ui.primary, this.ui.primarySoft, 40, 20));
+        heroTop.addView(this.ui.iconBadge("subscriptions", this.ui.action, this.ui.infoSoft, 40, 20));
         LinearLayout heroCopy = this.ui.column();
         LinearLayout.LayoutParams hcp = new LinearLayout.LayoutParams(0, -2, 1f);
         hcp.setMarginStart(this.ui.dp(12));
-        heroCopy.addView(this.ui.eyebrow("MATCH ALERTS HUB", this.ui.primary));
+        heroCopy.addView(this.ui.eyebrow("MATCH ALERTS HUB", this.ui.action));
         boolean cloudEnabled = CloudPushSync.isEnabled(this);
         heroCopy.addView(this.ui.display(cloudEnabled ? matchCount(CloudPushSync.subscriptionCount(this)) + " tracked" : "Cloud alerts off", 18, this.ui.text));
         heroCopy.addView(this.ui.text(CloudPushSync.status(this), 12, this.ui.muted, false));
@@ -1316,7 +1389,7 @@ implements ScoreAdapter.Host {
                 super.onMeasure(widthSpec, heightSpec);
             }
         };
-        TextView manageBtn = this.ui.accentButton("Manage", this.ui.primary, this.ui.onPrimary, this::subscribedList);
+        TextView manageBtn = this.ui.accentButton("Manage", this.ui.action, this.ui.onAction, this::subscribedList);
         TextView syncBtn = this.ui.accentButton("Sync Now", this.ui.tonal, this.ui.text, this::syncNow);
         for (TextView button : List.of(manageBtn, syncBtn)) {
             button.setMinHeight(this.ui.dp(48));
@@ -1628,7 +1701,7 @@ implements ScoreAdapter.Host {
         ArrayList<Sheet.Item> items = new ArrayList<Sheet.Item>();
         for (Match m : list) {
             String cloudTag = CloudPushSync.matchStatusTag(this, m.id);
-            String rowDetail = (m.start > 0 ? MainActivity.formatInstant(m.start, "M月d日 HH:mm") : "Live") + " · " + EnglishDisplay.text(MatchLabel.of(m))
+            String rowDetail = (m.start > 0 ? MainActivity.formatInstant(m.start, "MMM d, HH:mm") : "Live") + " · " + EnglishDisplay.text(MatchLabel.of(m))
                 + (cloudTag.isEmpty() ? "" : " · " + cloudTag);
             items.add(new Sheet.Item(EnglishDisplay.text(m.displayTitle()).toString(), rowDetail));
         }
@@ -1655,7 +1728,7 @@ implements ScoreAdapter.Host {
         StringBuilder content = new StringBuilder();
         content.append(EnglishDisplay.text(Http.statusSummary())).append("\n\n");
         for (Repository.Batch b : this.orderedSourceBatches(source)) {
-            content.append(EnglishDisplay.text(b.competition.name)).append("\n").append(b.fetched > 0L ? "Last success " + MainActivity.formatInstant(b.fetched, "M月d日 HH:mm:ss") + " · " + matchCount(b.matches.size()) : "No successful fetch yet");
+            content.append(EnglishDisplay.text(b.competition.name)).append("\n").append(b.fetched > 0L ? "Last success " + MainActivity.formatInstant(b.fetched, "MMM d, HH:mm:ss") + " · " + matchCount(b.matches.size()) : "No successful fetch yet");
             if (!b.error.isEmpty()) {
                 content.append("\n").append(EnglishDisplay.text(b.error));
             }

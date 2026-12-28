@@ -201,4 +201,35 @@ public class HttpTransportTest {
         assertTrue(new Http.HttpStatusException(500, "HTTP ").retryableRoute());
         assertTrue(new Http.HttpStatusException(503, "HTTP ").retryableRoute());
     }
+
+    @Test public void convertsTechnicalNetworkErrorsIntoFriendlyCopy() {
+        assertEquals(
+            "Couldn't reach ESPN. Check your network or proxy.",
+            Http.friendlyError("Unable to resolve host \"site.api.espn.com\": No address associated with hostname")
+        );
+        assertEquals(
+            "Couldn't reach GitHub. Check your network or proxy.",
+            Http.friendlyError("Unable to resolve host \"api.github.com\": No address associated with hostname")
+        );
+        assertEquals(
+            "Connection timed out. Try again in a moment.",
+            Http.friendlyError("java.net.SocketTimeoutException: Read timed out")
+        );
+        assertEquals(
+            "Couldn't connect to the server. Check your network or proxy.",
+            Http.friendlyError("Failed to connect to example.com/1.2.3.4:443")
+        );
+        assertEquals(
+            "Too many requests right now. Try again shortly.",
+            Http.friendlyError("Source returned HTTP 429")
+        );
+        assertEquals(
+            "The data source is temporarily unavailable.",
+            Http.friendlyError("Source returned HTTP 503")
+        );
+        assertEquals(
+            "Connection failed. Check your network and try again.",
+            Http.friendlyError("   ")
+        );
+    }
 }

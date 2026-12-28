@@ -73,6 +73,7 @@ extends Activity {
     private FrameLayout headerHomeSlot;
     private FrameLayout headerAwaySlot;
     private LinearLayout headerRemindBtn;
+    private FrameLayout headerRemindWrap;
     private Ui.Icon headerRemindIcon;
     private TextView headerRemindLabel;
     private TextView[] tabLabels;
@@ -80,6 +81,8 @@ extends Activity {
     private String[] tabNames;
     private String renderedTab;
     private View tabStrip;
+    private View tabDivider;
+    private boolean tabsPinned;
     private String tab = "overview";
     private String error = "";
     private boolean busy;
@@ -242,7 +245,7 @@ extends Activity {
         if (this.match == null) return;
         Match target = this.match;
         if (CloudPushSync.isSubscribed(this, target.id)) {
-            Sheet.confirm(this, "Unsubscribe", "Stop cloud alerts for “" + target.displayTitle() + "”?", "Unsubscribe", () -> {
+            Sheet.confirm(this, "Unsubscribe", "Stop cloud alerts for “" + EnglishDisplay.text(target.displayTitle()) + "”?", "Unsubscribe", () -> {
                 CloudPushSync.unsubscribe(this, target.id);
                 this.updateRemindControl();
                 android.widget.Toast.makeText(this, "Unsubscribed · syncing…", android.widget.Toast.LENGTH_SHORT).show();
@@ -283,34 +286,48 @@ extends Activity {
         pill.addView(ic, ip);
         TextView lbl = this.ui.text("Remind", 12, this.ui.text, true);
         pill.addView(lbl);
-        pill.setFocusable(true);
-        pill.setOnClickListener(v -> this.toggleSubscription());
         this.styleRemindPill(pill, ic, lbl);
         return pill;
+    }
+
+    private FrameLayout buildHitWrap(LinearLayout pill, Runnable onClick) {
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setMinimumHeight(this.ui.dp(48));
+        wrap.setFocusable(true);
+        wrap.addView(pill, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        wrap.setOnClickListener(v -> onClick.run());
+        return wrap;
     }
 
     private void styleRemindPill(LinearLayout pill, Ui.Icon ic, TextView lbl) {
         if (pill == null) return;
         boolean eligible = this.canRemindMatch();
         pill.setVisibility(eligible ? View.VISIBLE : View.GONE);
+        if (this.headerRemindWrap != null) {
+            this.headerRemindWrap.setVisibility(eligible ? View.VISIBLE : View.GONE);
+        }
         if (!eligible) return;
         boolean saved = CloudPushSync.isSubscribed(this, this.match.id);
-        ic.set(saved ? "calendar-check" : "bell", saved ? this.ui.onAction : this.ui.text);
+        ic.set(saved ? "bell-check" : "bell", saved ? this.ui.onAction : this.ui.text);
         lbl.setText(saved ? "Saved" : "Remind");
         lbl.setTextColor(saved ? this.ui.onAction : this.ui.text);
-        this.ui.clickableDrawable(pill, saved
+        pill.setBackground(saved
             ? this.ui.glassTinted(this.ui.action, Ui.PILL_RADIUS)
-            : this.ui.glassField(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
+            : this.ui.glassField(Ui.PILL_RADIUS));
         pill.setEnabled(true);
         pill.setAlpha(1f);
-        pill.setContentDescription(saved ? "Remove calendar reminder" : "Set calendar reminder");
+        String desc = saved ? "Remove match alert" : "Set match alert";
+        pill.setContentDescription(desc);
+        if (this.headerRemindWrap != null) {
+            this.headerRemindWrap.setContentDescription(desc);
+        }
     }
 
     private void updateRemindControl() {
         this.styleRemindPill(this.headerRemindBtn, this.headerRemindIcon, this.headerRemindLabel);
     }
 
-    private LinearLayout buildCompetitionPill() {
+    private FrameLayout buildCompetitionPill() {
         boolean tournament = "cs2".equals(this.match.league) && this.match.eventId.matches("csgo_tt_[0-9]+");
         if (tournament && this.match.eventId.equals(this.getIntent().getStringExtra(EXTRA_PARENT_TOURNAMENT))) return null;
         String label = tournament ? "Bracket" : StandingsActivity.competitionLinkLabel(this.match.league);
@@ -330,10 +347,8 @@ extends Activity {
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(this.ui.dp(13), this.ui.dp(13));
         cp.setMarginStart(this.ui.dp(4));
         pill.addView(chev, cp);
-        this.ui.clickableDrawable(pill, this.ui.glassField(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
-        pill.setTag(tournament ? "cs2-tournament-overview" : "match-competition");
-        pill.setFocusable(true);
-        pill.setOnClickListener(v -> {
+        pill.setBackground(this.ui.glassField(Ui.PILL_RADIUS));
+        FrameLayout wrap = this.buildHitWrap(pill, () -> {
             if (tournament) {
                 this.startActivity(new Intent(this, Cs2EventActivity.class)
                     .putExtra("event", this.match.eventId)
@@ -343,7 +358,10 @@ extends Activity {
                 this.startActivity(StandingsActivity.forCompetition(this, this.match.league));
             }
         });
-        return pill;
+        this.ui.clickable(wrap, android.graphics.Color.TRANSPARENT, Ui.PILL_RADIUS);
+        wrap.setTag(tournament ? "cs2-tournament-overview" : "match-competition");
+        wrap.setContentDescription(shortLabel);
+        return wrap;
     }
 
     protected void onSaveInstanceState(Bundle state) {
@@ -406,8 +424,7 @@ extends Activity {
                 next = this.repository.fetch(requested, forced);
             }
             catch (Exception e) {
-                String message = displayText(e.getMessage());
-                problem = message.isBlank() ? "Network connection failed" : message;
+                problem = Http.friendlyError(e.getMessage());
             }
             MatchDetail result = next;
             String failure = problem;
@@ -565,9 +582,12 @@ extends Activity {
         this.scroll.setVerticalScrollBarEnabled(false);
         this.scroll.setOnScrollChangeListener((v, x, sy, ox, oy) -> {
             this.lastScroll = SystemClock.uptimeMillis();
+            this.updateStickyTabs();
         });
         this.trackTouch(this.scroll);
         this.content = this.ui.column();
+        this.content.setClipChildren(false);
+        this.content.setClipToPadding(false);
         this.scroll.addView((View)this.content);
         this.pullRefresh = new PullRefreshLayout(this.ui, this.scroll, "Refresh match details", () -> this.load(true));
         this.root.addView(this.pullRefresh, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -580,7 +600,7 @@ extends Activity {
         int accent = this.ui.sportAccent(this.match.league, this.match.group);
         LinearLayout card = this.ui.column();
         card.setBackground(this.ui.heroPanel(accent));
-        card.setPadding(this.ui.dp(18.0f), this.ui.dp(16.0f), this.ui.dp(18.0f), this.ui.dp(16.0f));
+        card.setPadding(this.ui.dp(14.0f), this.ui.dp(12.0f), this.ui.dp(14.0f), this.ui.dp(12.0f));
 
         LinearLayout heroTop = this.ui.row();
         TextView compBadge = this.ui.eyebrow(displayText(MatchLabel.of(this.match)), accent);
@@ -595,7 +615,7 @@ extends Activity {
         this.headerState.setVisibility(this.match.live() ? View.GONE : View.VISIBLE);
         heroTop.addView(this.headerState);
         card.addView(heroTop);
-        this.ui.gap(card, 14);
+        this.ui.gap(card, 10);
 
         if (this.match.group.equals("F1")) {
             this.headerTitle = this.ui.display(displayText(this.match.displayTitle()), 20, this.ui.text);
@@ -609,19 +629,20 @@ extends Activity {
             card.addView((View)this.headerStart);
         } else if (this.getResources().getConfiguration().fontScale >= 1.5f || this.getResources().getConfiguration().fontScale >= 1.25f && this.ui.contentWidthDp() < 400) {
             this.headerHomeScore = this.stackedTeam(card, true);
-            this.ui.gap(card, 14);
-            this.headerAwayScore = this.stackedTeam(card, false);
             this.ui.gap(card, 10);
+            this.headerAwayScore = this.stackedTeam(card, false);
+            this.ui.gap(card, 8);
             this.headerStart = Ui.singleLine(this.ui.text(this.match.timeConfirmed ? DetailActivity.time(this.match.start, "MMM d · HH:mm") : "Time TBD", 12, this.ui.muted, false));
             card.addView((View)this.headerStart);
         } else {
             LinearLayout row = this.ui.row();
-            row.setGravity(Gravity.CENTER);
+            row.setGravity(Gravity.TOP);
             LinearLayout homeSide = this.team(true);
             row.addView((View)homeSide, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.05f));
             LinearLayout center = this.ui.column();
             center.setGravity(Gravity.CENTER);
-            this.headerScore = this.ui.score(this.match.displayScore(true), this.match.displayScore(false), this.match.hasScore(), 36);
+            center.setPadding(0, this.ui.dp(4), 0, 0);
+            this.headerScore = this.ui.score(this.match.displayScore(true), this.match.displayScore(false), this.match.hasScore(), 32);
             this.headerScore.setResultColors(this.ui.scoreColor(this.match, true), this.ui.scoreColor(this.match, false));
             center.addView((View)this.headerScore, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
             this.ui.gap(center, 6);
@@ -644,33 +665,33 @@ extends Activity {
         this.headerRemindBtn = this.buildRemindPill();
         this.headerRemindIcon = (Ui.Icon) this.headerRemindBtn.getChildAt(0);
         this.headerRemindLabel = (TextView) this.headerRemindBtn.getChildAt(1);
-        LinearLayout compPill = this.buildCompetitionPill();
-        boolean hasRemind = this.headerRemindBtn.getVisibility() == View.VISIBLE;
-        if (hasRemind) {
-            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, -2, 1f);
-            if (compPill != null) rp.setMarginEnd(this.ui.dp(8));
-            quick.addView(this.headerRemindBtn, rp);
-        } else {
-            quick.addView(this.headerRemindBtn, new LinearLayout.LayoutParams(0, -2, 1f));
-        }
+        this.headerRemindWrap = this.buildHitWrap(this.headerRemindBtn, this::toggleSubscription);
+        this.ui.clickable(this.headerRemindWrap, android.graphics.Color.TRANSPARENT, Ui.PILL_RADIUS);
+        boolean hasRemind = this.canRemindMatch();
+        this.headerRemindWrap.setVisibility(hasRemind ? View.VISIBLE : View.GONE);
+        this.styleRemindPill(this.headerRemindBtn, this.headerRemindIcon, this.headerRemindLabel);
+        FrameLayout compPill = this.buildCompetitionPill();
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, -2, 1f);
+        if (compPill != null) rp.setMarginEnd(this.ui.dp(8));
+        quick.addView(this.headerRemindWrap, rp);
         if (compPill != null) {
             quick.addView(compPill, new LinearLayout.LayoutParams(0, -2, 1f));
         }
         if (hasRemind || compPill != null) {
-            this.ui.gap(card, 14);
+            this.ui.gap(card, 10);
             card.addView(quick);
         }
 
         WatchLinks.Link watch = this.watches.link(this.match);
         this.headerWatchGap = new View((Context)this);
         this.headerWatchGap.setVisibility(watch != null ? View.VISIBLE : View.GONE);
-        card.addView(this.headerWatchGap, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(1, this.ui.dp(10.0f)));
+        card.addView(this.headerWatchGap, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(1, this.ui.dp(8.0f)));
         this.headerWatch = this.ui.watchRow();
         this.headerWatch.bind(watch, this.match.live(), this::openWatch);
         card.addView((View)this.headerWatch);
 
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
-        cp.setMargins(this.ui.dp(16.0f), this.ui.dp(8.0f), this.ui.dp(16.0f), this.ui.dp(6.0f));
+        cp.setMargins(this.ui.dp(16.0f), this.ui.dp(6.0f), this.ui.dp(16.0f), this.ui.dp(4.0f));
         this.content.addView((View)card, (ViewGroup.LayoutParams)cp);
     }
 
@@ -845,7 +866,10 @@ extends Activity {
         int targetY = y;
         LinearLayout renderedBody = this.body;
         this.scroll.post(() -> {
-            if (renderedBody == this.body && this.active) this.scroll.scrollTo(0, targetY);
+            if (renderedBody == this.body && this.active) {
+                this.scroll.scrollTo(0, targetY);
+                this.updateStickyTabs();
+            }
         });
     }
 
@@ -863,7 +887,7 @@ extends Activity {
         LinearLayout side = this.ui.column();
         side.setGravity(Gravity.CENTER_HORIZONTAL);
         FrameLayout slot = new FrameLayout((Context)this);
-        Logos.Crest crest = Logos.crest(this.ui, 40, false);
+        Logos.Crest crest = Logos.crest(this.ui, 36, false);
         Logos.bind(crest, logo, name);
         if (home) {
             this.headerHomeCrest = crest;
@@ -872,14 +896,14 @@ extends Activity {
             this.headerAwayCrest = crest;
             this.headerAwaySlot = slot;
         }
-        slot.addView((View)crest.box, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(40.0f), this.ui.dp(40.0f), Gravity.CENTER));
-        this.ui.clickableDrawable(slot, this.ui.outlined(this.ui.tonal, this.ui.border, 16), 16);
+        slot.addView((View)crest.box, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(this.ui.dp(36.0f), this.ui.dp(36.0f), Gravity.CENTER));
+        this.ui.clickableDrawable(slot, this.ui.outlined(this.ui.tonal, this.ui.border, 14), 14);
         boolean available = id != null && !id.isBlank();
         slot.setClickable(available);
         slot.setFocusable(available);
         slot.setContentDescription(available ? displayText("View " + name + " schedule") : null);
         slot.setOnClickListener(available ? v -> this.openTeam(home) : null);
-        side.addView((View)slot, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(56.0f), this.ui.dp(56.0f)));
+        side.addView((View)slot, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(50.0f), this.ui.dp(50.0f)));
         this.ui.gap(side, 8);
         TextView text = this.ui.text(name, 13, this.ui.text, true);
         text.setGravity(Gravity.CENTER);
@@ -942,11 +966,33 @@ extends Activity {
             track.addView(label, lp);
             this.tabLabels[i] = label;
         }
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
-        tp.setMargins(this.ui.dp(16), this.ui.dp(6), this.ui.dp(16), this.ui.dp(6));
-        this.tabStrip = this.ui.scrollableSegments(track);
-        this.content.addView(this.tabStrip, tp);
+        LinearLayout sticky = this.ui.column();
+        sticky.setPadding(0, this.ui.dp(6), 0, 0);
+        sticky.setTranslationZ(this.ui.dp(8));
+        HorizontalScrollView segmentScroll = this.ui.scrollableSegments(track);
+        segmentScroll.setPadding(this.ui.dp(16), 0, this.ui.dp(16), this.ui.dp(6));
+        segmentScroll.setClipToPadding(false);
+        sticky.addView(segmentScroll, new LinearLayout.LayoutParams(-1, -2));
+        this.tabDivider = this.ui.divider();
+        this.tabDivider.setVisibility(View.INVISIBLE);
+        sticky.addView(this.tabDivider);
+        this.tabStrip = sticky;
+        this.tabsPinned = false;
+        this.content.addView(this.tabStrip, new LinearLayout.LayoutParams(-1, -2));
         this.updateTabs();
+    }
+
+    private void updateStickyTabs() {
+        if (this.tabStrip == null || this.scroll == null) return;
+        int scrollY = this.scroll.getScrollY();
+        int top = this.tabStrip.getTop();
+        boolean pinned = scrollY > top;
+        this.tabStrip.setTranslationY(pinned ? scrollY - top : 0f);
+        if (pinned != this.tabsPinned) {
+            this.tabsPinned = pinned;
+            this.tabStrip.setBackgroundColor(pinned ? this.ui.bg : android.graphics.Color.TRANSPARENT);
+            if (this.tabDivider != null) this.tabDivider.setVisibility(pinned ? View.VISIBLE : View.INVISIBLE);
+        }
     }
 
     private void selectTab(String key) {
@@ -985,13 +1031,40 @@ extends Activity {
         this.ui.gap(this.body, 8);
     }
 
+    private void headingAction(String text, String actionLabel, Runnable action) {
+        this.ui.gap(this.body, 12);
+        LinearLayout row = this.ui.row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(this.ui.dp(48));
+        row.addView(this.ui.eyebrow(displayText(text), this.ui.muted), new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout link = this.ui.row();
+        link.setGravity(Gravity.CENTER_VERTICAL);
+        link.setMinimumHeight(this.ui.dp(48));
+        link.setPadding(this.ui.dp(10), 0, this.ui.dp(4), 0);
+        this.ui.clickable(link, android.graphics.Color.TRANSPARENT, Ui.PILL_RADIUS);
+        link.setFocusable(true);
+        link.addView(Ui.singleLine(this.ui.text(actionLabel, 12, this.ui.action, true)));
+        Ui.Icon chev = new Ui.Icon(this, "chevron", this.ui.action);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(this.ui.dp(13), this.ui.dp(13));
+        cp.setMarginStart(this.ui.dp(2));
+        link.addView(chev, cp);
+        link.setOnClickListener(v -> action.run());
+        row.addView(link, new LinearLayout.LayoutParams(-2, -2));
+        this.body.addView(row);
+        this.ui.gap(this.body, 4);
+    }
+
     private void overview() {
         int i;
         if (!this.match.group.equals("CS2")) {
             this.tables("overview");
         }
         if (!this.detail.stats.isEmpty()) {
-            this.heading("Key stats");
+            if (!this.match.group.equals("CS2") && !this.match.group.equals("F1")) {
+                this.headingAction("Key stats", "All stats", () -> this.selectTab("stats"));
+            } else {
+                this.heading("Key stats");
+            }
             LinearLayout card = this.panel();
             this.teamNames(card);
             int statLimit = Math.min(4, this.detail.stats.size());
@@ -1001,7 +1074,11 @@ extends Activity {
             this.body.addView((View)card);
         }
         if (!this.detail.events.isEmpty()) {
-            this.heading("Latest events");
+            if (!this.match.group.equals("F1") && !this.match.group.equals("CS2")) {
+                this.headingAction("Latest events", "All events", () -> this.selectTab("events"));
+            } else {
+                this.heading("Latest events");
+            }
             LinearLayout timeline = this.panel();
             for (i = 0; i < Math.min(5, this.detail.events.size()); ++i) {
                 this.event(timeline, this.detail.events.get(i));
@@ -1206,7 +1283,21 @@ extends Activity {
     }
 
     private void roster(String key) {
-        if (this.match.group.equals("NBA") || this.match.group.equals("CS2")) {
+        if (this.match.group.equals("NBA")) {
+            new TeamPanelsView(this.ui, this.detail, this.body).show(this.teamFilter, id -> {
+                this.teamFilter = id;
+                this.render(true);
+            }, this.sortColumn, this.descending, sort -> {
+                this.sortColumn = sort.column();
+                this.descending = sort.descending();
+                this.render(true);
+            }, this.metricsX, value -> {
+                this.metricsX = value;
+                this.lastScroll = SystemClock.uptimeMillis();
+            });
+            return;
+        }
+        if (this.match.group.equals("CS2")) {
             new TeamPanelsView(this.ui, this.detail, this.body).show(this.sortColumn, this.descending, sort -> {
                 this.sortColumn = sort.column();
                 this.descending = sort.descending();

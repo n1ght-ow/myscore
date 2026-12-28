@@ -867,8 +867,9 @@ final class Ui {
         double h = ScoreFeedOrganizer.statMagnitude(homeVal);
         double a = ScoreFeedOrganizer.statMagnitude(awayVal);
         boolean numeric = !Double.isNaN(h) && !Double.isNaN(a) && (h > 0 || a > 0);
-        boolean homeLeads = numeric && h > a;
-        boolean awayLeads = numeric && a > h;
+        boolean inverse = ScoreFeedOrganizer.isInverseStat(label);
+        boolean homeLeads = !inverse && numeric && h > a;
+        boolean awayLeads = !inverse && numeric && a > h;
 
         LinearLayout header = row();
         TextView left = singleLine(text(homeVal, 13, homeLeads ? primary : text, homeLeads));
@@ -895,14 +896,19 @@ final class Ui {
             LinearLayout track = row();
             track.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(6)));
 
+            int homeBarColor = inverse ? alpha(muted, dark ? 115 : 95)
+                : (homeLeads ? primary : alpha(primary, dark ? 110 : 90));
+            int awayBarColor = inverse ? alpha(muted, dark ? 75 : 65)
+                : (awayLeads ? info : alpha(info, dark ? 110 : 90));
+
             View homeBar = new View(c);
-            homeBar.setBackground(shape(homeLeads ? primary : alpha(primary, dark ? 110 : 90), 4));
+            homeBar.setBackground(shape(homeBarColor, 4));
             LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0, dp(6), homeRatio);
             hp.setMarginEnd(dp(3));
             track.addView(homeBar, hp);
 
             View awayBar = new View(c);
-            awayBar.setBackground(shape(awayLeads ? info : alpha(info, dark ? 110 : 90), 4));
+            awayBar.setBackground(shape(awayBarColor, 4));
             LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, dp(6), awayRatio);
             track.addView(awayBar, ap);
             box.addView(track);

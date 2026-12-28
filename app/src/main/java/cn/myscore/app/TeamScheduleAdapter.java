@@ -93,6 +93,7 @@ final class TeamScheduleAdapter extends BaseAdapter {
 
     private final class MatchHolder {
         final LinearLayout root, card, numbers, livePill, footer, remindPill;
+        final FrameLayout remindWrap;
         final TextView date, sidePill, state, liveText, opponent, detail, timeText, remindLabel, resultBadge;
         final Ui.ScoreText score;
         final Ui.Icon remindIcon;
@@ -186,9 +187,13 @@ final class TeamScheduleAdapter extends BaseAdapter {
             remindPill.addView(remindIcon, rip);
             remindLabel = Ui.singleLine(ui.text("Remind", 12, ui.text, true));
             remindPill.addView(remindLabel);
-            remindPill.setFocusable(true);
-            remindPill.setOnClickListener(v -> { if (row != null) host.toggleSubscription(row.match); });
-            footer.addView(remindPill);
+            remindWrap = new FrameLayout(ui.c);
+            remindWrap.setMinimumHeight(ui.dp(48));
+            remindWrap.setFocusable(true);
+            remindWrap.addView(remindPill, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            ui.clickable(remindWrap, android.graphics.Color.TRANSPARENT, Ui.PILL_RADIUS);
+            remindWrap.setOnClickListener(v -> { if (row != null) host.toggleSubscription(row.match); });
+            footer.addView(remindWrap);
             card.addView(footer);
 
             root.addView(card, new LinearLayout.LayoutParams(-1, -2));
@@ -257,16 +262,16 @@ final class TeamScheduleAdapter extends BaseAdapter {
             footer.setVisibility(showFooter ? View.VISIBLE : View.GONE);
             text(timeText, startTime);
 
-            remindPill.setVisibility(showRemind ? View.VISIBLE : View.GONE);
-            remindPill.setEnabled(!host.isBusy());
+            remindWrap.setVisibility(showRemind ? View.VISIBLE : View.GONE);
+            remindWrap.setEnabled(!host.isBusy());
             remindPill.setAlpha(host.isBusy() ? 0.5f : 1f);
-            remindIcon.set(subscribed ? "calendar-check" : "bell", subscribed ? ui.primary : ui.text);
+            remindIcon.set(subscribed ? "bell-check" : "bell", subscribed ? ui.primary : ui.text);
             text(remindLabel, subscribed ? "Saved" : "Remind");
             remindLabel.setTextColor(subscribed ? ui.primary : ui.text);
-            ui.clickableDrawable(remindPill, subscribed
+            remindPill.setBackground(subscribed
                 ? ui.outlined(ui.primarySoft, Ui.alpha(ui.primary, 100), Ui.PILL_RADIUS)
-                : ui.outlined(ui.tonal, ui.border, Ui.PILL_RADIUS), Ui.PILL_RADIUS);
-            remindPill.setContentDescription((subscribed ? "Remove match against " : "Add match against ") + value.displayOpponent() + (subscribed ? " from calendar" : " to calendar"));
+                : ui.outlined(ui.tonal, ui.border, Ui.PILL_RADIUS));
+            remindWrap.setContentDescription((subscribed ? "Remove match alert for " : "Set match alert for ") + value.displayOpponent());
 
             Logos.bind(crest, value.home ? value.match.awayLogo : value.match.homeLogo, value.opponent);
             card.setContentDescription(value.displayDate() + ", " + value.displayTime()

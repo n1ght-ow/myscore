@@ -70,12 +70,41 @@ final class ScoreAdapter extends BaseAdapter {
                 LinearLayout box = (LinearLayout) convertView;
                 if (box == null) {
                     box = ui.column();
-                    box.setPadding(0, ui.dp(20), 0, ui.dp(20));
-                    TextView label = ui.text("", 13, ui.muted, true);
-                    label.setGravity(Gravity.CENTER);
-                    label.setPadding(ui.dp(16), ui.dp(18), ui.dp(16), ui.dp(18));
-                    label.setBackground(ui.scheduleCard(false, false));
+                    box.setPadding(0, ui.dp(8), 0, ui.dp(12));
+                    TextView label = ui.text("", 12, ui.scheduleMuted, true);
+                    label.setGravity(Gravity.CENTER_VERTICAL);
+                    label.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(10));
                     box.addView(label, new LinearLayout.LayoutParams(-1, -2));
+                    for (int i = 0; i < 3; i++) {
+                        LinearLayout card = ui.column();
+                        card.setBackground(ui.scheduleCard(false, false));
+                        card.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
+                        card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                        View meta = new View(ui.c);
+                        meta.setBackground(ui.shape(ui.scheduleControl, 6));
+                        card.addView(meta, new LinearLayout.LayoutParams(ui.dp(108), ui.dp(10)));
+                        ui.gap(card, 14);
+                        for (int r = 0; r < 2; r++) {
+                            if (r > 0) ui.gap(card, 12);
+                            LinearLayout rowLine = ui.row();
+                            View crest = new View(ui.c);
+                            crest.setBackground(ui.shape(ui.scheduleControl, 8));
+                            rowLine.addView(crest, new LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)));
+                            View nameBar = new View(ui.c);
+                            nameBar.setBackground(ui.shape(ui.scheduleControl, 6));
+                            LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, ui.dp(12), 1f);
+                            np.setMarginStart(ui.dp(12));
+                            np.setMarginEnd(ui.dp(r == 0 ? 48 : 72));
+                            rowLine.addView(nameBar, np);
+                            View scoreBar = new View(ui.c);
+                            scoreBar.setBackground(ui.shape(ui.scheduleControl, 6));
+                            rowLine.addView(scoreBar, new LinearLayout.LayoutParams(ui.dp(28), ui.dp(16)));
+                            card.addView(rowLine);
+                        }
+                        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
+                        if (i > 0) cp.topMargin = ui.dp(8);
+                        box.addView(card, cp);
+                    }
                 }
                 ((TextView) box.getChildAt(0)).setText(row.text);
                 return box;
@@ -183,7 +212,7 @@ final class ScoreAdapter extends BaseAdapter {
     }
 
     private void bindActionPills(LinearLayout bar, LinearLayout watchBtn, Ui.Icon watchIcon, TextView watchLabel,
-                                 LinearLayout remindBtn, Ui.Icon remindIcon, TextView remindLabel, Match m) {
+                                 FrameLayout remindWrap, LinearLayout remindBtn, Ui.Icon remindIcon, TextView remindLabel, Match m) {
         WatchLinks.Link link = host.watchLink(m);
         boolean canWatch = link != null;
         boolean subscribed = host.isSubscribed(m.id);
@@ -204,18 +233,18 @@ final class ScoreAdapter extends BaseAdapter {
         }
 
         if (canSubscribe) {
-            remindBtn.setVisibility(View.VISIBLE);
+            remindWrap.setVisibility(View.VISIBLE);
             int ink = subscribed ? ui.scheduleAccent : ui.scheduleMuted;
-            remindIcon.set(subscribed ? "calendar-check" : "calendar-add", ink);
+            remindIcon.set(subscribed ? "bell-check" : "bell", ink);
             text(remindLabel, subscribed ? "Saved" : "Remind");
             remindLabel.setTextColor(ink);
-            ui.clickable(remindBtn, subscribed ? ui.scheduleSelection : Color.TRANSPARENT, 8);
-            remindBtn.setSelected(subscribed);
+            remindBtn.setBackground(subscribed ? ui.shape(ui.scheduleSelection, Ui.PILL_RADIUS) : null);
+            remindWrap.setSelected(subscribed);
             String title = EnglishDisplay.text(m.displayTitle());
-            remindBtn.setContentDescription(subscribed ? "Unsubscribe from " + title : "Subscribe to " + title);
-            remindBtn.setOnClickListener(v -> host.toggleSubscription(m));
+            remindWrap.setContentDescription(subscribed ? "Remove alert for " + title : "Set alert for " + title);
+            remindWrap.setOnClickListener(v -> host.toggleSubscription(m));
         } else {
-            remindBtn.setVisibility(View.GONE);
+            remindWrap.setVisibility(View.GONE);
         }
 
         bar.setVisibility(canWatch || canSubscribe ? View.VISIBLE : View.GONE);
@@ -298,6 +327,7 @@ final class ScoreAdapter extends BaseAdapter {
 
     private final class MatchHolder {
         final LinearLayout root, card, statusPill, actionBar, watchBtn, remindBtn;
+        final FrameLayout remindWrap;
         final View accentDot, statusDot;
         final TextView contextLabel, statusLabel, home, away, homeRecord, awayRecord, homeScore, awayScore, stale, watchLabel, remindLabel;
         final Logos.Crest homeCrest, awayCrest;
@@ -397,16 +427,21 @@ final class ScoreAdapter extends BaseAdapter {
             actionBar.addView(watchBtn, wbLp);
 
             remindBtn = ui.row();
-            remindBtn.setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4));
-            remindBtn.setMinimumHeight(ui.dp(48));
-            remindBtn.setFocusable(true);
-            remindIcon = new Ui.Icon(ui.c, "calendar-add", ui.muted);
+            remindBtn.setGravity(Gravity.CENTER_VERTICAL);
+            remindBtn.setMinimumHeight(ui.dp(32));
+            remindBtn.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+            remindIcon = new Ui.Icon(ui.c, "bell", ui.muted);
             LinearLayout.LayoutParams riLp = new LinearLayout.LayoutParams(ui.dp(14), ui.dp(14));
             riLp.setMarginEnd(ui.dp(6));
             remindBtn.addView(remindIcon, riLp);
             remindLabel = ui.text("Remind", 12, ui.scheduleMuted, true);
             remindBtn.addView(remindLabel);
-            actionBar.addView(remindBtn, new LinearLayout.LayoutParams(-2, -2));
+            remindWrap = new FrameLayout(ui.c);
+            remindWrap.setMinimumHeight(ui.dp(48));
+            remindWrap.setFocusable(true);
+            remindWrap.addView(remindBtn, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            ui.clickable(remindWrap, Color.TRANSPARENT, Ui.PILL_RADIUS);
+            actionBar.addView(remindWrap, new LinearLayout.LayoutParams(-2, -2));
             card.addView(actionBar);
 
             stale = Ui.singleLine(ui.text("Live signal delayed · pull to refresh", 11, ui.warn, false));
@@ -459,7 +494,7 @@ final class ScoreAdapter extends BaseAdapter {
             teamSlot(homeSlot, m.homeId, m.home, true, m);
             teamSlot(awaySlot, m.awayId, m.away, false, m);
 
-            bindActionPills(actionBar, watchBtn, watchIcon, watchLabel, remindBtn, remindIcon, remindLabel, m);
+            bindActionPills(actionBar, watchBtn, watchIcon, watchLabel, remindWrap, remindBtn, remindIcon, remindLabel, m);
         }
     }
 
@@ -493,6 +528,7 @@ final class ScoreAdapter extends BaseAdapter {
 
     private final class F1Holder {
         final LinearLayout root, card, statusPill, podiumBox, actionBar, watchBtn, remindBtn;
+        final FrameLayout remindWrap;
         final LinearLayout[] podiumRows = new LinearLayout[3];
         final TextView[] podiumNames = new TextView[3];
         final View accentDot, statusDot;
@@ -570,16 +606,21 @@ final class ScoreAdapter extends BaseAdapter {
             actionBar.addView(watchBtn);
 
             remindBtn = ui.row();
-            remindBtn.setPadding(ui.dp(11), ui.dp(6), ui.dp(12), ui.dp(6));
-            remindBtn.setMinimumHeight(ui.dp(36));
-            remindBtn.setFocusable(true);
-            remindIcon = new Ui.Icon(ui.c, "calendar-add", ui.muted);
+            remindBtn.setGravity(Gravity.CENTER_VERTICAL);
+            remindBtn.setMinimumHeight(ui.dp(32));
+            remindBtn.setPadding(ui.dp(11), ui.dp(5), ui.dp(12), ui.dp(5));
+            remindIcon = new Ui.Icon(ui.c, "bell", ui.muted);
             LinearLayout.LayoutParams riLp = new LinearLayout.LayoutParams(ui.dp(14), ui.dp(14));
             riLp.setMarginEnd(ui.dp(6));
             remindBtn.addView(remindIcon, riLp);
             remindLabel = Ui.singleLine(ui.text("Remind", 12, ui.text, true));
             remindBtn.addView(remindLabel);
-            actionBar.addView(remindBtn);
+            remindWrap = new FrameLayout(ui.c);
+            remindWrap.setMinimumHeight(ui.dp(48));
+            remindWrap.setFocusable(true);
+            remindWrap.addView(remindBtn, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            ui.clickable(remindWrap, Color.TRANSPARENT, Ui.PILL_RADIUS);
+            actionBar.addView(remindWrap);
             card.addView(actionBar);
 
             stale = Ui.singleLine(ui.text("Live signal delayed · pull to refresh", 11, ui.warn, false));
@@ -618,7 +659,7 @@ final class ScoreAdapter extends BaseAdapter {
                 if (has) text(podiumNames[i], cleanDriver(m.results.get(i)));
             }
             stale.setVisibility(live && System.currentTimeMillis() - m.updated > 120_000 ? View.VISIBLE : View.GONE);
-            bindActionPills(actionBar, watchBtn, watchIcon, watchLabel, remindBtn, remindIcon, remindLabel, m);
+            bindActionPills(actionBar, watchBtn, watchIcon, watchLabel, remindWrap, remindBtn, remindIcon, remindLabel, m);
         }
     }
 

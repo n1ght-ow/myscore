@@ -237,6 +237,18 @@ final class CloudPushSync {
         }
     }
 
+    static int pendingCount(Context context) {
+        if (context == null) return 0;
+        return pendingCount(prefsStore(context));
+    }
+
+    static int pendingCount(Store store) {
+        synchronized (LOCK) {
+            if (!isEnabled(store)) return 0;
+            return readObject(store, KEY_PENDING).length();
+        }
+    }
+
     static List<Match> subscriptions(Context context) {
         if (context == null) return new ArrayList<>();
         return subscriptions(prefsStore(context));

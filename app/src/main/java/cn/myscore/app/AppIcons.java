@@ -80,6 +80,15 @@ final class AppIcons {
                 p.lineTo(7.5f,13.5f);p.lineTo(6f,16f);
                 p.moveTo(10f,18.5f);p.quadTo(12f,20.5f,14f,18.5f);
             }
+            case "bell-check" -> {
+                p.moveTo(6.5f,16f);p.lineTo(17.5f,16f);
+                p.moveTo(18f,16f);p.lineTo(16.5f,13.5f);p.lineTo(16.5f,10f);
+                p.cubicTo(16.5f,6.8f,14.5f,4.5f,12f,4.5f);
+                p.cubicTo(9.5f,4.5f,7.5f,6.8f,7.5f,10f);
+                p.lineTo(7.5f,13.5f);p.lineTo(6f,16f);
+                p.moveTo(10f,18.5f);p.quadTo(12f,20.5f,14f,18.5f);
+                p.moveTo(9.4f,11.6f);p.lineTo(11.3f,13.5f);p.lineTo(14.8f,9.6f);
+            }
             case "bracket" -> {
                 p.moveTo(4f,6f);p.lineTo(9f,6f);p.lineTo(9f,12f);p.lineTo(4f,12f);
                 p.moveTo(9f,9f);p.lineTo(14.5f,9f);p.lineTo(14.5f,15.5f);p.lineTo(20f,15.5f);

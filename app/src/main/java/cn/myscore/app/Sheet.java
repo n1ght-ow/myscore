@@ -43,6 +43,18 @@ final class Sheet {
         final String title, detail;
         Item(String title, String detail) { this.title = title; this.detail = detail; }
     }
+    record PlayerStat(String label, String value) {}
+    record PlayerCard(
+        String name,
+        String subtitle,
+        String badge,
+        boolean badgePositive,
+        String photoUrl,
+        String teamLogoUrl,
+        String teamName,
+        List<PlayerStat> highlights,
+        List<PlayerStat> details
+    ) {}
     private Sheet() {}
 
     static void choose(Activity activity, String title, String message, List<Item> items, int selected, Pick pick) {
@@ -196,6 +208,154 @@ final class Sheet {
         LinearLayout content = content(activity, ui, dialog, title, message);
         content.addView(actions(activity, ui, dialog, "OK", () -> {}, null));
         show(activity, dialog, content);
+    }
+
+    static void player(Activity activity, PlayerCard card) {
+        Ui ui = ui(activity);
+        Dialog dialog = base(activity, ui);
+        LinearLayout root = content(activity, ui, dialog, null, null);
+
+        LinearLayout header = ui.row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        boolean hasPhoto = card.photoUrl() != null && !card.photoUrl().isBlank();
+        boolean hasLogo = card.teamLogoUrl() != null && !card.teamLogoUrl().isBlank();
+        if (hasPhoto || hasLogo) {
+            FrameLayout avatar = new FrameLayout(activity);
+            if (hasPhoto) {
+                avatar.addView(Logos.artwork(ui, card.photoUrl(), card.name(), 44));
+                if (hasLogo) {
+                    FrameLayout halo = new FrameLayout(activity);
+                    halo.setBackground(ui.shape(ui.bg, Ui.PILL_RADIUS));
+                    halo.addView(
+                        Logos.view(ui, card.teamLogoUrl(), card.teamName(), 14),
+                        new FrameLayout.LayoutParams(ui.dp(14), ui.dp(14), Gravity.CENTER)
+                    );
+                    avatar.addView(halo, new FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.BOTTOM | Gravity.END));
+                }
+            } else {
+                avatar.setBackground(ui.shape(ui.tonal, 14));
+                avatar.addView(
+                    Logos.view(ui, card.teamLogoUrl(), card.teamName(), 28),
+                    new FrameLayout.LayoutParams(ui.dp(28), ui.dp(28), Gravity.CENTER)
+                );
+            }
+            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44));
+            ap.setMarginEnd(ui.dp(12));
+            header.addView(avatar, ap);
+        }
+        LinearLayout titleCol = ui.column();
+        titleCol.addView(ui.display(card.name(), 19, ui.text));
+        if (card.subtitle() != null && !card.subtitle().isBlank()) {
+            ui.gap(titleCol, 2);
+            titleCol.addView(ui.text(card.subtitle(), 12, ui.muted, false));
+        }
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (card.badge() != null && !card.badge().isBlank()) {
+            TextView pill = ui.badge(
+                card.badge(),
+                card.badgePositive() ? ui.primarySoft : ui.tonal,
+                card.badgePositive() ? ui.primary : ui.muted
+            );
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
+            bp.setMarginStart(ui.dp(8));
+            header.addView(pill, bp);
+        }
+        root.addView(header);
+
+        List<PlayerStat> highlights = card.highlights() == null ? List.of() : card.highlights();
+        List<PlayerStat> details = new ArrayList<>();
+        boolean showHighlights = highlights.size() >= 2;
+        if (!showHighlights) {
+            details.addAll(highlights);
+        }
+        if (card.details() != null) {
+            details.addAll(card.details());
+        }
+
+        if (showHighlights) {
+            ui.gap(root, 14);
+            LinearLayout strip = ui.row();
+            strip.setBackground(ui.shape(ui.tonal, 14));
+            strip.setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(10));
+            for (int i = 0; i < highlights.size(); i++) {
+                PlayerStat stat = highlights.get(i);
+                LinearLayout cell = ui.column();
+                cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                TextView value = Ui.singleLine(ui.display(stat.value(), 18, "—".equals(stat.value()) ? ui.muted : ui.text));
+                value.setGravity(Gravity.CENTER);
+                TextView label = Ui.singleLine(ui.text(stat.label(), 10, ui.muted, true));
+                label.setGravity(Gravity.CENTER);
+                cell.addView(value);
+                ui.gap(cell, 2);
+                cell.addView(label);
+                strip.addView(cell, new LinearLayout.LayoutParams(0, -2, 1f));
+            }
+            root.addView(strip, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        if (!details.isEmpty()) {
+            ui.gap(root, 12);
+            LinearLayout grid = ui.column();
+            grid.setBackground(ui.panel());
+            grid.setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(4));
+            List<PlayerStat> compact = new ArrayList<>();
+            List<PlayerStat> wide = new ArrayList<>();
+            for (PlayerStat stat : details) {
+                if (stat.value().length() > 14 || stat.label().length() > 16) wide.add(stat);
+                else compact.add(stat);
+            }
+            int rowCount = 0;
+            for (int i = 0; i < compact.size(); i += 2) {
+                if (rowCount++ > 0) grid.addView(ui.divider());
+                LinearLayout pair = ui.row();
+                pair.setPadding(0, ui.dp(10), 0, ui.dp(10));
+                pair.addView(playerCell(ui, compact.get(i)), new LinearLayout.LayoutParams(0, -2, 1f));
+                if (i + 1 < compact.size()) {
+                    LinearLayout right = playerCell(ui, compact.get(i + 1));
+                    LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, -2, 1f);
+                    rp.setMarginStart(ui.dp(14));
+                    pair.addView(right, rp);
+                } else {
+                    LinearLayout spacer = ui.column();
+                    LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, -2, 1f);
+                    sp.setMarginStart(ui.dp(14));
+                    pair.addView(spacer, sp);
+                }
+                grid.addView(pair);
+            }
+            for (PlayerStat stat : wide) {
+                if (rowCount++ > 0) grid.addView(ui.divider());
+                LinearLayout line = ui.row();
+                line.setGravity(Gravity.TOP);
+                line.setPadding(0, ui.dp(10), 0, ui.dp(10));
+                line.addView(ui.text(stat.label(), 12, ui.muted, false), new LinearLayout.LayoutParams(0, -2, 1f));
+                TextView val = ui.text(stat.value(), 13, "—".equals(stat.value()) ? ui.muted : ui.text, true);
+                val.setGravity(Gravity.END);
+                LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(0, -2, 1.4f);
+                vp.setMarginStart(ui.dp(12));
+                line.addView(val, vp);
+                grid.addView(line);
+            }
+            root.addView(grid, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        TextView close = ui.button("Close", false, dialog::dismiss);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
+        cp.topMargin = ui.dp(14);
+        root.addView(close, cp);
+        show(activity, dialog, root);
+    }
+
+    private static LinearLayout playerCell(Ui ui, PlayerStat stat) {
+        LinearLayout cell = ui.row();
+        cell.setGravity(Gravity.CENTER_VERTICAL);
+        cell.addView(ui.text(stat.label(), 12, ui.muted, false), new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView value = ui.text(stat.value(), 13, "—".equals(stat.value()) ? ui.muted : ui.text, true);
+        value.setGravity(Gravity.END);
+        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(-2, -2);
+        vp.setMarginStart(ui.dp(8));
+        cell.addView(value, vp);
+        return cell;
     }
 
     static void confirm(Activity activity, String title, String message, String confirmLabel, Action action) {

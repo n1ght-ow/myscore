@@ -142,4 +142,18 @@ public class ScoreFeedOrganizerTest {
         assertEquals(14.0, ScoreFeedOrganizer.statMagnitude("14"), 0.01);
         assertTrue(Double.isNaN(ScoreFeedOrganizer.statMagnitude("—")));
     }
+
+    @Test
+    public void classifiesInverseComparisonStats() {
+        assertTrue(ScoreFeedOrganizer.isInverseStat("Fouls"));
+        assertTrue(ScoreFeedOrganizer.isInverseStat("PF"));
+        assertTrue(ScoreFeedOrganizer.isInverseStat("Turnovers"));
+        assertTrue(ScoreFeedOrganizer.isInverseStat("TO"));
+        assertTrue(ScoreFeedOrganizer.isInverseStat("Yellow cards"));
+        assertTrue(ScoreFeedOrganizer.isInverseStat("Red cards"));
+        assertTrue(ScoreFeedOrganizer.isInverseStat("Offsides"));
+        assertFalse(ScoreFeedOrganizer.isInverseStat("Penalty scored"));
+        assertFalse(ScoreFeedOrganizer.isInverseStat("Possession %"));
+        assertFalse(ScoreFeedOrganizer.isInverseStat("Shots"));
+    }
 }

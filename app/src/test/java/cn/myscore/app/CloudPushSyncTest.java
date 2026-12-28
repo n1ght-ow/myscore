@@ -80,6 +80,7 @@ public class CloudPushSyncTest {
         assertTrue(CloudPushSync.subscribe(store, m));
         assertTrue(CloudPushSync.isSubscribed(store, m.id));
         assertEquals(1, CloudPushSync.subscriptionCount(store));
+        assertEquals(1, CloudPushSync.pendingCount(store));
         assertEquals("Pending sync (1)", CloudPushSync.status(store));
         assertEquals("Pending cloud sync", CloudPushSync.matchStatusTag(store, m.id));
 

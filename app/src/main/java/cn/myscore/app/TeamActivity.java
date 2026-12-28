@@ -37,7 +37,9 @@ public final class TeamActivity extends Activity {
     private ScoreList list;
     private PullRefreshLayout pullRefresh;
     private TeamScheduleAdapter adapter;
-    private TextView status,error;
+    private TextView status;
+    private LinearLayout errorBar;
+    private TextView errorText;
     private static final String[] FILTER_KEYS = {"upcoming", "finished", "all"};
     private static final String[] FILTER_LABELS = {"Upcoming", "Results", "All"};
     private LiquidGlass.LensBar filterTrack;
@@ -131,7 +133,7 @@ public final class TeamActivity extends Activity {
         namesParams.setMarginStart(ui.dp(14));
         topRow.addView(names,namesParams);
 
-        LinearLayout standingsPill=buildStandingsPill(accent);
+        FrameLayout standingsPill=buildStandingsPill(accent);
         if(standingsPill!=null){
             LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-2,-2);
             sp.setMarginStart(ui.dp(8));
@@ -149,10 +151,21 @@ public final class TeamActivity extends Activity {
         scheduleContext.addView(hero,cardParams);
 
         status=Ui.singleLine(ui.text("",11,ui.dim,false));status.setPadding(ui.dp(4),ui.dp(12),ui.dp(4),ui.dp(4));status.setVisibility(View.GONE);
-        error=ui.text("",13,ui.error,false);error.setLineSpacing(ui.dp(4),1);
-        error.setBackground(ui.outlined(ui.errorSoft,Ui.alpha(ui.error,80),Ui.CONTROL_RADIUS));error.setPadding(ui.dp(14),ui.dp(12),ui.dp(14),ui.dp(12));
+        errorBar=ui.row();
+        errorBar.setGravity(Gravity.CENTER_VERTICAL);
+        errorBar.setMinimumHeight(ui.dp(48));
+        errorBar.setPadding(ui.dp(14),ui.dp(10),ui.dp(14),ui.dp(10));
+        ui.clickableDrawable(errorBar,ui.outlined(ui.errorSoft,Ui.alpha(ui.error,80),Ui.CONTROL_RADIUS),Ui.CONTROL_RADIUS);
+        errorBar.setFocusable(true);
+        errorBar.setOnClickListener(v->load(true));
+        errorText=ui.text("",13,ui.error,false);
+        errorText.setLineSpacing(ui.dp(3),1);
+        LinearLayout.LayoutParams etp=new LinearLayout.LayoutParams(0,-2,1f);
+        etp.setMarginEnd(ui.dp(10));
+        errorBar.addView(errorText,etp);
+        errorBar.addView(Ui.singleLine(ui.text("Retry",12,ui.error,true)));
         LinearLayout.LayoutParams errorParams=new LinearLayout.LayoutParams(-1,-2);errorParams.bottomMargin=ui.dp(8);
-        error.setVisibility(View.GONE);scheduleContext.addView(error,errorParams);
+        errorBar.setVisibility(View.GONE);scheduleContext.addView(errorBar,errorParams);
 
         filterTrack=ui.segmentedTrack();
         for (int index = 0; index < FILTER_KEYS.length; index++) {
@@ -184,11 +197,18 @@ public final class TeamActivity extends Activity {
         list.addHeaderView(scheduleContext,null,false);
         list.addFooterView(status);
         adapter.attach(list);list.setAdapter(adapter);
+        list.setOnItemClickListener((parent,view,position,id)->{
+            int index=position-list.getHeaderViewsCount();
+            if(index>=0&&index<adapter.getCount()){
+                TeamScheduleRow row=adapter.getItem(index);
+                if(row.type==TeamScheduleRow.NOTE&&result!=null&&!result.error.isEmpty())load(true);
+            }
+        });
         pullRefresh=new PullRefreshLayout(ui,list,"Refresh schedule",()->load(true));
         root.addView(pullRefresh,new LinearLayout.LayoutParams(-1,0,1));
     }
 
-    private LinearLayout buildStandingsPill(int accent) {
+    private FrameLayout buildStandingsPill(int accent) {
         String linkLabel=StandingsActivity.competitionLinkLabel(team.league);
         if(linkLabel.isBlank())return null;
         String shortLabel=("fa".equals(team.league)||"efl".equals(team.league))?"Rounds":"cs2".equals(team.league)?"Rankings":"Standings";
@@ -205,11 +225,15 @@ public final class TeamActivity extends Activity {
         LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(ui.dp(12),ui.dp(12));
         cp.setMarginStart(ui.dp(3));
         pill.addView(chev,cp);
-        ui.clickableDrawable(pill,ui.glassField(Ui.PILL_RADIUS),Ui.PILL_RADIUS);
-        pill.setFocusable(true);
-        pill.setContentDescription("Open "+competitionLabel()+" standings");
-        pill.setOnClickListener(v->startActivity(StandingsActivity.forCompetition(this,team.league)));
-        return pill;
+        pill.setBackground(ui.glassField(Ui.PILL_RADIUS));
+        FrameLayout wrap=new FrameLayout(this);
+        wrap.setMinimumHeight(ui.dp(48));
+        wrap.addView(pill,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+        ui.clickable(wrap,android.graphics.Color.TRANSPARENT,Ui.PILL_RADIUS);
+        wrap.setFocusable(true);
+        wrap.setContentDescription("Open "+competitionLabel()+" standings");
+        wrap.setOnClickListener(v->startActivity(StandingsActivity.forCompetition(this,team.league)));
+        return wrap;
     }
 
     private void renderFormStrip(LinearLayout host) {
@@ -353,10 +377,10 @@ public final class TeamActivity extends Activity {
     }
 
     private void updateStatus() {
-        if(status==null||error==null)return;
+        if(status==null||errorBar==null||errorText==null)return;
         if(result==null) {
             status.setVisibility(View.GONE);
-            error.setVisibility(View.GONE);
+            errorBar.setVisibility(View.GONE);
             return;
         }
         status.setVisibility(View.VISIBLE);
@@ -367,8 +391,8 @@ public final class TeamActivity extends Activity {
         else if(saved)status.setText("Saved schedule · "+formatFetched(result.fetched));
         else status.setText("Schedule unavailable");
         boolean showError=!result.error.isEmpty()&&!result.matches.isEmpty();
-        error.setVisibility(showError?View.VISIBLE:View.GONE);
-        if(showError)error.setText((saved?"Couldn't refresh · ":"Couldn't load schedule · ")+result.error+(saved?"\nShowing the last saved schedule.":""));
+        errorBar.setVisibility(showError?View.VISIBLE:View.GONE);
+        if(showError)errorText.setText(Http.friendlyError(result.error)+(saved?"\nShowing the last saved schedule.":""));
     }
 
     private List<TeamScheduleRow> buildRows() {
@@ -378,7 +402,7 @@ public final class TeamActivity extends Activity {
             return rows;
         }
         if(result.matches.isEmpty()) {
-            if(!result.error.isEmpty())rows.add(TeamScheduleRow.note("Couldn't load schedule",result.error+"\n\nCheck your network, then pull down from the top."));
+            if(!result.error.isEmpty())rows.add(TeamScheduleRow.note("Couldn't load schedule",Http.friendlyError(result.error)+"\n\nTap here or pull down to retry."));
             else rows.add(TeamScheduleRow.note("No schedule available",emptyMessage()));
             return rows;
         }
@@ -392,10 +416,14 @@ public final class TeamActivity extends Activity {
         Comparator<Match> byStart=Comparator.comparingLong((Match m)->m.start==0?Long.MAX_VALUE:m.start).thenComparing(m->m.id);
         live.sort(byStart);upcoming.sort(byStart);finished.sort(byStart.reversed());other.sort(byStart);
         if(filter.equals("upcoming")) {
-            append(rows,"Live",live);
-            append(rows,"Upcoming",upcoming);
+            if(live.isEmpty()) {
+                for(Match m:upcoming)rows.add(TeamScheduleRow.match(m,team));
+            } else {
+                append(rows,"Live",live);
+                append(rows,"Upcoming",upcoming);
+            }
         } else if(filter.equals("finished")) {
-            append(rows,"Results",finished);
+            for(Match m:finished)rows.add(TeamScheduleRow.match(m,team));
         } else {
             append(rows,"Live",live);
             append(rows,"Upcoming",upcoming);

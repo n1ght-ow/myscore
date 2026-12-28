@@ -144,7 +144,7 @@ final class StandingsBoard {
                 int available = Math.max(2, MeasureSpec.getSize(widthSpec) - getPaddingStart() - getPaddingEnd());
                 if (available != previous) {
                     previous = available;
-                    int identityMin = Math.min((int)(available * 0.62f), Math.max(ui.dp(128), (int)(available * (largeType ? 0.58f : 0.41f))));
+                    int identityMin = Math.min((int)(available * 0.62f), Math.max(ui.dp(144), (int)(available * (largeType ? 0.58f : 0.46f))));
                     int rail = Math.max(identityMin, available - metricsWidth);
                     if (largeType && metricsWidth > available - rail) {
                         int visible = 0;

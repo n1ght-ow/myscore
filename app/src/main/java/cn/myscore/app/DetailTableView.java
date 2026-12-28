@@ -35,7 +35,7 @@ final class DetailTableView {
         android.graphics.Paint textPaint=ui.text("",13,ui.text,false).getPaint();
         android.graphics.Paint labelPaint=ui.text("",11,ui.muted,true).getPaint();
         for(int i=1;i<columns.size();i++){
-            String label=columns.get(i),shownLabel=column(label,football);int index=i;boolean sortable=false;
+            String label=columns.get(i),shownLabel=column(label,football,nba);int index=i;boolean sortable=false;
             if(sort!=null)for(DetailRows.Entry entry:entries)if(!Double.isNaN(DetailRows.number(DetailRows.cell(entry.values(),i)))){sortable=true;break;}
             boolean selected=label.equals(sorted);
             int minimum=ui.dp(label.equals("说明")?176*scale:label.matches("车队|位置|状态")||label.contains("成绩")||label.contains("差距")||label.contains("计时")?84*scale:label.matches("ADR|KAST|Rating|时间|投篮|三分|罚球|C/ATT|QBR|RTG")?50*scale:36*scale);
@@ -55,7 +55,7 @@ final class DetailTableView {
                 String value=DetailRows.cell(entry.values(),i),shownValue=EnglishDisplay.text(value);boolean selected=columns.get(i).equals(sorted);int color=shownValue.equals("—")?ui.muted:selected?ui.primary:ui.text;
                 if(identity.equals("地图")&&(i==1||i==2)&&DetailRows.cell(entry.values(),3).equals("已结束"))color=ui.scoreColor(value,DetailRows.cell(entry.values(),i==1?2:1),true);
                 TextView number=ui.text(shownValue,13,color,selected);if(!columns.get(i).equals("说明"))Ui.singleLine(number);if(selected)number.setBackgroundColor(sortTint);
-                number.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);number.setPadding(ui.dp(7),ui.dp(5),ui.dp(7),ui.dp(5));number.setContentDescription(column(columns.get(i),football)+" "+shownValue);
+                number.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);number.setPadding(ui.dp(7),ui.dp(5),ui.dp(7),ui.dp(5));number.setContentDescription(column(columns.get(i),football,nba)+" "+shownValue);
                 line.addView(number,new LinearLayout.LayoutParams(naturalWidths[i-1],rowMinimum));
             }
             metricRows.add(line);numbers.addView(line);
@@ -113,11 +113,73 @@ final class DetailTableView {
         String sub=p==null?"":String.join(" · ",java.util.stream.Stream.of(p.jersey(),EnglishDisplay.text(p.position()),nba?"":p.absent()?"Did not play":p.starter()?"Starter":showTeam?p.team():"").filter(s->!s.isBlank()).toArray(String[]::new));
         if(nbaPlayer){title.setTag("nba-player-name");row.setTag("nba-player-row");ui.gap(words,2);words.addView(nbaCaption(p,sub));}
         else if(!sub.isBlank()){ui.gap(words,2);TextView caption=Ui.singleLine(ui.text(sub,11,ui.muted,false));words.addView(caption);}row.addView(words,wp);
-        ui.clickable(row,Color.TRANSPARENT,0);row.setFocusable(true);row.setContentDescription(EnglishDisplay.text(p==null?DetailRows.cell(entry.values(),0):p.name()+", "+(nba?p.team()+", ":"")+(nbaPlayer?role(p)+", ":"")+sub));row.setOnClickListener(v->{StringBuilder detail=new StringBuilder();if(p!=null){if(!p.team().isBlank())detail.append(p.team()).append('\n');if(!p.jersey().isBlank())detail.append("Jersey  ").append(p.jersey()).append('\n');if(!p.position().isBlank())detail.append("Position  ").append(EnglishDisplay.text(p.position())).append('\n');if(nbaPlayer||p.absent()||p.starter())detail.append(role(p)).append('\n');detail.append('\n');}boolean football=football(entry.table().columns);for(int i=1;i<entry.table().columns.size();i++)detail.append(column(entry.table().columns.get(i),football)).append("  ").append(EnglishDisplay.text(DetailRows.cell(entry.values(),i))).append('\n');Sheet.message((Activity)ui.c,p==null?EnglishDisplay.text(DetailRows.cell(entry.values(),0)):p.name(),detail.toString());});return row;
+        ui.clickable(row,Color.TRANSPARENT,0);row.setFocusable(true);row.setContentDescription(EnglishDisplay.text(p==null?DetailRows.cell(entry.values(),0):p.name()+", "+(nba?p.team()+", ":"")+(nbaPlayer?role(p)+", ":"")+sub));row.setOnClickListener(v->{
+            List<String> cols=entry.table().columns;
+            boolean football=football(cols);
+            String playerTitle=p==null?EnglishDisplay.text(DetailRows.cell(entry.values(),0)):p.name();
+            ArrayList<String> subParts=new ArrayList<>();
+            if(p!=null){
+                if(!p.team().isBlank())subParts.add(p.team());
+                if(!p.position().isBlank())subParts.add(EnglishDisplay.text(p.position()));
+                if(!p.jersey().isBlank())subParts.add("#"+p.jersey());
+            }
+            String badge=p!=null&&(nbaPlayer||p.absent()||p.starter())?role(p):"";
+            boolean badgePositive=p!=null&&p.starter()&&!p.absent();
+            String idCol=cols.isEmpty()?"":cols.get(0);
+            String[] preferred=nba?new String[]{"PTS","REB","AST","MIN"}
+                :idCol.equals("选手")?new String[]{"Rating","K-D","K/D","K–D","ADR","KAST"}
+                :idCol.equals("车手")?new String[]{"Rank","Result / time","Laps","Points"}
+                :new String[0];
+            ArrayList<Sheet.PlayerStat> highlights=new ArrayList<>();
+            ArrayList<Sheet.PlayerStat> details=new ArrayList<>();
+            HashSet<Integer> used=new HashSet<>();
+            if(preferred.length>0){
+                for(String want:preferred){
+                    if(highlights.size()>=4)break;
+                    for(int i=1;i<cols.size();i++){
+                        if(used.contains(i))continue;
+                        if(column(cols.get(i),football,nba).equalsIgnoreCase(want)){
+                            String val=EnglishDisplay.text(DetailRows.cell(entry.values(),i));
+                            highlights.add(new Sheet.PlayerStat(column(cols.get(i),football,nba),val.isBlank()?"—":val));
+                            used.add(i);
+                            break;
+                        }
+                    }
+                }
+            }else{
+                for(int i=1;i<cols.size()&&highlights.size()<3;i++){
+                    String val=EnglishDisplay.text(DetailRows.cell(entry.values(),i));
+                    if(!val.isBlank()&&!val.equals("—")&&val.length()<=10){
+                        highlights.add(new Sheet.PlayerStat(column(cols.get(i),football,nba),val));
+                        used.add(i);
+                    }
+                }
+            }
+            for(int i=1;i<cols.size();i++){
+                if(used.contains(i))continue;
+                String val=EnglishDisplay.text(DetailRows.cell(entry.values(),i));
+                details.add(new Sheet.PlayerStat(column(cols.get(i),football,nba),val.isBlank()?"—":val));
+            }
+            Sheet.player((Activity)ui.c,new Sheet.PlayerCard(
+                playerTitle,
+                String.join(" · ",subParts),
+                badge,
+                badgePositive,
+                p==null||compact?"":p.photo(),
+                p==null?"":p.teamLogo(),
+                p==null?"":p.team(),
+                highlights,
+                details
+            ));
+        });return row;
     }
     private String role(MatchDetail.Person person){return person.absent()?"Did not play":person.starter()?"Starter":"Bench";}
     private static boolean football(List<String> columns){return columns.contains("评分")&&columns.contains("换人");}
-    private static String column(String key,boolean football){
+    private static String column(String key,boolean football,boolean nba){
+        if(nba){
+            if(key.equals("抢断"))return "STL";
+            if(key.equals("犯规"))return "PF";
+        }
         if(football){
             if(key.equals("进球"))return "Goals";
             if(key.equals("助攻"))return "Assists";

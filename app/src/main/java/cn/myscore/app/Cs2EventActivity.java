@@ -382,7 +382,12 @@ public final class Cs2EventActivity extends Activity {
         renderPhases();
         int position = reset ? 0 : scroll.getScrollY();
         content.removeAllViews();
-        if (displayed == null) return;
+        if (displayed == null) {
+            if (!graphFailed && (event != null || !catalogFailed)) {
+                addLoadingSkeleton();
+            }
+            return;
+        }
         List<Cs2Tournament.Stage> stages = displayed.stages();
         if (stages.isEmpty()) { message("No bracket or matchups published yet."); return; }
         stageIndex = Math.min(stageIndex, stages.size() - 1);
@@ -473,6 +478,35 @@ public final class Cs2EventActivity extends Activity {
     }
 
     private void message(String label) { content.addView(ui.text(label, 12, ui.muted, false)); }
+
+    private void addLoadingSkeleton() {
+        for (int i = 0; i < 2; i++) {
+            LinearLayout card = ui.column();
+            card.setBackground(ui.panel());
+            card.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
+            card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            View titleBar = new View(this);
+            titleBar.setBackground(ui.shape(ui.tonal, 6));
+            card.addView(titleBar, new LinearLayout.LayoutParams(ui.dp(i == 0 ? 156 : 124), ui.dp(12)));
+            ui.gap(card, 14);
+            for (int r = 0; r < (i == 0 ? 3 : 2); r++) {
+                if (r > 0) ui.gap(card, 10);
+                LinearLayout row = ui.row();
+                View left = new View(this);
+                left.setBackground(ui.shape(ui.tonal, 6));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ui.dp(12), 1f);
+                lp.setMarginEnd(ui.dp(24));
+                row.addView(left, lp);
+                View right = new View(this);
+                right.setBackground(ui.shape(ui.tonal, 6));
+                row.addView(right, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(12)));
+                card.addView(row);
+            }
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
+            if (i > 0) cp.topMargin = ui.dp(12);
+            content.addView(card, cp);
+        }
+    }
 
     private void openGame(Cs2Tournament.Game game) {
         String id = game.id().startsWith("five:cs2:") ? game.id() : "five:cs2:" + game.id();

@@ -246,6 +246,24 @@ final class ScoreFeedOrganizer {
         };
     }
 
+    /** True for negative/undesirable team comparison metrics where higher values are not positive wins. */
+    static boolean isInverseStat(String label) {
+        if (label == null || label.isBlank()) return false;
+        String lower = label.trim().toLowerCase(Locale.ROOT);
+        if (lower.contains("penalty scored") || lower.contains("penalties scored")) return false;
+        return switch (lower) {
+            case "fouls", "pf", "yellow cards", "red cards", "offsides",
+                 "turnovers", "to", "penalties", "fumbles",
+                 "sacks allowed", "interceptions thrown" -> true;
+            default -> lower.contains("foul")
+                || lower.contains("turnover")
+                || lower.contains("yellow card")
+                || lower.contains("red card")
+                || lower.contains("offside")
+                || lower.contains("penalt");
+        };
+    }
+
     /** Parses a numeric stat string (like "62%", "14", "45.2", "32:10") for visual comparison bars. */
     static double statMagnitude(String raw) {
         if (raw == null || raw.isBlank()) return Double.NaN;

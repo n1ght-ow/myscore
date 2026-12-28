@@ -229,14 +229,16 @@ final class FootballLineupView {
         player.addView((View)holder, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, this.ui.dp(48.0f)));
         TextView name = Ui.singleLine(this.ui.text(this.shortName(person), rowSize >= 5 ? 10 : 11, Color.WHITE, true));
         name.setGravity(android.view.Gravity.CENTER);
-        int hPad = this.ui.dp(rowSize >= 5 ? 3 : 5);
-        name.setPadding(hPad, this.ui.dp(1.5f), hPad, this.ui.dp(1.5f));
-        name.setBackground(this.ui.shape(Color.argb(115, 6, 14, 10), 8));
+        int hPad = this.ui.dp(rowSize >= 5 ? 2 : 4);
+        name.setPadding(hPad, 0, hPad, 0);
+        name.setShadowLayer(this.ui.dp(2.5f), 0f, this.ui.dp(1.0f), Color.argb(190, 0, 0, 0));
         player.addView((View)name, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
         View stats = this.stats(entry, false);
         if (stats != null) {
-            this.ui.gap(player, 3);
-            player.addView(stats, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
+            this.ui.gap(player, 2);
+            LinearLayout.LayoutParams statsLp = new LinearLayout.LayoutParams(-2, -2);
+            statsLp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+            player.addView(stats, statsLp);
         }
         this.click((View)player, entry);
         return player;
@@ -266,7 +268,8 @@ final class FootballLineupView {
     private View stats(DetailRows.Entry entry, boolean pairing) {
         String swap;
         String position;
-        Wrap line = new Wrap(!pairing);
+        boolean onPitch = !pairing;
+        Wrap line = new Wrap(onPitch);
         line.setGap(this.ui.dp(6.0f), this.ui.dp(3.0f));
         if (pairing && entry.person() != null && !(position = DetailParsers.label(entry.person().position())).isBlank() && !position.equals("替补")) {
             line.addView((View)this.ui.text(EnglishDisplay.text(position), 10, this.ui.muted, false));
@@ -275,19 +278,19 @@ final class FootballLineupView {
         int yellow = (int)DetailRows.number(FootballLayout.value(entry, "黄牌"));
         int red = (int)DetailRows.number(FootballLayout.value(entry, "红牌"));
         if (goals > 0) {
-            line.addView(this.mark("goal", goals > 1 ? String.valueOf(goals) : "", false));
+            line.addView(this.mark("goal", goals > 1 ? String.valueOf(goals) : "", onPitch));
         }
         if (yellow > 0) {
-            line.addView(this.mark("yellow", yellow > 1 ? String.valueOf(yellow) : "", false));
+            line.addView(this.mark("yellow", yellow > 1 ? String.valueOf(yellow) : "", onPitch));
         }
         if (red > 0) {
-            line.addView(this.mark("red", red > 1 ? String.valueOf(red) : "", false));
+            line.addView(this.mark("red", red > 1 ? String.valueOf(red) : "", onPitch));
         }
         String state = FootballLayout.value(entry, "状态");
         boolean off = state.equals("已换下");
         boolean in = state.equals("替补登场");
         if (off || in) {
-            line.addView(this.mark(off ? "out" : "in", this.minute(entry), false));
+            line.addView(this.mark(off ? "out" : "in", this.minute(entry), onPitch));
         }
         if (pairing && (off || in) && !(swap = this.replacement(entry)).isBlank()) {
             line.addView((View)this.ui.text(EnglishDisplay.text(swap), 10, this.ui.muted, false));
@@ -298,13 +301,16 @@ final class FootballLineupView {
         return line;
     }
 
-    private View mark(String kind, String text, boolean outline) {
+    private View mark(String kind, String text, boolean onPitch) {
         LinearLayout item = this.ui.row();
-        EventMark icon = new EventMark(kind);
+        EventMark icon = new EventMark(kind, onPitch);
         item.addView((View)icon, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.ui.dp(12.0f), this.ui.dp(12.0f)));
         if (text != null && !text.isBlank()) {
-            TextView label = this.ui.text(text, 10, this.ui.muted, true);
+            TextView label = this.ui.text(text, 10, onPitch ? Color.WHITE : this.ui.muted, true);
             label.setPadding(this.ui.dp(2.0f), 0, 0, 0);
+            if (onPitch) {
+                label.setShadowLayer(this.ui.dp(2.5f), 0f, this.ui.dp(1.0f), Color.argb(190, 0, 0, 0));
+            }
             item.addView((View)label);
         }
         return item;
@@ -379,16 +385,58 @@ final class FootballLineupView {
         String events = EnglishDisplay.text(FootballMetrics.events(entry).replace("进球", "Goals").replace("助攻", "Assists").replace("乌龙球", "Own goals").replace("黄牌", "Yellow cards").replace("红牌", "Red cards"));
         view.setContentDescription((CharSequence)EnglishDisplay.text(who + (events.isBlank() ? "" : ", " + events)));
         view.setOnClickListener(v -> {
-            StringBuilder text = new StringBuilder();
-            if (entry.person() != null && !entry.person().jersey().isBlank()) {
-                text.append("Jersey  ").append(entry.person().jersey()).append('\n');
+            MatchDetail.Person person = entry.person();
+            String name = person == null ? EnglishDisplay.text(DetailRows.cell(entry.values(), 0)) : person.name();
+            ArrayList<String> subParts = new ArrayList<>();
+            if (person != null) {
+                if (!person.team().isBlank()) subParts.add(person.team());
+                String pos = DetailParsers.label(person.position());
+                if (!pos.isBlank() && !pos.equals("替补")) subParts.add(EnglishDisplay.text(pos));
+                if (!person.jersey().isBlank()) subParts.add("#" + person.jersey());
+            }
+            String rawState = FootballLayout.value(entry, "状态");
+            String badge = "";
+            boolean badgePositive = false;
+            if (rawState.equals("已换下")) {
+                badge = "Subbed off";
+            } else if (rawState.equals("替补登场")) {
+                badge = "Subbed on";
+                badgePositive = true;
+            } else if (person != null && person.starter()) {
+                badge = "Starting";
+                badgePositive = true;
+            } else if (person != null) {
+                badge = "Bench";
+            }
+            ArrayList<Sheet.PlayerStat> highlights = new ArrayList<>();
+            ArrayList<Sheet.PlayerStat> details = new ArrayList<>();
+            java.util.HashSet<String> picked = new java.util.HashSet<>();
+            for (String preferred : new String[]{"评分", "进球", "助攻", "黄牌", "红牌"}) {
+                if (highlights.size() >= 4) break;
+                String rawVal = FootballLayout.value(entry, preferred);
+                if (FootballMetrics.missing(rawVal)) continue;
+                if (!preferred.equals("评分") && DetailRows.number(rawVal) <= 0) continue;
+                highlights.add(new Sheet.PlayerStat(column(preferred), EnglishDisplay.text(DetailParsers.label(rawVal))));
+                picked.add(preferred);
             }
             for (int i = 1; i < entry.table().columns.size(); ++i) {
                 String key = entry.table().columns.get(i);
-                if (key.equals("站位")) continue;
-                text.append(column(key)).append("  ").append(EnglishDisplay.text(DetailParsers.label(DetailRows.cell(entry.values(), i)))).append('\n');
+                if (key.equals("站位") || key.equals("状态") || picked.contains(key)) continue;
+                String val = EnglishDisplay.text(DetailParsers.label(DetailRows.cell(entry.values(), i)));
+                if (val.isBlank()) val = "—";
+                details.add(new Sheet.PlayerStat(column(key), val));
             }
-            Sheet.message((Activity)this.ui.c, entry.person() == null ? DetailRows.cell(entry.values(), 0) : entry.person().name(), text.toString());
+            Sheet.player((Activity)this.ui.c, new Sheet.PlayerCard(
+                name,
+                String.join(" · ", subParts),
+                badge,
+                badgePositive,
+                person == null ? "" : person.photo(),
+                person == null ? "" : person.teamLogo(),
+                person == null ? "" : person.team(),
+                highlights,
+                details
+            ));
         });
     }
 
@@ -461,7 +509,14 @@ final class FootballLineupView {
             if (this.lineCount > 0) {
                 height += this.lineHeight[this.lineCount - 1];
             }
-            this.setMeasuredDimension(width, height);
+            int maxLine = 0;
+            for (int line = 0; line < this.lineCount; ++line) {
+                maxLine = Math.max(maxLine, this.lineWidth[line]);
+            }
+            int measuredWidth = View.MeasureSpec.getMode((int)widthSpec) == View.MeasureSpec.EXACTLY
+                ? width
+                : Math.min(width, maxLine + this.getPaddingLeft() + this.getPaddingRight());
+            this.setMeasuredDimension(measuredWidth, height);
         }
 
         protected void onLayout(boolean changed, int l, int t, int r, int b) {
@@ -495,14 +550,16 @@ final class FootballLineupView {
     private final class EventMark
     extends View {
         private final String kind;
+        private final boolean onPitch;
         private final Paint paint;
         private final Path ball;
 
-        EventMark(String kind) {
+        EventMark(String kind, boolean onPitch) {
             super(FootballLineupView.this.ui.c);
             this.paint = new Paint(1);
             this.ball = new Path();
             this.kind = kind;
+            this.onPitch = onPitch;
             this.setImportantForAccessibility(2);
             for (int i = 0; i < 5; ++i) {
                 double a = Math.PI * 2 * (double)i / 5.0 - 1.5707963267948966;
@@ -528,7 +585,7 @@ final class FootballLineupView {
                 this.paint.setColor(this.kind.equals("yellow") ? Color.rgb((int)244, (int)201, (int)64) : Color.rgb((int)217, (int)55, (int)66));
                 canvas.drawRoundRect(5.2f, 2.2f, 14.8f, 17.8f, 2.4f, 2.4f, this.paint);
             } else if (this.kind.equals("goal")) {
-                this.paint.setColor(FootballLineupView.this.ui.text);
+                this.paint.setColor(this.onPitch ? Color.WHITE : FootballLineupView.this.ui.text);
                 this.paint.setStyle(Paint.Style.STROKE);
                 this.paint.setStrokeWidth(1.5f);
                 canvas.drawCircle(10.0f, 10.0f, 7.2f, this.paint);
@@ -542,7 +599,10 @@ final class FootballLineupView {
                 this.paint.setStyle(Paint.Style.FILL);
                 canvas.drawPath(this.ball, this.paint);
             } else {
-                this.paint.setColor(this.kind.equals("out") ? FootballLineupView.this.ui.error : FootballLineupView.this.ui.primary);
+                int arrowColor = this.kind.equals("out")
+                    ? (this.onPitch ? Color.parseColor("#FF7A75") : FootballLineupView.this.ui.error)
+                    : (this.onPitch ? Color.parseColor("#6EE7B7") : FootballLineupView.this.ui.primary);
+                this.paint.setColor(arrowColor);
                 this.paint.setStyle(Paint.Style.STROKE);
                 this.paint.setStrokeWidth(2.0f);
                 boolean out = this.kind.equals("out");

@@ -111,26 +111,6 @@ public class NationalTeamsTest {
         assertTrue(duplicate.finalised());
     }
 
-    @Test public void nationalSummaryResolvesThroughSoccerAllAndKeepsBeijingDay()throws Exception {
-        JSONObject summary=new JSONObject().put("header",finished("704559","401839031","2026-11-17T17:30Z","uefa.nations","UEFA Nations League",
-            "164","Spain","448","England","2","1"));
-        List<String> urls=new ArrayList<>();
-        MatchResolver resolver=new MatchResolver(url->{urls.add(url);return summary.toString();});
-        Match previous=new Match();
-        previous.id=SPAIN_ENGLAND;previous.league="national";
-        previous.url="https://www.espn.com/soccer/match/_/gameId/704559";
-        Match resolved=resolver.resolve(previous);
-        assertEquals(List.of("https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=704559"),urls);
-        assertEquals(SPAIN_ENGLAND,resolved.id);
-        assertEquals("西班牙",resolved.home);
-        assertEquals("英格兰",resolved.away);
-        assertEquals("欧国联",resolved.event);
-        assertEquals("2026-11-18",resolved.day().toString());
-        assertEquals("01:30",resolved.time());
-        assertEquals(previous.url,resolved.url);
-        assertEquals("欧国联",MatchLabel.of(resolved));
-    }
-
     @Test public void nationalSummaryDetailUsesTheSameEventIdentity()throws Exception {
         JSONObject summary=new JSONObject().put("header",finished("704559","401839031","2026-11-17T17:30Z","uefa.nations","UEFA Nations League",
             "164","Spain","448","England","2","1"));

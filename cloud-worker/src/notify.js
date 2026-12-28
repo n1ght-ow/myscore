@@ -47,17 +47,34 @@ function truncate(str, max) {
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
+const NBA_TEAM_PREFIXES = [
+  'Atlanta', 'Boston', 'Brooklyn', 'Charlotte', 'Chicago', 'Cleveland', 'Dallas', 'Denver',
+  'Detroit', 'Golden State', 'Houston', 'Indiana', 'Los Angeles', 'LA', 'Memphis', 'Miami',
+  'Milwaukee', 'Minnesota', 'New Orleans', 'New York', 'Oklahoma City', 'Orlando',
+  'Philadelphia', 'Phoenix', 'Portland', 'Sacramento', 'San Antonio', 'Toronto', 'Utah',
+  'Washington',
+];
+
+const NBA_PREFIX_RE = new RegExp(`^(?:${NBA_TEAM_PREFIXES.join('|')})\\s+`, 'i');
+
+export function stripNbaCity(name) {
+  const clean = String(name ?? '').trim();
+  if (!clean) return clean;
+  return clean.replace(NBA_PREFIX_RE, '').trim() || clean;
+}
+
 export function formatNotification(sub, match) {
-  const comp = findCompetition(match.league || sub.league);
+  const league = match.league || sub.league;
+  const comp = findCompetition(league);
   const leagueLabel = comp?.name || match.event || sub.event_name || sub.league;
   const startMs = match.startMs || Number(sub.start_ms || 0);
   const source = match.source || sub.source || 'ESPN';
 
-  if ((match.league || sub.league) === 'f1') {
+  if (league === 'f1') {
     const titleBase = match.title || sub.title || 'F1';
     const top3 = (match.results || []).slice(0, 3).join(' / ');
     const title = truncate(top3 ? `${titleBase}｜${top3}` : titleBase, 100);
-    const short = `MyScore · ${leagueLabel} · 已结束`;
+    const short = `${leagueLabel} · 已结束`;
     const lines = [
       `**${titleBase}**`,
       '',
@@ -74,12 +91,14 @@ export function formatNotification(sub, match) {
     };
   }
 
-  const home = match.home || sub.home || '主队';
-  const away = match.away || sub.away || '客队';
+  const rawHome = match.home || sub.home || '主队';
+  const rawAway = match.away || sub.away || '客队';
+  const home = league === 'nba' ? stripNbaCity(rawHome) : rawHome;
+  const away = league === 'nba' ? stripNbaCity(rawAway) : rawAway;
   const score = formatScore(match);
   const title = truncate(`${home} ${score} ${away}`, 100);
   const eventSuffix = match.event && match.event !== leagueLabel ? ` · ${match.event}` : '';
-  const short = truncate(`MyScore · ${leagueLabel} · 全场结束`, 200);
+  const short = truncate(`${leagueLabel} · 全场结束`, 200);
   const lines = [
     `**${home} ${score} ${away}**`,
     '',
@@ -87,6 +106,94 @@ export function formatNotification(sub, match) {
     `- 开赛时间：${formatBeijingTime(startMs)}`,
     `- 数据来源：${source}`,
   ];
+  if (Array.isArray(match.results) && match.results.length > 0) {
+    lines.push('', '分节 / 局分：', ...match.results.slice(0, 10).map((r) => `- ${r}`));
+  }
+  return {
+    title,
+    short,
+    desp: lines.join('\n'),
+    tags: ['MyScore', leagueLabel],
+  };
+}
+
+export function formatPreMatchNotification(sub, match, kind = 'pre5') {
+  const league = match.league || sub.league;
+  const comp = findCompetition(league);
+  const leagueLabel = comp?.name || match.event || sub.event_name || sub.league;
+  const startMs = match.startMs || Number(sub.start_ms || 0);
+  const source = match.source || sub.source || 'ESPN';
+  const eventSuffix = match.event && match.event !== leagueLabel ? ` · ${match.event}` : '';
+
+  if (league === 'f1') {
+    const title = truncate(match.title || sub.title || 'F1', 100);
+    const stageLabel = '5 分钟后开始';
+    const short = 'F1 · 5 分钟后开始';
+    const lines = [
+      `**${title}**`,
+      '',
+      `- 赛事：${leagueLabel}${eventSuffix}`,
+      `- 节点：${stageLabel}`,
+      `- 开赛时间：${formatBeijingTime(startMs)}`,
+      `- 数据来源：${source}`,
+    ];
+    return {
+      title,
+      short,
+      desp: lines.join('\n'),
+      tags: ['MyScore', leagueLabel],
+    };
+  }
+
+  const rawHome = match.home || sub.home || '主队';
+  const rawAway = match.away || sub.away || '客队';
+  const home = league === 'nba' ? stripNbaCity(rawHome) : rawHome;
+  const away = league === 'nba' ? stripNbaCity(rawAway) : rawAway;
+  const title = truncate(`${home} vs ${away}`, 100);
+  const isStart = kind === 'start';
+  const stageLabel = isStart ? '比赛开始' : '5 分钟后开赛';
+  const short = isStart ? 'CS2 · 比赛开始' : truncate(`${leagueLabel} · 5 分钟后开赛`, 200);
+  const lines = [
+    `**${home} vs ${away}**`,
+    '',
+    `- 赛事：${leagueLabel}${eventSuffix}`,
+    `- 节点：${stageLabel}`,
+    `- 开赛时间：${formatBeijingTime(startMs)}`,
+    `- 数据来源：${source}`,
+  ];
+  return {
+    title,
+    short,
+    desp: lines.join('\n'),
+    tags: ['MyScore', leagueLabel],
+  };
+}
+
+export function formatMilestoneNotification(sub, match, milestone) {
+  const league = match.league || sub.league;
+  const comp = findCompetition(league);
+  const leagueLabel = comp?.name || match.event || sub.event_name || sub.league;
+  const startMs = match.startMs || Number(sub.start_ms || 0);
+  const source = match.source || sub.source || 'ESPN';
+  const rawHome = match.home || sub.home || '主队';
+  const rawAway = match.away || sub.away || '客队';
+  const home = league === 'nba' ? stripNbaCity(rawHome) : rawHome;
+  const away = league === 'nba' ? stripNbaCity(rawAway) : rawAway;
+  const score = `${milestone.homeScore}–${milestone.awayScore}`;
+  const title = truncate(`${home} ${score} ${away}`, 100);
+  const short = truncate(`${leagueLabel} · ${milestone.label}`, 200);
+  const eventSuffix = match.event && match.event !== leagueLabel ? ` · ${match.event}` : '';
+  const lines = [
+    `**${home} ${score} ${away}**`,
+    '',
+    `- 赛事：${leagueLabel}${eventSuffix}`,
+    `- 节点：${milestone.label}`,
+    `- 开赛时间：${formatBeijingTime(startMs)}`,
+    `- 数据来源：${source}`,
+  ];
+  if (milestone.detail) {
+    lines.push(`- 详情：${milestone.detail}`);
+  }
   if (Array.isArray(match.results) && match.results.length > 0) {
     lines.push('', '分节 / 局分：', ...match.results.slice(0, 10).map((r) => `- ${r}`));
   }

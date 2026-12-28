@@ -25,8 +25,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import cn.myscore.app.BuildConfig;
-import cn.myscore.app.CalendarJob;
-import cn.myscore.app.CalendarSync;
 import cn.myscore.app.Competition;
 import cn.myscore.app.DetailActivity;
 import cn.myscore.app.Logos;
@@ -80,7 +78,6 @@ implements ScoreAdapter.Host {
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
     private final ExecutorService cacheWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService prefetchWorker = Executors.newSingleThreadExecutor();
-    private final ExecutorService calendarWorker = Executors.newSingleThreadExecutor();
     private LinearLayout root;
     private LinearLayout body;
     private LiquidGlass.LensBar nav;
@@ -119,8 +116,6 @@ implements ScoreAdapter.Host {
     private List<String> competitionOrder = CompetitionOrder.DEFAULT_ORDER;
     private boolean active = false;
     private boolean busy = false;
-    private boolean calendarBusy = false;
-    private boolean calendarQuerying = false;
     private boolean pending = false;
     private boolean cacheReady = false;
     private boolean pendingForce;
@@ -130,35 +125,20 @@ implements ScoreAdapter.Host {
     private Future<?> scoreRequest;
     private Future<?> selectionCacheRequest;
     private LocalDate loadedDay;
-    private CalendarSync calendarSync;
     private final Set<String> subscribed = new HashSet<String>();
-    private final Runnable calendarChanged = () -> {
+    private final Runnable cloudChanged = () -> {
         if (this.isDestroyed() || this.isFinishing()) return;
         this.refreshSubscribed();
+        this.renderedScores = "";
         this.renderedSettings = "";
         if (this.active || this.getWindow().getDecorView().getWindowVisibility() == View.VISIBLE) {
             this.render(true);
         }
-        if (this.active && this.hasWindowFocus() && !this.subscribed.isEmpty()) {
-            ResultNotify.requestIfNeeded(this);
-        }
-    };
-    private final SharedPreferences.OnSharedPreferenceChangeListener calendarListener = (preferences, key) -> {
-        if (key == null || key.startsWith("match:")) {
-            this.handler.removeCallbacks(this.calendarChanged);
-            this.handler.postDelayed(this.calendarChanged, 32L);
-        }
     };
     private final SharedPreferences.OnSharedPreferenceChangeListener cloudListener = (preferences, key) -> {
-        this.handler.post(() -> {
-            if (this.active && this.tab == 1 && !this.isDestroyed()) {
-                this.renderedSettings = "";
-                this.render(true);
-            }
-        });
+        this.handler.removeCallbacks(this.cloudChanged);
+        this.handler.postDelayed(this.cloudChanged, 32L);
     };
-    private Match pendingSubscription;
-    private boolean pendingChooseCalendar;
     private long lastScoreScroll;
     private String renderedScores = "";
     private String renderedSettings = "";
@@ -195,9 +175,6 @@ implements ScoreAdapter.Host {
         // Prefetch owns a separate failure map so a quiet background miss never shows up as a
         // source error on the day the user later opens.
         this.prefetchRepository = new Repository((Context)this);
-        this.calendarSync = new CalendarSync((Context)this);
-        this.getSharedPreferences("calendar-links", 0).registerOnSharedPreferenceChangeListener(this.calendarListener);
-        this.getSharedPreferences(CalendarCloudSync.STORE, 0).registerOnSharedPreferenceChangeListener(this.cloudListener);
         this.getSharedPreferences(CloudPushSync.STORE, 0).registerOnSharedPreferenceChangeListener(this.cloudListener);
         this.watches = WatchRepository.get(this);
         this.watchLauncher = new WatchLauncher(this, this.watches);
@@ -225,15 +202,6 @@ implements ScoreAdapter.Host {
             } else if (this.pendingScorePosition > 0) {
                 // Older bundles stored the adapter position before the date controls became a list header.
                 this.pendingScorePosition++;
-            }
-            String pending = state.getString("pending_subscription", "");
-            if (!pending.isEmpty()) {
-                try {
-                    this.pendingSubscription = Match.fromJson(new JSONObject(pending));
-                    if (Competition.find(this.pendingSubscription.league) == null) this.pendingSubscription = null;
-                } catch (Exception ignored) {
-                    this.pendingSubscription = null;
-                }
             }
         } else {
             int requestedTab = this.getIntent().getIntExtra("tab", -1);
@@ -276,19 +244,6 @@ implements ScoreAdapter.Host {
                 this.load(false);
             });
         });
-        this.calendarWorker.submit(() -> {
-            if (CalendarSync.permitted((Context)this)) {
-                this.ensureCalendar(false);
-                this.handler.post(() -> {
-                    if (!this.active || this.tab != 1 || this.isDestroyed()) {
-                        return;
-                    }
-                    this.renderedSettings = "";
-                    this.render(true);
-                });
-            }
-            CalendarJob.schedule((Context)this);
-        });
     }
 
     protected void onSaveInstanceState(Bundle b) {
@@ -309,47 +264,13 @@ implements ScoreAdapter.Host {
         boolean saveVisibleScore = firstScoreRow != null && this.pendingScorePosition < 0;
         b.putInt("score_position", saveVisibleScore ? this.scoreList.getFirstVisiblePosition() : this.pendingScorePosition);
         b.putInt("score_top", saveVisibleScore ? firstScoreRow.getTop() : this.pendingScoreTop);
-        if (this.pendingSubscription != null) {
-            b.putString("pending_subscription", this.pendingSubscription.json().toString());
-        }
     }
 
     public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
         if (focus) {
             Ui.highRefresh(this.getWindow());
-            this.requestStartupPermissionsIfNeeded();
         }
-    }
-
-    private void requestStartupPermissionsIfNeeded() {
-        if (!this.active || this.isFinishing() || this.isDestroyed() || !this.hasWindowFocus()) {
-            return;
-        }
-        if (android.app.ActivityManager.isUserAMonkey() || "ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE)) {
-            return;
-        }
-        ResultNotify.ensureChannel(this);
-        boolean needCalendar = !CalendarSync.permitted((Context)this) && !this.prefs.getBoolean("asked_calendar_startup", false);
-        SharedPreferences notifyPrefs = this.getSharedPreferences("result-notifications", 0);
-        boolean needNotify = Build.VERSION.SDK_INT >= 33
-            && this.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-            && !notifyPrefs.getBoolean("asked_permission", false)
-            && (needCalendar || !this.subscribed.isEmpty());
-        if (!needCalendar && !needNotify) {
-            return;
-        }
-        ArrayList<String> perms = new ArrayList<String>(3);
-        if (needCalendar) {
-            this.prefs.edit().putBoolean("asked_calendar_startup", true).apply();
-            perms.add("android.permission.READ_CALENDAR");
-            perms.add("android.permission.WRITE_CALENDAR");
-        }
-        if (needNotify) {
-            notifyPrefs.edit().putBoolean("asked_permission", true).apply();
-            perms.add("android.permission.POST_NOTIFICATIONS");
-        }
-        this.requestPermissions(perms.toArray(new String[0]), 44);
     }
 
     @Override
@@ -382,14 +303,11 @@ implements ScoreAdapter.Host {
                 this.load(true);
             }
         }));
-        CalendarUpdates.startIfNeeded(this);
         this.refreshSubscribed();
+        CloudPushSync.pullIfStaleAsync(this);
         if (this.cacheReady) {
             this.render(true);
             this.load(false);
-        }
-        if (this.calendarSync.hasSubscriptions() && (this.tab == 1 || System.currentTimeMillis() - this.prefs.getLong("calendar_checked", 0L) > 3600000L)) {
-            this.syncSubscriptions(false);
         }
     }
 
@@ -415,15 +333,12 @@ implements ScoreAdapter.Host {
         this.active = false;
         if (this.standings != null) this.standings.close();
         if (this.unregisterStandingsBack != null) this.unregisterStandingsBack.run();
-        this.getSharedPreferences("calendar-links", 0).unregisterOnSharedPreferenceChangeListener(this.calendarListener);
-        this.getSharedPreferences(CalendarCloudSync.STORE, 0).unregisterOnSharedPreferenceChangeListener(this.cloudListener);
         this.getSharedPreferences(CloudPushSync.STORE, 0).unregisterOnSharedPreferenceChangeListener(this.cloudListener);
         Sheet.dismissAll(this);
         this.handler.removeCallbacksAndMessages(null);
         this.executor.shutdownNow();
         this.cacheWorker.shutdownNow();
         this.prefetchWorker.shutdownNow();
-        this.calendarWorker.shutdownNow();
         super.onDestroy();
     }
 
@@ -587,7 +502,7 @@ implements ScoreAdapter.Host {
             this.selectionLoading = false;
             if (this.tab == 1) this.refreshSubscribed();
             this.render(false);
-            if (this.tab == 1) this.syncSubscriptions(false);
+            if (this.tab == 1) CloudPushSync.pullIfStaleAsync(this);
             return;
         }
         this.selectionLoading = true;
@@ -1079,11 +994,11 @@ implements ScoreAdapter.Host {
 
     private String settingsKey() {
         StringBuilder key = new StringBuilder(128);
-        key.append(CalendarSync.permitted((Context)this)).append('|');
-        key.append(CalendarCloudSync.status(this)).append('|');
+        key.append(CloudPushSync.isEnabled(this)).append('|');
         key.append(CloudPushSync.status(this)).append('|');
+        key.append(CloudPushSync.subscriptionCount(this)).append('|');
         key.append(Http.epoch()).append('|');
-        key.append(this.tab).append('|').append(this.calendarBusy).append('|').append(this.calendarName()).append('|').append(this.calendarSync.linkedEvents()).append('|').append(this.prefs.getLong("calendar_checked", 0L)).append('|').append(this.snapshot.failed()).append('|').append(CompetitionOrder.encode(this.competitionOrder));
+        key.append(this.tab).append('|').append(this.snapshot.failed()).append('|').append(CompetitionOrder.encode(this.competitionOrder));
         for (Repository.Batch batch : this.snapshot.batches) {
             key.append('|').append(batch.competition.id).append(':').append(batch.error);
         }
@@ -1397,8 +1312,9 @@ implements ScoreAdapter.Host {
         LinearLayout.LayoutParams hcp = new LinearLayout.LayoutParams(0, -2, 1f);
         hcp.setMarginStart(this.ui.dp(12));
         heroCopy.addView(this.ui.eyebrow("MATCH ALERTS HUB", this.ui.primary));
-        heroCopy.addView(this.ui.display(CalendarSync.permitted((Context)this) ? matchCount(this.calendarSync.linkedEvents()) + " saved" : "Calendar access off", 18, this.ui.text));
-        heroCopy.addView(this.ui.text(this.calendarTargetDetail(), 12, this.ui.muted, false));
+        boolean cloudEnabled = CloudPushSync.isEnabled(this);
+        heroCopy.addView(this.ui.display(cloudEnabled ? matchCount(CloudPushSync.subscriptionCount(this)) + " tracked" : "Cloud alerts off", 18, this.ui.text));
+        heroCopy.addView(this.ui.text(CloudPushSync.status(this), 12, this.ui.muted, false));
         heroTop.addView(heroCopy, hcp);
         hero.addView(heroTop);
         this.ui.gap(hero, 14);
@@ -1426,9 +1342,8 @@ implements ScoreAdapter.Host {
             }
         };
         TextView manageBtn = this.ui.accentButton("Manage", this.ui.primary, this.ui.onPrimary, this::subscribedList);
-        TextView syncBtn = this.ui.accentButton(this.calendarBusy ? "Syncing…" : "Sync Now", this.ui.tonal, this.ui.text, () -> this.syncSubscriptions(true));
-        TextView calBtn = this.ui.accentButton("Calendar", this.ui.tonal, this.ui.text, this::openCalendar);
-        for (TextView button : List.of(manageBtn, syncBtn, calBtn)) {
+        TextView syncBtn = this.ui.accentButton("Sync Now", this.ui.tonal, this.ui.text, this::syncNow);
+        for (TextView button : List.of(manageBtn, syncBtn)) {
             button.setMinHeight(this.ui.dp(48));
             heroBtns.addView(button, new LinearLayout.LayoutParams(-2, -2));
         }
@@ -1490,15 +1405,11 @@ implements ScoreAdapter.Host {
         this.settingRow(appearance, "reorder", "Competition bar order", CompetitionOrder.summary(this.competitionOrder), this::reorderCompetitions, false);
         this.body.addView(appearance);
 
-        this.section("Calendar & sync");
-        LinearLayout calendar = this.ui.column();
-        calendar.setBackground(this.ui.scheduleCard(false, false));
-        this.settingRow(calendar, "calendar-target", "Reminder calendar", this.calendarTargetDetail(), this::calendarChoice);
-        long checked = this.prefs.getLong("calendar_checked", 0L);
-        this.settingRow(calendar, "sync-subscriptions", this.calendarBusy ? "Checking…" : "Check subscriptions", checked > 0L ? "Last checked " + MainActivity.formatInstant(checked, "M月d日 HH:mm") : "Sync postponements, cancellations, and final results", () -> this.syncSubscriptions(true));
-        this.settingRow(calendar, "calendar-cloud", "Calendar cloud sync", EnglishDisplay.text(CalendarCloudSync.status(this)), this::manageCloudSync);
-        this.settingRow(calendar, "bell", "Cloud result push", CloudPushSync.status(this), this::manageCloudPush);
-        this.body.addView((View)calendar);
+        this.section("Cloud alerts");
+        LinearLayout alerts = this.ui.column();
+        alerts.setBackground(this.ui.scheduleCard(false, false));
+        this.settingRow(alerts, "bell", "Cloud result push", CloudPushSync.status(this), this::manageCloudPush);
+        this.body.addView((View)alerts);
 
         this.section("Sources & updates");
         LinearLayout updates = this.ui.column();
@@ -1589,53 +1500,17 @@ implements ScoreAdapter.Host {
         }
     }
 
-    private void openCalendar() {
-        try {
-            this.startActivity(new Intent("android.intent.action.VIEW", Uri.parse((String)("content://com.android.calendar/time/" + System.currentTimeMillis()))));
-        }
-        catch (RuntimeException e) {
-            this.message("Calendar app not found", "Install or enable the system calendar, then try again.");
-        }
-    }
-
     private void help() {
-        this.message("Help", "Tap the calendar icon on a match card to subscribe; tap the check to unsubscribe. The system calendar reminds you 5 minutes before kickoff. After a subscribed match ends, an app task checks and posts the final result (the app does not need to stay open; on Xiaomi / HyperOS allow calendar access, notifications, autostart, and calendar notifications).\n\nDevice sync: after signing in to the same Xiaomi account with calendar access on your devices, subscriptions and cancellations usually sync through Xiaomi Calendar in about 45 seconds to 3 minutes. Shizuku is not required. Changing the reminder calendar only affects new subscriptions; existing events stay in their original calendar.\n\nNetwork: domestic sources prefer a direct physical-interface path; overseas sources choose among proxy, direct, and the app's HTTPS relay, recovering after network or proxy changes.\n\nSports data comes from ESPN. Browse club football by date and tap a crest for that team's schedule. CS2 comes from 5EPlay: top-tier events (Major / S+ / S) and all Team Spirit matches. Completed matches and details are read once and stop polling. Pull down from the top of a page to check manually. Failed refreshes back off and keep the last real cache. Missing values are never replaced with zero.");
+        this.message("Help", "Tap Remind on a match card to subscribe via your personal Cloudflare Worker. Subscriptions sync across all devices connected to the same Worker and require no calendar permission.\n\nAlert schedule: Football, NBA, NFL, and F1 send a reminder 5 minutes before kickoff (automatically rescheduled if delayed). CS2 skips pre-match estimates and alerts when the match actually goes live. Halftime, NFL quarters, CS2 map finishes, and final results are pushed via ServerChan Max even with the app closed.\n\nNetwork: domestic sources prefer a direct physical-interface path; overseas sources choose among proxy, direct, and the app's HTTPS relay, recovering after network or proxy changes.\n\nSports data comes from ESPN. CS2 comes from 5EPlay: top-tier events (Major / S+ / S) and all Team Spirit matches. Completed matches and details are read once and stop polling. Missing values are never replaced with zero.");
     }
 
-    private String calendarName() {
-        String name = this.calendarSync.calendarName();
-        return name == null || name.isBlank() ? "Choose phone calendar" : name;
-    }
-
-    private String calendarTargetDetail() {
-        return CalendarSync.permitted((Context)this) ? this.calendarName() : "Calendar access off · Tap to allow";
-    }
-
-    private void requestCalendarPermission(boolean chooseAfter) {
-        if (this.isFinishing() || this.isDestroyed()) {
+    private void syncNow() {
+        if (this.isFinishing() || this.isDestroyed()) return;
+        if (!CloudPushSync.isEnabled(this)) {
+            this.manageCloudPush();
             return;
         }
-        this.pendingChooseCalendar = chooseAfter;
-        this.requestPermissions(new String[]{"android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"}, 42);
-    }
-
-    private void manageCloudSync() {
-        if (this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        if (!CalendarSync.permitted((Context)this)) {
-            this.requestCalendarPermission(false);
-            return;
-        }
-        CalendarCloudSync.manage(this, () -> {
-            if (this.isDestroyed() || this.isFinishing()) {
-                return;
-            }
-            this.refreshSubscribed();
-            this.renderedScores = "";
-            this.renderedSettings = "";
-            this.render(true);
-        });
+        this.runCloudPushSync();
     }
 
     private void manageCloudPush() {
@@ -1643,7 +1518,7 @@ implements ScoreAdapter.Host {
             return;
         }
         boolean enabled = CloudPushSync.isEnabled(this);
-        boolean configured = !CloudPushSync.endpoint(this).isBlank() && !CloudPushSync.token(this).isBlank();
+        boolean configured = CloudPushSync.hasCredentials(this);
         String lastErr = CloudPushSync.lastError(this);
         String detail = CloudPushSync.status(this) + (lastErr.isEmpty() ? "" : "\n" + lastErr);
         List<Sheet.Item> items = new ArrayList<>();
@@ -1659,6 +1534,7 @@ implements ScoreAdapter.Host {
             CloudPushSync.token(this),
             (endpoint, token) -> {
                 CloudPushSync.configure(this, endpoint, token);
+                this.refreshSubscribed();
                 this.renderedSettings = "";
                 this.render(true);
                 this.runCloudPushSync();
@@ -1666,13 +1542,14 @@ implements ScoreAdapter.Host {
         ));
         if (configured) {
             items.add(new Sheet.Item(
-                "Sync & import now",
-                "Import active calendar subscriptions and verify connection",
+                "Sync with cloud now",
+                "Push pending changes and pull active matches",
                 false
             ));
             actions.add(() -> {
                 if (!enabled) {
                     CloudPushSync.configure(this, CloudPushSync.endpoint(this), CloudPushSync.token(this));
+                    this.refreshSubscribed();
                     this.renderedSettings = "";
                     this.render(true);
                 }
@@ -1681,20 +1558,22 @@ implements ScoreAdapter.Host {
         }
         if (enabled) {
             items.add(new Sheet.Item(
-                "Turn off cloud push",
-                "Keep local calendar reminders only",
+                "Turn off cloud alerts",
+                "Stop syncing subscriptions (keeps saved credentials)",
                 false
             ));
             actions.add(() -> Sheet.confirm(
                 this,
-                "Turn off cloud push",
-                "Stop syncing new subscriptions to your Cloudflare Worker? Saved credentials remain on this device.",
+                "Turn off cloud alerts",
+                "Stop syncing subscriptions to your Cloudflare Worker? Saved credentials remain on this device.",
                 "Turn off",
                 () -> {
                     CloudPushSync.disable(this, false);
+                    this.refreshSubscribed();
+                    this.renderedScores = "";
                     this.renderedSettings = "";
                     this.render(true);
-                    Toast.makeText(this, "Cloud result push turned off", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Cloud alerts turned off", Toast.LENGTH_SHORT).show();
                 }
             ));
         }
@@ -1702,12 +1581,13 @@ implements ScoreAdapter.Host {
     }
 
     private void runCloudPushSync() {
-        List<Match> current = CalendarSync.permitted(this) ? this.calendarSync.subscriptions() : Collections.emptyList();
         Toast.makeText(this, "Syncing with cloud…", Toast.LENGTH_SHORT).show();
-        CloudPushSync.syncAndVerifyAsync(this, current, result -> {
+        CloudPushSync.syncWithCloudAsync(this, result -> {
             if (this.isDestroyed() || this.isFinishing()) {
                 return;
             }
+            this.refreshSubscribed();
+            this.renderedScores = "";
             this.renderedSettings = "";
             this.render(true);
             if (result.ok()) {
@@ -1718,298 +1598,84 @@ implements ScoreAdapter.Host {
         });
     }
 
-    private void calendarChoice() {
-        this.chooseCalendar();
-    }
-
-    private void chooseCalendar() {
-        if (this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        if (!CalendarSync.permitted((Context)this)) {
-            this.requestCalendarPermission(true);
-            return;
-        }
-        if (this.calendarQuerying) {
-            return;
-        }
-        this.calendarQuerying = true;
-        this.calendarWorker.submit(() -> {
-            List<CalendarSync.CalendarChoice> choices;
-            try {
-                choices = this.calendarSync.calendars();
-            }
-            catch (RuntimeException e) {
-                choices = Collections.emptyList();
-            }
-            List<CalendarSync.CalendarChoice> result = choices;
-            this.handler.post(() -> {
-                this.calendarQuerying = false;
-                if (this.isDestroyed() || this.isFinishing()) {
-                    return;
-                }
-                if (result.isEmpty()) {
-                    Sheet.message(this, "No writable calendar", "Enable a local calendar or writable account in the system calendar, then come back and choose it.");
-                    return;
-                }
-                ArrayList<Sheet.Item> items = new ArrayList<Sheet.Item>();
-                int selected = -1;
-                for (int i = 0; i < result.size(); ++i) {
-                    CalendarSync.CalendarChoice choice = (CalendarSync.CalendarChoice)result.get(i);
-                    if (choice.id == this.calendarSync.calendarId()) {
-                        selected = i;
-                    }
-                    items.add(new Sheet.Item(choice.name, choice.local ? "On this device" : "Writable account", choice.id == this.calendarSync.calendarId()));
-                }
-                Sheet.choose(this, "Choose reminder calendar", "Subscribed matches are written here with a 5-minute reminder.", items, selected, index -> {
-                    CalendarSync.CalendarChoice choice = (CalendarSync.CalendarChoice)result.get(index);
-                    this.calendarSync.chooseCalendar(choice.id, choice.name);
-                    CalendarJob.schedule((Context)this);
-                    this.render(true);
-                });
-            });
-        });
-    }
-
     @Override
     public void toggleSubscription(Match m) {
-        if (this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        if (this.calendarBusy) {
-            Toast.makeText((Context)this, (CharSequence)"Updating calendar…", (int)0).show();
+        if (this.isFinishing() || this.isDestroyed() || m == null) {
             return;
         }
         if (this.subscribed.contains(m.id)) {
-            Sheet.confirm(this, "Unsubscribe", "Remove \"" + EnglishDisplay.text(m.displayTitle()) + "\" and its reminders from the phone calendar?", "Unsubscribe", () -> this.unsubscribeAsync(m));
-            return;
-        }
-        if (!m.scheduled() || !m.timeConfirmed || m.start <= System.currentTimeMillis()) {
-            Sheet.message(this, "Can't subscribe yet", "This match has no confirmed start time, has started, or has finished.");
-            return;
-        }
-        this.pendingSubscription = m;
-        if (!CalendarSync.permitted((Context)this)) {
-            this.requestCalendarPermission(false);
-            return;
-        }
-        this.subscribePending();
-    }
-
-    private boolean ensureCalendar(boolean complain) {
-        long id = this.calendarSync.calendarId();
-        if (id >= 0L && this.calendarSync.hasCalendar(id)) {
-            return true;
-        }
-        CalendarSync.CalendarChoice best = this.calendarSync.bestCalendar();
-        if (best == null) {
-            if (complain) {
-                Sheet.message(this, "No writable calendar", "Enable a local or Xiaomi calendar in the system calendar first.");
-            }
-            return false;
-        }
-        this.calendarSync.chooseCalendar(best.id, best.name);
-        return true;
-    }
-
-    private void subscribePending() {
-        if (this.isFinishing() || this.isDestroyed()) {
-            this.pendingSubscription = null;
-            return;
-        }
-        Match m = this.pendingSubscription;
-        if (m == null) {
-            return;
-        }
-        this.pendingSubscription = null;
-        this.calendarBusy = true;
-        this.calendarWorker.submit(() -> {
-            CalendarSync.Result result;
-            try {
-                result = this.ensureCalendar(false) ? this.calendarSync.subscribe(m, System.currentTimeMillis()) : MainActivity.noCalendarResult();
-            }
-            catch (RuntimeException e) {
-                result = new CalendarSync.Result();
-                result.failed = 1;
-                result.error = "Could not write to calendar";
-            }
-            CalendarSync.Result finalResult = result;
-            this.handler.post(() -> {
-                this.calendarBusy = false;
-                if (this.isDestroyed()) {
-                    return;
-                }
+            Sheet.confirm(this, "Unsubscribe", "Stop cloud alerts for \"" + EnglishDisplay.text(m.displayTitle()) + "\"?", "Unsubscribe", () -> {
+                CloudPushSync.unsubscribe(this, m.id);
                 this.refreshSubscribed();
+                this.renderedScores = "";
+                this.renderedSettings = "";
                 this.render(true);
-                CalendarJob.schedule((Context)this);
-                if (finalResult.inserted + finalResult.updated > 0) {
-                    Toast.makeText((Context)this, (CharSequence)(CloudPushSync.isEnabled(this) ? "Added to calendar · Syncing to cloud…" : "Added to calendar · 5 min reminder"), (int)0).show();
-                    ResultNotify.requestIfNeeded(this);
-                } else {
-                    Sheet.message(this, "Couldn't add to calendar", finalResult.error.isEmpty() ? "Check calendar access and the selected calendar." : EnglishDisplay.text(finalResult.error));
-                }
+                Toast.makeText(this, "Unsubscribed · syncing…", Toast.LENGTH_SHORT).show();
             });
-        });
-    }
-
-    private static CalendarSync.Result noCalendarResult() {
-        CalendarSync.Result result = new CalendarSync.Result();
-        result.failed = 1;
-        result.error = "Enable a local or Xiaomi calendar in the system calendar first.";
-        return result;
-    }
-
-    private void unsubscribeAsync(Match m) {
-        if (this.isFinishing() || this.isDestroyed()) {
             return;
         }
-        this.calendarBusy = true;
-        this.calendarWorker.submit(() -> {
-            CalendarSync.Result result;
-            try {
-                result = this.calendarSync.unsubscribe(m.id);
-            }
-            catch (RuntimeException e) {
-                result = new CalendarSync.Result();
-                result.failed = 1;
-                result.error = "Could not read calendar";
-            }
-            CalendarSync.Result finalResult = result;
-            this.handler.post(() -> {
-                this.calendarBusy = false;
-                if (this.isDestroyed()) {
-                    return;
+        if (!CloudPushSync.canSubscribe(m)) {
+            Sheet.message(this, "Can't subscribe", "This match has already finished or been cancelled.");
+            return;
+        }
+        if (!CloudPushSync.isEnabled(this)) {
+            Sheet.cloudPushConfig(
+                this,
+                CloudPushSync.endpoint(this),
+                CloudPushSync.token(this),
+                (endpoint, token) -> {
+                    CloudPushSync.configure(this, endpoint, token);
+                    CloudPushSync.subscribe(this, m);
+                    this.refreshSubscribed();
+                    this.renderedScores = "";
+                    this.renderedSettings = "";
+                    this.render(true);
+                    Toast.makeText(this, "Connected · subscribed to match", Toast.LENGTH_SHORT).show();
                 }
-                this.refreshSubscribed();
-                this.render(true);
-                CalendarJob.schedule((Context)this);
-                if (finalResult.failed > 0) {
-                    Sheet.message(this, "Couldn't unsubscribe", finalResult.error.isEmpty() ? "Check calendar access and try again." : EnglishDisplay.text(finalResult.error));
-                } else {
-                    Toast.makeText((Context)this, (CharSequence)"Unsubscribed", (int)0).show();
-                }
-            });
-        });
+            );
+            return;
+        }
+        CloudPushSync.subscribe(this, m);
+        this.refreshSubscribed();
+        this.renderedScores = "";
+        this.renderedSettings = "";
+        this.render(true);
+        Toast.makeText(this, "Subscribed · syncing to cloud…", Toast.LENGTH_SHORT).show();
     }
 
     private void subscribedList() {
-        if (!CalendarSync.permitted((Context)this)) {
-            this.requestCalendarPermission(false);
+        if (!CloudPushSync.isEnabled(this)) {
+            this.manageCloudPush();
             return;
         }
-        List<Match> list = this.calendarSync.subscriptions();
+        List<Match> list = CloudPushSync.subscriptions(this);
         if (list.isEmpty()) {
-            Sheet.message(this, "No subscriptions", "Tap Subscribe on a match card to add a single match to the phone calendar.");
+            Sheet.message(this, "No tracked matches", "Tap Remind on any upcoming or live match to receive cloud alerts via ServerChan Max.");
             return;
         }
         ArrayList<Sheet.Item> items = new ArrayList<Sheet.Item>();
         for (Match m : list) {
             String cloudTag = CloudPushSync.matchStatusTag(this, m.id);
-            String rowDetail = MainActivity.formatInstant(m.start, "M月d日 HH:mm") + " · " + EnglishDisplay.text(MatchLabel.of(m))
+            String rowDetail = (m.start > 0 ? MainActivity.formatInstant(m.start, "M月d日 HH:mm") : "Live") + " · " + EnglishDisplay.text(MatchLabel.of(m))
                 + (cloudTag.isEmpty() ? "" : " · " + cloudTag);
             items.add(new Sheet.Item(EnglishDisplay.text(m.displayTitle()).toString(), rowDetail, false));
         }
-        Sheet.choose(this, "Subscribed matches", "Choose a match to unsubscribe. The system calendar reminds you before kickoff and posts the final result.", items, -1, index -> {
-            Match m = (Match)list.get(index);
-            Sheet.confirm(this, "Unsubscribe", "Remove the calendar event and reminders for \"" + EnglishDisplay.text(m.displayTitle()) + "\"?", "Unsubscribe", () -> this.unsubscribeAsync(m));
-        });
-    }
-
-    private void syncSubscriptions(boolean feedback) {
-        if (this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        if (!CalendarSync.permitted((Context)this)) {
-            if (feedback) {
-                this.requestCalendarPermission(false);
-            }
-            return;
-        }
-        if (this.calendarBusy) {
-            return;
-        }
-        if (!this.calendarSync.hasSubscriptions()) {
-            if (feedback) {
-                Sheet.message(this, "No subscriptions", "Tap Subscribe on a match card to add a single match to the phone calendar.");
-            }
-            return;
-        }
-        this.calendarBusy = true;
-        if (this.tab == 1) {
-            this.render(true);
-        }
-        this.calendarWorker.submit(() -> {
-            String text;
-            try {
-                CalendarSync.Result result = this.calendarSync.sync(Collections.emptyList(), System.currentTimeMillis());
-                text = result.message();
-            }
-            catch (RuntimeException e) {
-                text = "Check failed. Check your network and calendar access, then try again.";
-            }
-            String finalText = text;
-            this.handler.post(() -> {
-                this.calendarBusy = false;
-                if (this.isDestroyed()) {
-                    return;
-                }
-                if (this.active) {
-                    this.refreshSubscribed();
-                    this.render(true);
-                    if (feedback) {
-                        Sheet.message(this, "Subscription check", finalText + "\nConfirm that reminders appear in the system calendar.");
-                    }
-                }
+        Sheet.choose(this, "Tracked matches", "Choose a match to stop cloud alerts.", items, -1, index -> {
+            Match m = list.get(index);
+            Sheet.confirm(this, "Unsubscribe", "Stop cloud alerts for \"" + EnglishDisplay.text(m.displayTitle()) + "\"?", "Unsubscribe", () -> {
+                CloudPushSync.unsubscribe(this, m.id);
+                this.refreshSubscribed();
+                this.renderedScores = "";
+                this.renderedSettings = "";
+                this.render(true);
+                Toast.makeText(this, "Unsubscribed · syncing…", Toast.LENGTH_SHORT).show();
             });
         });
     }
 
     private void refreshSubscribed() {
         this.subscribed.clear();
-        this.subscribed.addAll(this.calendarSync.subscribedIds());
-    }
-
-    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(code, permissions, results);
-        if (code != 42 && code != 44) {
-            return;
-        }
-        boolean chooseAfter = this.pendingChooseCalendar;
-        this.pendingChooseCalendar = false;
-        if (!CalendarSync.permitted((Context)this)) {
-            this.pendingSubscription = null;
-            this.renderedSettings = "";
-            this.render(true);
-            if (code == 42) {
-                Sheet.message(this, "Calendar access is off", "Allow calendar access to subscribe to matches and sync fixtures through Xiaomi Calendar. Enable calendar read and write in system app permissions.");
-            }
-            return;
-        }
-        CalendarUpdates.start(this);
-        CalendarUpdates.observe(this, this.snapshot.matches());
-        CalendarCloudSync.opened(this);
-        this.calendarWorker.submit(() -> {
-            this.ensureCalendar(false);
-            CalendarJob.schedule((Context)this);
-            this.handler.post(() -> {
-                if (this.isDestroyed()) {
-                    return;
-                }
-                this.refreshSubscribed();
-                this.renderedScores = "";
-                this.renderedSettings = "";
-                this.render(true);
-                if (this.calendarSync.hasSubscriptions()) {
-                    ResultNotify.requestIfNeeded(this);
-                    this.syncSubscriptions(false);
-                }
-            });
-        });
-        if (this.pendingSubscription != null) {
-            this.subscribePending();
-        } else if (chooseAfter) {
-            this.chooseCalendar();
-        }
+        this.subscribed.addAll(CloudPushSync.subscribedIds(this));
     }
 
     private void sourceStatus() {

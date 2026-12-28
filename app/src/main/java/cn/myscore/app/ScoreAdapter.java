@@ -188,7 +188,7 @@ final class ScoreAdapter extends BaseAdapter {
         WatchLinks.Link link = host.watchLink(m);
         boolean canWatch = link != null;
         boolean subscribed = host.isSubscribed(m.id);
-        boolean canSubscribe = m.scheduled() && m.timeConfirmed && m.start > System.currentTimeMillis();
+        boolean canSubscribe = CloudPushSync.canSubscribe(m) || subscribed;
 
         if (canWatch) {
             boolean activeLive = m.live() && link.kind != WatchLinks.Kind.PENDING && link.kind != WatchLinks.Kind.REPLAY;

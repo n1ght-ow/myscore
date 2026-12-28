@@ -152,11 +152,15 @@ export function parseEspnEvents(root, competition) {
         awayShootout: '',
         state,
         status: rawName || state,
+        rawStatusName: rawName,
+        period: Number(statusObj.period || 0),
         detail: '',
         url,
         startMs,
         timeConfirmed,
         results: [],
+        quarterScores: [],
+        completedMaps: [],
       };
 
       if (competition.id === 'f1') {
@@ -188,8 +192,13 @@ export function parseEspnEvents(root, competition) {
         }
         if (!home || !away) continue;
 
-        match.home = text(home.team, 'displayName', '主队待定');
-        match.away = text(away.team, 'displayName', '客队待定');
+        if (competition.id === 'nba') {
+          match.home = text(home.team, 'shortDisplayName') || text(home.team, 'name') || text(home.team, 'displayName', '主队待定');
+          match.away = text(away.team, 'shortDisplayName') || text(away.team, 'name') || text(away.team, 'displayName', '客队待定');
+        } else {
+          match.home = text(home.team, 'displayName', '主队待定');
+          match.away = text(away.team, 'displayName', '客队待定');
+        }
         match.event = text(e.league, 'name');
         if (state !== 'scheduled') {
           match.homeScore = scoreValue(home, 'score');
@@ -207,6 +216,12 @@ export function parseEspnEvents(root, competition) {
           const av = scoreValue(as[i], 'displayValue') || scoreValue(as[i], 'value');
           if (hv !== '' && av !== '') {
             match.results.push(`第 ${i + 1} 节  ${hv} : ${av}`);
+            const hNum = Number(hv);
+            const aNum = Number(av);
+            if (Number.isFinite(hNum) && Number.isFinite(aNum)) {
+              const p = Number(hs[i]?.period || i + 1);
+              match.quarterScores.push({ period: p, home: hNum, away: aNum });
+            }
           }
         }
         match.detail = text(comp.venue, 'fullName') || clock;
@@ -250,6 +265,7 @@ export function parseFiveMatch(root) {
   const detailParts = [event, format ? `BO${format}` : '', stage].filter(Boolean);
 
   const results = [];
+  const completedMaps = [];
   const maps = Array.isArray(m.bouts_state) ? m.bouts_state : [];
   for (const map of maps) {
     if (!map || typeof map !== 'object') continue;
@@ -263,6 +279,9 @@ export function parseFiveMatch(root) {
       const t2s = text(map.t2_stats, 'all_score') || text(map.t2_stats, 'quick_score') || text(map, 't2_score');
       const scoreSeg = t1s !== '' && t2s !== '' ? ` · ${t1s} : ${t2s}` : '';
       results.push(`第 ${boutNum} 图 · ${mapName}${scoreSeg} · ${winText}`);
+      if (boutNum) {
+        completedMaps.push({ boutNum, mapName, homeScore: t1s, awayScore: t2s, winner });
+      }
     } else if (ms === '1' && mapName) {
       results.push(`第 ${boutNum} 图 · ${mapName} · 进行中`);
     }
@@ -283,11 +302,15 @@ export function parseFiveMatch(root) {
     awayShootout: '',
     state,
     status: rawStatus,
+    rawStatusName: rawStatus,
+    period: 0,
     detail: detailParts.join(' · '),
     url: 'https://www.5eplay.com/',
     startMs,
     timeConfirmed: startMs > 0,
     results,
+    quarterScores: [],
+    completedMaps,
   };
 }
 

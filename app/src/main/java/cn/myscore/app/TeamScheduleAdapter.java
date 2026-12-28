@@ -251,7 +251,7 @@ final class TeamScheduleAdapter extends BaseAdapter {
             }
 
             boolean subscribed = host.isSubscribed(value.match.id);
-            boolean eligible = value.match.scheduled() && value.match.timeConfirmed && value.match.start > System.currentTimeMillis();
+            boolean eligible = CloudPushSync.canSubscribe(value.match);
             boolean showRemind = eligible || subscribed;
             String startTime = value.displayTime();
             boolean showFooter = showRemind || (!value.match.finalised() && !startTime.isBlank());

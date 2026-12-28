@@ -28,30 +28,81 @@ export function normalizeState(name = '', rawState = '') {
   return 'unknown';
 }
 
-export function finishCheckOffsetMs(group) {
+/** First in-match wake-up offset from scheduled startMs. */
+export function firstCheckOffsetMs(group) {
   switch (group) {
     case '足球':
-      return 95 * 60_000;
+      return 45 * 60_000;
     case 'NBA':
-      return 130 * 60_000;
+      return 50 * 60_000;
     case 'NFL':
-      return 180 * 60_000;
+      return 30 * 60_000;
+    case 'CS2':
+      return 25 * 60_000;
     case 'F1':
       return 60 * 60_000;
-    case 'CS2':
-      return 75 * 60_000;
     default:
-      return 100 * 60_000;
+      return 45 * 60_000;
   }
 }
 
-export function computeNextCheckAt({ startMs, group, nowMs, checkNow = false }) {
+/** Sleep window after pushing a milestone before polling for the next milestone/finish. */
+export function cooldownAfterMilestoneMs(group, milestoneKey = '') {
+  switch (group) {
+    case '足球':
+      return milestoneKey === 'ht' ? 45 * 60_000 : 10 * 60_000;
+    case 'NBA':
+      return milestoneKey === 'ht' ? 50 * 60_000 : 10 * 60_000;
+    case 'NFL':
+      if (milestoneKey === 'ht') return 35 * 60_000;
+      if (milestoneKey === 'q1' || milestoneKey === 'q3') return 25 * 60_000;
+      return 10 * 60_000;
+    case 'CS2':
+      if (milestoneKey === 'start') return 20 * 60_000;
+      return milestoneKey.startsWith('map') ? 20 * 60_000 : 10 * 60_000;
+    default:
+      return 10 * 60_000;
+  }
+}
+
+function parseMilestoneSet(raw) {
+  const set = new Set();
+  for (const part of String(raw ?? '').split(',')) {
+    const key = part.trim();
+    if (key) set.add(key);
+  }
+  return set;
+}
+
+export function computeNextCheckAt({ startMs, group, nowMs, checkNow = false, sentMilestones = '' }) {
   if (checkNow) return nowMs;
   if (!startMs || startMs <= 0) return nowMs + 5 * 60_000;
-  const finishWindow = startMs + finishCheckOffsetMs(group);
-  if (nowMs >= finishWindow) return nowMs;
-  if (startMs - nowMs > 6 * 3600_000) {
-    return Math.min(finishWindow, nowMs + 6 * 3600_000);
+  const sentSet = parseMilestoneSet(sentMilestones);
+
+  if (group === 'CS2') {
+    if (!sentSet.has('start')) {
+      const preWindow = startMs - 15 * 60_000;
+      if (nowMs >= preWindow) return nowMs;
+      if (startMs - nowMs > 6 * 3600_000) {
+        return Math.min(preWindow, nowMs + 6 * 3600_000);
+      }
+      return preWindow;
+    }
+    const mapWindow = startMs + firstCheckOffsetMs('CS2');
+    return nowMs >= mapWindow ? nowMs : mapWindow;
   }
-  return finishWindow;
+
+  if (!sentSet.has('pre5') && nowMs < startMs + 5 * 60_000) {
+    const rescheduleWindow = startMs - 15 * 60_000;
+    const pre5Window = startMs - 6 * 60_000;
+    if (nowMs >= pre5Window) return nowMs;
+    if (nowMs >= rescheduleWindow) return pre5Window;
+    if (startMs - nowMs > 6 * 3600_000) {
+      return Math.min(rescheduleWindow, nowMs + 6 * 3600_000);
+    }
+    return rescheduleWindow;
+  }
+
+  const firstWindow = startMs + firstCheckOffsetMs(group);
+  return nowMs >= firstWindow ? nowMs : firstWindow;
 }

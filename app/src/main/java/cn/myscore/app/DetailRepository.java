@@ -84,7 +84,7 @@ final class DetailRepository {
         if(Thread.currentThread().isInterrupted())throw new InterruptedException();
         return observed(write(next));
     }
-    private MatchDetail observed(MatchDetail detail){CalendarUpdates.observe(context,List.of(detail.match));return detail;}
+    private MatchDetail observed(MatchDetail detail){return detail;}
     /** Add expensive football profile data after the base detail is already visible. */
     void enrichProfiles(MatchDetail detail,Consumer<MatchDetail> done) {
         if(detail==null||!"足球".equals(detail.match.group)||hasProfiles(detail)) {done.accept(detail);return;}

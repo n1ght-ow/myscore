@@ -108,18 +108,12 @@ extends Activity {
     private boolean pendingForce;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final ExecutorService calendarWorker = Executors.newSingleThreadExecutor();
-    private CalendarSync calendarSync;
-    private boolean calendarBusy;
-    private boolean pendingSubscribe;
-    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener calendarListener = (prefs, key) -> {
-        if (key == null || key.startsWith("match:")) {
-            this.handler.post(() -> {
-                if (this.active && !this.isDestroyed()) {
-                    this.updateRemindControl();
-                }
-            });
-        }
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener cloudListener = (prefs, key) -> {
+        this.handler.post(() -> {
+            if (this.active && !this.isDestroyed()) {
+                this.updateRemindControl();
+            }
+        });
     };
     private final Runnable tick = () -> this.load(false);
     private String rendered = "";
@@ -184,8 +178,7 @@ extends Activity {
             this.overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, R.anim.page_hold, R.anim.page_exit);
         }
         this.repository = new DetailRepository((Context)this);
-        this.calendarSync = new CalendarSync((Context)this);
-        this.getSharedPreferences("calendar-links", 0).registerOnSharedPreferenceChangeListener(this.calendarListener);
+        this.getSharedPreferences(CloudPushSync.STORE, 0).registerOnSharedPreferenceChangeListener(this.cloudListener);
         this.watches = WatchRepository.get(this);
         this.watchLauncher = new WatchLauncher(this, this.watches);
         this.ui.applyWindow(this);
@@ -250,91 +243,51 @@ extends Activity {
 
     public void onDestroy() {
         this.active = false;
-        this.getSharedPreferences("calendar-links", 0).unregisterOnSharedPreferenceChangeListener(this.calendarListener);
+        this.getSharedPreferences(CloudPushSync.STORE, 0).unregisterOnSharedPreferenceChangeListener(this.cloudListener);
         Sheet.dismissAll(this);
         this.handler.removeCallbacksAndMessages(null);
         this.worker.shutdownNow();
-        this.calendarWorker.shutdownNow();
         super.onDestroy();
     }
 
     private boolean canRemindMatch() {
-        if (this.match == null || this.calendarSync == null) return false;
-        if (this.calendarSync.isSubscribed(this.match.id)) return true;
-        return this.match.scheduled() && this.match.timeConfirmed && this.match.start > System.currentTimeMillis();
+        if (this.match == null) return false;
+        if (CloudPushSync.isSubscribed(this, this.match.id)) return true;
+        return CloudPushSync.canSubscribe(this.match);
     }
 
-    private void toggleCalendar() {
-        if (this.calendarBusy || this.match == null || this.calendarSync == null) return;
-        boolean remove = this.calendarSync.isSubscribed(this.match.id);
-        if (!remove && !(this.match.scheduled() && this.match.timeConfirmed && this.match.start > System.currentTimeMillis())) {
-            Sheet.message(this, "Can't set reminder", "This match has no confirmed kickoff time or has already started.");
-            return;
-        }
-        if (!CalendarSync.permitted(this)) {
-            this.pendingSubscribe = true;
-            this.requestPermissions(new String[]{android.Manifest.permission.READ_CALENDAR, android.Manifest.permission.WRITE_CALENDAR}, 44);
-            return;
-        }
-        if (remove) {
-            Sheet.confirm(this, "Remove reminder", "Remove “" + this.match.displayTitle() + "” from your calendar?", "Remove", () -> this.writeCalendar(true));
-        } else {
-            this.writeCalendar(false);
-        }
-    }
-
-    private void writeCalendar(boolean remove) {
-        if (this.calendarBusy || this.match == null) return;
-        this.calendarBusy = true;
-        this.updateRemindControl();
+    private void toggleSubscription() {
+        if (this.match == null) return;
         Match target = this.match;
-        this.calendarWorker.submit(() -> {
-            CalendarSync.Result outcome;
-            try {
-                if (remove) {
-                    outcome = this.calendarSync.unsubscribe(target.id);
-                } else {
-                    if (!this.calendarSync.hasCalendar(this.calendarSync.calendarId())) {
-                        CalendarSync.CalendarChoice best = this.calendarSync.bestCalendar();
-                        if (best == null) throw new IllegalStateException("Enable a local or system calendar first.");
-                        this.calendarSync.chooseCalendar(best.id, best.name);
-                    }
-                    outcome = this.calendarSync.subscribe(target, System.currentTimeMillis());
-                }
-            } catch (RuntimeException e) {
-                outcome = new CalendarSync.Result();
-                outcome.failed = 1;
-                outcome.error = e.getMessage() == null ? "Calendar write failed" : e.getMessage();
-            }
-            CalendarSync.Result completed = outcome;
-            this.handler.post(() -> {
-                this.calendarBusy = false;
-                if (this.isDestroyed()) return;
+        if (CloudPushSync.isSubscribed(this, target.id)) {
+            Sheet.confirm(this, "Unsubscribe", "Stop cloud alerts for “" + target.displayTitle() + "”?", "Unsubscribe", () -> {
+                CloudPushSync.unsubscribe(this, target.id);
                 this.updateRemindControl();
-                CalendarJob.schedule(this);
-                if (completed.failed > 0) {
-                    Sheet.message(this, remove ? "Couldn't remove reminder" : "Couldn't save reminder", completed.error);
-                } else {
-                    android.widget.Toast.makeText(this, remove ? "Removed from calendar" : (CloudPushSync.isEnabled(this) ? "Saved · syncing to cloud…" : "Saved · 5-min reminder set"), android.widget.Toast.LENGTH_SHORT).show();
-                    if (!remove) ResultNotify.requestIfNeeded(this);
-                }
+                android.widget.Toast.makeText(this, "Unsubscribed · syncing…", android.widget.Toast.LENGTH_SHORT).show();
             });
-        });
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(code, permissions, results);
-        if (code != 44) return;
-        boolean queued = this.pendingSubscribe;
-        this.pendingSubscribe = false;
-        if (CalendarSync.permitted(this)) {
-            CalendarUpdates.start(this);
-            CalendarCloudSync.opened(this);
-            if (queued) this.toggleCalendar();
-        } else {
-            Sheet.message(this, "Calendar permission required", "Allow calendar access to save match reminders.");
+            return;
         }
+        if (!CloudPushSync.canSubscribe(target)) {
+            Sheet.message(this, "Can't subscribe", "This match has already finished or been cancelled.");
+            return;
+        }
+        if (!CloudPushSync.isEnabled(this)) {
+            Sheet.cloudPushConfig(
+                this,
+                CloudPushSync.endpoint(this),
+                CloudPushSync.token(this),
+                (endpoint, token) -> {
+                    CloudPushSync.configure(this, endpoint, token);
+                    CloudPushSync.subscribe(this, target);
+                    this.updateRemindControl();
+                    android.widget.Toast.makeText(this, "Connected · subscribed to match", android.widget.Toast.LENGTH_SHORT).show();
+                }
+            );
+            return;
+        }
+        CloudPushSync.subscribe(this, target);
+        this.updateRemindControl();
+        android.widget.Toast.makeText(this, "Subscribed · syncing to cloud…", android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private LinearLayout buildRemindPill() {
@@ -349,7 +302,7 @@ extends Activity {
         TextView lbl = this.ui.text("Remind", 12, this.ui.text, true);
         pill.addView(lbl);
         pill.setFocusable(true);
-        pill.setOnClickListener(v -> this.toggleCalendar());
+        pill.setOnClickListener(v -> this.toggleSubscription());
         this.styleRemindPill(pill, ic, lbl);
         return pill;
     }
@@ -359,15 +312,15 @@ extends Activity {
         boolean eligible = this.canRemindMatch();
         pill.setVisibility(eligible ? View.VISIBLE : View.GONE);
         if (!eligible) return;
-        boolean saved = this.calendarSync != null && this.calendarSync.isSubscribed(this.match.id);
+        boolean saved = CloudPushSync.isSubscribed(this, this.match.id);
         ic.set(saved ? "calendar-check" : "bell", saved ? this.ui.onAction : this.ui.text);
         lbl.setText(saved ? "Saved" : "Remind");
         lbl.setTextColor(saved ? this.ui.onAction : this.ui.text);
         this.ui.clickableDrawable(pill, saved
             ? this.ui.glassTinted(this.ui.action, Ui.PILL_RADIUS)
             : this.ui.glassField(Ui.PILL_RADIUS), Ui.PILL_RADIUS);
-        pill.setEnabled(!this.calendarBusy);
-        pill.setAlpha(this.calendarBusy ? 0.5f : 1f);
+        pill.setEnabled(true);
+        pill.setAlpha(1f);
         pill.setContentDescription(saved ? "Remove calendar reminder" : "Set calendar reminder");
     }
 

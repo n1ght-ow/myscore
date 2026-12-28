@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { findCompetition } from '../src/competitions.js';
 import { parseEspnEvents, parseFiveMatch } from '../src/sources.js';
-import { formatNotification, formatScore, resolveScmaxUrl } from '../src/notify.js';
+import { formatNotification, formatScore, resolveScmaxUrl, stripNbaCity } from '../src/notify.js';
 import { POLL_INTERVAL_MS, runCheckCycle } from '../src/scheduler.js';
 
 function createMockD1() {
@@ -217,6 +217,42 @@ function createMockD1() {
       return { success: true, meta: { changes: 1 } };
     }
 
+    if (sql === 'UPDATE subscriptions SET sent_milestones = ?, start_ms = ?, last_state = \'scheduled\', next_check_at = ?, check_count = ?, last_checked_at = ?, last_error = \'\', updated_at = ? WHERE match_id = ? AND status = \'tracking\' AND sent_milestones = ?') {
+      const [sent_milestones, start_ms, next_check_at, check_count, last_checked_at, updated_at, match_id, expected_milestones] = args;
+      const row = rows.get(match_id);
+      if (!row || row.status !== 'tracking' || String(row.sent_milestones ?? '') !== String(expected_milestones ?? '')) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      Object.assign(row, { sent_milestones, start_ms, last_state: 'scheduled', next_check_at, check_count, last_checked_at, last_error: '', updated_at });
+      return { success: true, meta: { changes: 1 } };
+    }
+
+    if (sql === 'UPDATE subscriptions SET sent_milestones = ?, start_ms = ?, last_state = \'live\', last_score = ?, next_check_at = ?, check_count = ?, last_checked_at = ?, last_error = \'\', updated_at = ? WHERE match_id = ? AND status = \'tracking\' AND sent_milestones = ?') {
+      const [sent_milestones, start_ms, last_score, next_check_at, check_count, last_checked_at, updated_at, match_id, expected_milestones] = args;
+      const row = rows.get(match_id);
+      if (!row || row.status !== 'tracking' || String(row.sent_milestones ?? '') !== String(expected_milestones ?? '')) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      Object.assign(row, { sent_milestones, start_ms, last_state: 'live', last_score, next_check_at, check_count, last_checked_at, last_error: '', updated_at });
+      return { success: true, meta: { changes: 1 } };
+    }
+
+    if (sql === 'UPDATE subscriptions SET sent_milestones = ?, next_check_at = ?, last_error = ?, updated_at = ? WHERE match_id = ? AND status = \'tracking\'') {
+      const [sent_milestones, next_check_at, last_error, updated_at, match_id] = args;
+      const row = rows.get(match_id);
+      if (!row || row.status !== 'tracking') return { success: true, meta: { changes: 0 } };
+      Object.assign(row, { sent_milestones, next_check_at, last_error, updated_at });
+      return { success: true, meta: { changes: 1 } };
+    }
+
+    if (sql === 'UPDATE subscriptions SET last_error = ?, updated_at = ? WHERE match_id = ? AND status = \'tracking\'') {
+      const [last_error, updated_at, match_id] = args;
+      const row = rows.get(match_id);
+      if (!row || row.status !== 'tracking') return { success: true, meta: { changes: 0 } };
+      Object.assign(row, { last_error, updated_at });
+      return { success: true, meta: { changes: 1 } };
+    }
+
     throw new Error(`Unhandled SQL in mock D1: ${sql}`);
   }
 
@@ -227,6 +263,7 @@ function createMockD1() {
         title: '', home: '', away: '', event_name: '',
         version: 1, status: 'tracking', check_count: 0,
         last_state: '', last_score: '', last_checked_at: 0, last_error: '',
+        sent_milestones: '',
         scmax_message_id: '', sent_at: 0, created_at: 1, updated_at: 1,
         ...row,
       });
@@ -305,7 +342,7 @@ test('1. football normal final + shootout formatting and ServerChan Max payload'
 
   const payload = formatNotification({ league: 'fa', event_name: 'FA Cup' }, shootout);
   assert.equal(payload.title, 'Manchester City 2(4)–2(3) Chelsea');
-  assert.match(payload.short, /FA Cup/);
+  assert.equal(payload.short, 'FA Cup · 全场结束');
   assert.match(payload.desp, /北京时间/);
 
   const db = createMockD1();
@@ -374,7 +411,7 @@ test('2. live -> final state machine sends once and does not resend', async () =
   assert.equal(t1.sent, 0);
   assert.equal(t1.retrying, 1);
   assert.equal(sendCount, 0);
-  assert.equal(db.rows.get('espn:epl:8001:8001').next_check_at, startMs + 100 * 60_000);
+  assert.equal(db.rows.get('espn:epl:8001:8001').next_check_at, startMs + 95 * 60_000 + POLL_INTERVAL_MS);
 
   phase = 'final';
   const t2 = await runCheckCycle(db, env, { nowMs: startMs + 100 * 60_000, fetchImpl });
@@ -526,6 +563,36 @@ test('6. F1 weekend scoreboard top-3 parsing and CS2 5EPlay parsing', () => {
   assert.deepEqual(f1Parsed.results, ['1. Max Verstappen', '2. Lando Norris', '3. Charles Leclerc']);
   const f1Note = formatNotification({ league: 'f1' }, f1Parsed);
   assert.equal(f1Note.title, 'Abu Dhabi Grand Prix · 正赛｜1. Max Verstappen / 2. Lando Norris / 3. Charles Leclerc');
+  assert.equal(f1Note.short, 'F1 · 已结束');
+
+  // NBA strips city names via shortDisplayName and full-name fallback.
+  assert.equal(stripNbaCity('Houston Rockets'), 'Rockets');
+  assert.equal(stripNbaCity('Oklahoma City Thunder'), 'Thunder');
+  assert.equal(stripNbaCity('Portland Trail Blazers'), 'Trail Blazers');
+  const nbaParsed = parseEspnEvents({
+    events: [
+      {
+        id: '401910195',
+        date: '2026-12-28T01:00Z',
+        competitions: [
+          {
+            id: '401910195',
+            date: '2026-12-28T01:00Z',
+            status: { type: { name: 'STATUS_FINAL', state: 'post' } },
+            competitors: [
+              { homeAway: 'home', score: '102', team: { displayName: 'Houston Rockets', shortDisplayName: 'Rockets', name: 'Rockets' } },
+              { homeAway: 'away', score: '119', team: { displayName: 'Oklahoma City Thunder', shortDisplayName: 'Thunder', name: 'Thunder' } },
+            ],
+          },
+        ],
+      },
+    ],
+  }, findCompetition('nba'))[0];
+  assert.equal(nbaParsed.home, 'Rockets');
+  assert.equal(nbaParsed.away, 'Thunder');
+  const nbaNote = formatNotification({ league: 'nba' }, nbaParsed);
+  assert.equal(nbaNote.title, 'Rockets 102–119 Thunder');
+  assert.equal(nbaNote.short, 'NBA · 全场结束');
 
   const cs2 = parseFiveMatch({
     success: true,
@@ -633,4 +700,373 @@ test('8. HTTP API auth, /health, upsert with checkNow, and /v1/check-now', async
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('9. football halftime -> cooldown -> final sends exactly 2 notifications', async () => {
+  const db = createMockD1();
+  const env = { SCMAX_SENDKEY: 'scx-12-key' };
+  const startMs = Date.parse('2026-12-27T15:00Z');
+  db.seed({
+    match_id: 'espn:epl:9501:9501',
+    league: 'epl',
+    sport_group: '足球',
+    source: 'ESPN',
+    start_ms: startMs,
+    next_check_at: startMs + 45 * 60_000,
+  });
+
+  const sent = [];
+  let mode = 'ht';
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('espn.com')) {
+      if (mode === 'ht') {
+        return jsonResponse(espnBoard('9501', '9501', { statusName: 'STATUS_HALFTIME', state: 'in', homeScore: '1', awayScore: '0' }));
+      }
+      return jsonResponse(espnBoard('9501', '9501', { statusName: 'STATUS_FULL_TIME', state: 'post', homeScore: '2', awayScore: '1' }));
+    }
+    sent.push(JSON.parse(init.body));
+    return jsonResponse({ message_id: `fb-${sent.length}` });
+  };
+
+  const t1 = await runCheckCycle(db, env, { nowMs: startMs + 46 * 60_000, fetchImpl });
+  assert.equal(t1.milestonesSent, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].title, 'Manchester City 1–0 Chelsea');
+  assert.equal(sent[0].short, '英超 · 半场结束');
+  assert.equal(db.rows.get('espn:epl:9501:9501').sent_milestones, 'ht');
+  assert.equal(db.rows.get('espn:epl:9501:9501').next_check_at, startMs + 91 * 60_000);
+
+  // Calling again while still at HT must not resend.
+  const tDup = await runCheckCycle(db, env, { nowMs: startMs + 91 * 60_000, fetchImpl });
+  assert.equal(tDup.milestonesSent, 0);
+  assert.equal(sent.length, 1);
+
+  mode = 'final';
+  const t2 = await runCheckCycle(db, env, { nowMs: startMs + 100 * 60_000, fetchImpl });
+  assert.equal(t2.sent, 1);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].title, 'Manchester City 2–1 Chelsea');
+  assert.equal(sent[1].short, '英超 · 全场结束');
+});
+
+test('10. NBA halftime computes exact Q1+Q2 sum even when Q3 already started', async () => {
+  const db = createMockD1();
+  const env = { SCMAX_SENDKEY: 'scx-13-key' };
+  const startMs = Date.parse('2026-12-28T01:00Z');
+  db.seed({
+    match_id: 'espn:nba:9502:9502',
+    league: 'nba',
+    sport_group: 'NBA',
+    source: 'ESPN',
+    start_ms: startMs,
+    next_check_at: startMs + 50 * 60_000,
+  });
+
+  const sent = [];
+  let mode = 'q3';
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('espn.com')) {
+      return jsonResponse({
+        events: [
+          {
+            id: '9502',
+            date: '2026-12-28T01:00Z',
+            competitions: [
+              {
+                id: '9502',
+                date: '2026-12-28T01:00Z',
+                status: {
+                  period: mode === 'q3' ? 3 : 4,
+                  type: { name: mode === 'q3' ? 'STATUS_IN_PROGRESS' : 'STATUS_FINAL', state: mode === 'q3' ? 'in' : 'post' },
+                },
+                competitors: [
+                  {
+                    homeAway: 'home',
+                    score: mode === 'q3' ? '64' : '102',
+                    team: { displayName: 'Houston Rockets', shortDisplayName: 'Rockets', name: 'Rockets' },
+                    linescores: [{ value: 27, period: 1 }, { value: 33, period: 2 }, { value: 4, period: 3 }],
+                  },
+                  {
+                    homeAway: 'away',
+                    score: mode === 'q3' ? '59' : '119',
+                    team: { displayName: 'Oklahoma City Thunder', shortDisplayName: 'Thunder', name: 'Thunder' },
+                    linescores: [{ value: 31, period: 1 }, { value: 25, period: 2 }, { value: 3, period: 3 }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+    }
+    sent.push(JSON.parse(init.body));
+    return jsonResponse({ message_id: `nba-${sent.length}` });
+  };
+
+  const t1 = await runCheckCycle(db, env, { nowMs: startMs + 60 * 60_000, fetchImpl });
+  assert.equal(t1.milestonesSent, 1);
+  assert.equal(sent[0].title, 'Rockets 60–56 Thunder');
+  assert.equal(sent[0].short, 'NBA · 半场结束');
+  assert.equal(db.rows.get('espn:nba:9502:9502').next_check_at, startMs + 110 * 60_000);
+
+  mode = 'final';
+  const t2 = await runCheckCycle(db, env, { nowMs: startMs + 135 * 60_000, fetchImpl });
+  assert.equal(t2.sent, 1);
+  assert.equal(sent[1].title, 'Rockets 102–119 Thunder');
+  assert.equal(sent[1].short, 'NBA · 全场结束');
+});
+
+test('11. NFL sends Q1, halftime, Q3, and final with exact cumulative scores', async () => {
+  const db = createMockD1();
+  const env = { SCMAX_SENDKEY: 'scx-14-key' };
+  const startMs = Date.parse('2026-12-27T18:00Z');
+  db.seed({
+    match_id: 'espn:nfl:9503:9503',
+    league: 'nfl',
+    sport_group: 'NFL',
+    source: 'ESPN',
+    start_ms: startMs,
+    next_check_at: startMs + 30 * 60_000,
+  });
+
+  const sent = [];
+  let phase = 'q1';
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('espn.com')) {
+      const cfg = {
+        q1: { period: 1, name: 'STATUS_END_PERIOD', state: 'in', hs: '3', as: '7', hl: [3], al: [7] },
+        ht: { period: 2, name: 'STATUS_HALFTIME', state: 'in', hs: '6', as: '20', hl: [3, 3], al: [7, 13] },
+        q3: { period: 3, name: 'STATUS_END_PERIOD', state: 'in', hs: '9', as: '23', hl: [3, 3, 3], al: [7, 13, 3] },
+        final: { period: 4, name: 'STATUS_FINAL', state: 'post', hs: '9', as: '26', hl: [3, 3, 3, 0], al: [7, 13, 3, 3] },
+      }[phase];
+      return jsonResponse({
+        events: [
+          {
+            id: '9503',
+            date: '2026-12-27T18:00Z',
+            competitions: [
+              {
+                id: '9503',
+                date: '2026-12-27T18:00Z',
+                status: { period: cfg.period, type: { name: cfg.name, state: cfg.state } },
+                competitors: [
+                  { homeAway: 'home', score: cfg.hs, team: { displayName: 'Atlanta Falcons' }, linescores: cfg.hl.map((v, i) => ({ value: v, period: i + 1 })) },
+                  { homeAway: 'away', score: cfg.as, team: { displayName: 'Tampa Bay Buccaneers' }, linescores: cfg.al.map((v, i) => ({ value: v, period: i + 1 })) },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+    }
+    sent.push(JSON.parse(init.body));
+    return jsonResponse({ message_id: `nfl-${sent.length}` });
+  };
+
+  await runCheckCycle(db, env, { nowMs: startMs + 35 * 60_000, fetchImpl });
+  phase = 'ht';
+  await runCheckCycle(db, env, { nowMs: startMs + 70 * 60_000, fetchImpl });
+  phase = 'q3';
+  await runCheckCycle(db, env, { nowMs: startMs + 115 * 60_000, fetchImpl });
+  phase = 'final';
+  await runCheckCycle(db, env, { nowMs: startMs + 165 * 60_000, fetchImpl });
+
+  assert.equal(sent.length, 4);
+  assert.deepEqual(
+    sent.map((x) => [x.title, x.short]),
+    [
+      ['Atlanta Falcons 3–7 Tampa Bay Buccaneers', 'NFL · 第 1 节结束'],
+      ['Atlanta Falcons 6–20 Tampa Bay Buccaneers', 'NFL · 半场结束'],
+      ['Atlanta Falcons 9–23 Tampa Bay Buccaneers', 'NFL · 第 3 节结束'],
+      ['Atlanta Falcons 9–26 Tampa Bay Buccaneers', 'NFL · 全场结束'],
+    ],
+  );
+});
+
+test('12. CS2 pushes per-map finish while live and only final when series ends', async () => {
+  const db = createMockD1();
+  const env = { SCMAX_SENDKEY: 'scx-15-key' };
+  const startMs = Date.parse('2026-12-27T12:00Z');
+  db.seed({
+    match_id: 'five:cs2:csgo_mc_777',
+    league: 'cs2',
+    sport_group: 'CS2',
+    source: '5EPlay',
+    start_ms: startMs,
+    next_check_at: startMs + 25 * 60_000,
+  });
+
+  const sent = [];
+  let mode = 'map1';
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('5eplaycdn.com')) {
+      return jsonResponse({
+        success: true,
+        data: {
+          match: {
+            mc_info: { id: 'csgo_mc_777', ts: String(startMs / 1000), format: '3', t1_info: { disp_name: 'Team Spirit' }, t2_info: { disp_name: 'Vitality' } },
+            tt_info: { disp_name: 'IEM Katowice' },
+            global_state: mode === 'map1' ? { status: '1', t1_score: '1', t2_score: '0' } : { status: '2', t1_score: '2', t2_score: '0' },
+            bouts_state: mode === 'map1'
+              ? [
+                  { bout_num: '1', map_name: 'Dust2', status: '2', result: 't1', t1_stats: { all_score: '13' }, t2_stats: { all_score: '9' } },
+                  { bout_num: '2', map_name: 'Mirage', status: '1' },
+                ]
+              : [
+                  { bout_num: '1', map_name: 'Dust2', status: '2', result: 't1', t1_stats: { all_score: '13' }, t2_stats: { all_score: '9' } },
+                  { bout_num: '2', map_name: 'Mirage', status: '2', result: 't1', t1_stats: { all_score: '13' }, t2_stats: { all_score: '7' } },
+                ],
+          },
+        },
+      });
+    }
+    sent.push(JSON.parse(init.body));
+    return jsonResponse({ message_id: `cs-${sent.length}` });
+  };
+
+  // Map 1 is already complete in this snapshot, so start is marked silently and Map 1 is sent directly.
+  const t1 = await runCheckCycle(db, env, { nowMs: startMs + 45 * 60_000, fetchImpl });
+  assert.equal(t1.milestonesSent, 1);
+  assert.equal(sent[0].title, 'Team Spirit 1–0 Vitality');
+  assert.equal(sent[0].short, 'CS2 · 第 1 图结束 · Dust2 13:9');
+  assert.equal(db.rows.get('five:cs2:csgo_mc_777').sent_milestones, 'map1,start');
+
+  mode = 'final';
+  const t2 = await runCheckCycle(db, env, { nowMs: startMs + 95 * 60_000, fetchImpl });
+  assert.equal(t2.sent, 1);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].title, 'Team Spirit 2–0 Vitality');
+  assert.equal(sent[1].short, 'CS2 · 全场结束');
+});
+
+test('13. NBA sends pre5 kickoff reminder, jumps to halftime window, then HT and final', async () => {
+  const db = createMockD1();
+  const env = { SCMAX_SENDKEY: 'scx-16-key' };
+  const startMs = Date.parse('2026-12-28T01:00Z');
+  db.seed({
+    match_id: 'espn:nba:9601:9601',
+    league: 'nba',
+    sport_group: 'NBA',
+    source: 'ESPN',
+    start_ms: startMs,
+    next_check_at: startMs - 6 * 60_000,
+  });
+
+  const sent = [];
+  let mode = 'pre';
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('espn.com')) {
+      return jsonResponse({
+        events: [
+          {
+            id: '9601',
+            date: '2026-12-28T01:00Z',
+            competitions: [
+              {
+                id: '9601',
+                date: '2026-12-28T01:00Z',
+                status: mode === 'pre'
+                  ? { period: 0, type: { name: 'STATUS_SCHEDULED', state: 'pre' } }
+                  : mode === 'ht'
+                    ? { period: 2, type: { name: 'STATUS_HALFTIME', state: 'in' } }
+                    : { period: 4, type: { name: 'STATUS_FINAL', state: 'post' } },
+                competitors: [
+                  {
+                    homeAway: 'home',
+                    score: mode === 'pre' ? '0' : mode === 'ht' ? '60' : '102',
+                    team: { displayName: 'Houston Rockets', shortDisplayName: 'Rockets', name: 'Rockets' },
+                    linescores: mode === 'pre' ? [] : [{ value: 27, period: 1 }, { value: 33, period: 2 }],
+                  },
+                  {
+                    homeAway: 'away',
+                    score: mode === 'pre' ? '0' : mode === 'ht' ? '56' : '119',
+                    team: { displayName: 'Oklahoma City Thunder', shortDisplayName: 'Thunder', name: 'Thunder' },
+                    linescores: mode === 'pre' ? [] : [{ value: 31, period: 1 }, { value: 25, period: 2 }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+    }
+    sent.push(JSON.parse(init.body));
+    return jsonResponse({ message_id: `pre-${sent.length}` });
+  };
+
+  // At T-5m -> sends pre5 and jumps straight to start + 50m (halftime window).
+  const tPre = await runCheckCycle(db, env, { nowMs: startMs - 5 * 60_000, fetchImpl });
+  assert.equal(tPre.milestonesSent, 1);
+  assert.equal(sent[0].title, 'Rockets vs Thunder');
+  assert.equal(sent[0].short, 'NBA · 5 分钟后开赛');
+  assert.equal(db.rows.get('espn:nba:9601:9601').sent_milestones, 'pre5');
+  assert.equal(db.rows.get('espn:nba:9601:9601').next_check_at, startMs + 50 * 60_000);
+
+  mode = 'ht';
+  await runCheckCycle(db, env, { nowMs: startMs + 55 * 60_000, fetchImpl });
+  assert.equal(sent[1].title, 'Rockets 60–56 Thunder');
+  assert.equal(sent[1].short, 'NBA · 半场结束');
+
+  mode = 'final';
+  await runCheckCycle(db, env, { nowMs: startMs + 135 * 60_000, fetchImpl });
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2].title, 'Rockets 102–119 Thunder');
+  assert.equal(sent[2].short, 'NBA · 全场结束');
+});
+
+test('14. CS2 skips pre5, resleeps on delay, and sends start only when truly live', async () => {
+  const db = createMockD1();
+  const env = { SCMAX_SENDKEY: 'scx-17-key' };
+  const startMs = Date.parse('2026-12-28T10:00Z');
+  const delayedMs = Date.parse('2026-12-28T10:40Z');
+  db.seed({
+    match_id: 'five:cs2:csgo_mc_888',
+    league: 'cs2',
+    sport_group: 'CS2',
+    source: '5EPlay',
+    start_ms: startMs,
+    next_check_at: startMs - 15 * 60_000,
+  });
+
+  const sent = [];
+  let mode = 'delayed';
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('5eplaycdn.com')) {
+      return jsonResponse({
+        success: true,
+        data: {
+          match: {
+            mc_info: {
+              id: 'csgo_mc_888',
+              ts: String((mode === 'delayed' ? delayedMs : delayedMs) / 1000),
+              format: '3',
+              t1_info: { disp_name: 'Team Spirit' },
+              t2_info: { disp_name: 'Vitality' },
+            },
+            tt_info: { disp_name: 'IEM Katowice' },
+            global_state: mode === 'live' ? { status: '1', t1_score: '0', t2_score: '0' } : { status: '0', t1_score: '0', t2_score: '0' },
+            bouts_state: mode === 'live' ? [{ bout_num: '1', map_name: 'Mirage', status: '1' }] : [],
+          },
+        },
+      });
+    }
+    sent.push(JSON.parse(init.body));
+    return jsonResponse({ message_id: `cs-d-${sent.length}` });
+  };
+
+  // Even inside T-5m of the old time, CS2 must NOT send pre5; it resleeps until delayedMs - 15m.
+  const t1 = await runCheckCycle(db, env, { nowMs: startMs - 5 * 60_000, fetchImpl });
+  assert.equal(t1.milestonesSent, 0);
+  assert.equal(t1.rescheduled, 1);
+  assert.equal(sent.length, 0);
+  assert.equal(db.rows.get('five:cs2:csgo_mc_888').start_ms, delayedMs);
+  assert.equal(db.rows.get('five:cs2:csgo_mc_888').next_check_at, delayedMs - 15 * 60_000);
+
+  // When 5EPlay flips to live, CS2 sends start notification immediately and cools down 20m.
+  mode = 'live';
+  const t2 = await runCheckCycle(db, env, { nowMs: delayedMs + 2 * 60_000, fetchImpl });
+  assert.equal(t2.milestonesSent, 1);
+  assert.equal(sent[0].title, 'Team Spirit vs Vitality');
+  assert.equal(sent[0].short, 'CS2 · 比赛开始');
+  assert.equal(db.rows.get('five:cs2:csgo_mc_888').next_check_at, delayedMs + 22 * 60_000);
 });

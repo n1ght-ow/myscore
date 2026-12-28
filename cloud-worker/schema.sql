@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   last_score TEXT NOT NULL DEFAULT '',
   last_checked_at INTEGER NOT NULL DEFAULT 0,
   last_error TEXT NOT NULL DEFAULT '',
+  sent_milestones TEXT NOT NULL DEFAULT '',
   scmax_message_id TEXT NOT NULL DEFAULT '',
   sent_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,

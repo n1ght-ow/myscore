@@ -44,13 +44,9 @@ public final class TeamActivity extends Activity {
     private View filterStrip;
     private LinearLayout formStrip;
     private String filter="upcoming";
-    private CalendarSync calendarSync;
-    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener calendarListener=(preferences,key)->{
-        if(key==null||key.startsWith("match:")){handler.removeCallbacks(this.renderSoon);handler.postDelayed(this.renderSoon,32);}
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener cloudListener=(preferences,key)->{
+        handler.removeCallbacks(this.renderSoon);handler.postDelayed(this.renderSoon,32);
     };
-    private Match pendingSubscription;
-    private boolean calendarBusy;
-    private final ExecutorService calendarWorker=Executors.newSingleThreadExecutor();
     private Logos.Crest headerCrest;
     private String headerLogo="";
     private TeamRepository.Result result;
@@ -79,11 +75,9 @@ public final class TeamActivity extends Activity {
                 if(pendingPosition>0)pendingPosition++;
             }
             filter=saved.getString("filter","all");
-            String pending=saved.getString("pending_subscription","");
-            if(!pending.isEmpty())try{pendingSubscription=Match.fromJson(new JSONObject(pending));}catch(Exception ignored){pendingSubscription=null;}
         }
-        repository=new TeamRepository(this);calendarSync=new CalendarSync(this);
-        getSharedPreferences("calendar-links",0).registerOnSharedPreferenceChangeListener(calendarListener);
+        repository=new TeamRepository(this);
+        getSharedPreferences(CloudPushSync.STORE,0).registerOnSharedPreferenceChangeListener(cloudListener);
         ui.applyWindow(this);
         root=ui.column();setContentView(root);
         root.setOnApplyWindowInsetsListener((v,insets)-> {
@@ -102,14 +96,14 @@ public final class TeamActivity extends Activity {
             if(!active||isDestroyed())return;
             if(result!=null&&!result.error.isEmpty())load(true);
         }));
-        CalendarUpdates.startIfNeeded(this);render();
+        render();
         if(pendingForce||!TeamRepository.fresh(result,System.currentTimeMillis()))load(false);else schedule();
     }
     @Override public void onPause(){active=false;closeNetworkWatch();handler.removeCallbacks(tick);handler.removeCallbacks(renderSoon);super.onPause();}
     private void closeNetworkWatch(){try{networkWatch.close();}catch(Exception ignored){}networkWatch=()->{};}
-    @Override public void onDestroy(){active=false;getSharedPreferences("calendar-links",0).unregisterOnSharedPreferenceChangeListener(calendarListener);Sheet.dismissAll(this);handler.removeCallbacksAndMessages(null);worker.shutdownNow();calendarWorker.shutdownNow();super.onDestroy();}
+    @Override public void onDestroy(){active=false;getSharedPreferences(CloudPushSync.STORE,0).unregisterOnSharedPreferenceChangeListener(cloudListener);Sheet.dismissAll(this);handler.removeCallbacksAndMessages(null);worker.shutdownNow();super.onDestroy();}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)Ui.highRefresh(getWindow());}
-    @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putInt("position",list==null?pendingPosition:list.getFirstVisiblePosition());state.putBoolean("position_includes_header",true);state.putString("filter",filter);if(pendingSubscription!=null)state.putString("pending_subscription",pendingSubscription.json().toString());}
+    @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putInt("position",list==null?pendingPosition:list.getFirstVisiblePosition());state.putBoolean("position_includes_header",true);state.putString("filter",filter);}
 
     private void build() {
         int accent=ui.sportAccent(team.league,"");
@@ -183,9 +177,9 @@ public final class TeamActivity extends Activity {
         list.setCacheColorHint(android.graphics.Color.TRANSPARENT);
         adapter=new TeamScheduleAdapter(ui,new TeamScheduleAdapter.Host() {
             public void openMatch(Match match){startActivity(new Intent(TeamActivity.this,DetailActivity.class).putExtra("match",match.json().toString()));}
-            public boolean isSubscribed(String id){return calendarSync.isSubscribed(id);}
-            public boolean isBusy(){return calendarBusy;}
-            public void toggleSubscription(Match match){toggleCalendar(match);}
+            public boolean isSubscribed(String id){return CloudPushSync.isSubscribed(TeamActivity.this,id);}
+            public boolean isBusy(){return false;}
+            public void toggleSubscription(Match match){toggleSubscriptionImpl(match);}
         });
         list.addHeaderView(scheduleContext,null,false);
         list.addFooterView(status);
@@ -264,53 +258,37 @@ public final class TeamActivity extends Activity {
         host.addView(bar);
     }
 
-    private void toggleCalendar(Match match) {
-        if(calendarBusy)return;
-        boolean remove=calendarSync.isSubscribed(match.id);
-        if(!remove&&!(match.scheduled()&&match.timeConfirmed&&match.start>System.currentTimeMillis())) {
-            Sheet.message(this,"Can't subscribe yet","This match has no confirmed start time or has already started or finished.");return;
-        }
-        if(!CalendarSync.permitted(this)) {
-            pendingSubscription=match;
-            requestPermissions(new String[]{android.Manifest.permission.READ_CALENDAR,android.Manifest.permission.WRITE_CALENDAR},42);return;
-        }
-        if(remove)Sheet.confirm(this,"Remove from calendar","Remove “"+match.displayTitle()+"” and its reminder from your calendar?","Remove",()->writeCalendar(match,true));
-        else writeCalendar(match,false);
-    }
-    private void writeCalendar(Match match,boolean remove) {
-        if(calendarBusy)return;
-        calendarBusy=true;render();
-        calendarWorker.submit(()-> {
-            CalendarSync.Result outcome;
-            try {
-                if(remove)outcome=calendarSync.unsubscribe(match.id);
-                else {
-                    if(!calendarSync.hasCalendar(calendarSync.calendarId())) {
-                        CalendarSync.CalendarChoice best=calendarSync.bestCalendar();
-                        if(best==null)throw new IllegalStateException("Enable a local or Xiaomi calendar in the system Calendar app first.");
-                        calendarSync.chooseCalendar(best.id,best.name);
-                    }
-                    outcome=calendarSync.subscribe(match,System.currentTimeMillis());
-                }
-            } catch(RuntimeException e) {outcome=new CalendarSync.Result();outcome.failed=1;outcome.error=e.getMessage()==null?"Calendar write failed":e.getMessage();}
-            CalendarSync.Result completed=outcome;
-            handler.post(()-> {
-                calendarBusy=false;if(isDestroyed())return;
-                render();refreshSubscriptionViews();CalendarJob.schedule(this);
-                if(completed.failed>0)Sheet.message(this,remove?"Couldn't remove from calendar":"Couldn't add to calendar",completed.error);
-                else {
-                    android.widget.Toast.makeText(this,remove?"Removed from calendar":(CloudPushSync.isEnabled(this)?"Saved · syncing to cloud…":"Added to calendar · 5-minute reminder"),android.widget.Toast.LENGTH_SHORT).show();
-                    if(!remove)ResultNotify.requestIfNeeded(this);
-                }
+    private void toggleSubscriptionImpl(Match match) {
+        if(match==null)return;
+        if(CloudPushSync.isSubscribed(this,match.id)) {
+            Sheet.confirm(this,"Unsubscribe","Stop cloud alerts for “"+match.displayTitle()+"”?","Unsubscribe",()->{
+                CloudPushSync.unsubscribe(this,match.id);
+                render();refreshSubscriptionViews();
+                android.widget.Toast.makeText(this,"Unsubscribed · syncing…",android.widget.Toast.LENGTH_SHORT).show();
             });
-        });
-    }
-    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results) {
-        super.onRequestPermissionsResult(code,permissions,results);
-        if(code!=42)return;
-        Match match=pendingSubscription;pendingSubscription=null;
-        if(CalendarSync.permitted(this)){CalendarUpdates.start(this);CalendarCloudSync.opened(this);if(match!=null)toggleCalendar(match);}
-        else Sheet.message(this,"Calendar permission not enabled","Allow calendar read and write access when subscribing.");
+            return;
+        }
+        if(!CloudPushSync.canSubscribe(match)) {
+            Sheet.message(this,"Can't subscribe","This match has already finished or been cancelled.");
+            return;
+        }
+        if(!CloudPushSync.isEnabled(this)) {
+            Sheet.cloudPushConfig(
+                this,
+                CloudPushSync.endpoint(this),
+                CloudPushSync.token(this),
+                (endpoint,token)->{
+                    CloudPushSync.configure(this,endpoint,token);
+                    CloudPushSync.subscribe(this,match);
+                    render();refreshSubscriptionViews();
+                    android.widget.Toast.makeText(this,"Connected · subscribed to match",android.widget.Toast.LENGTH_SHORT).show();
+                }
+            );
+            return;
+        }
+        CloudPushSync.subscribe(this,match);
+        render();refreshSubscriptionViews();
+        android.widget.Toast.makeText(this,"Subscribed · syncing to cloud…",android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private void load(boolean force) {
@@ -324,7 +302,7 @@ public final class TeamActivity extends Activity {
         worker.submit(()-> {
             if(readCache) {
                 TeamRepository.Result cached=repository.cached(requested);
-                if(cached.fetched>0){handler.post(()->{if(isDestroyed())return;result=cached;render();});CalendarUpdates.observe(this,cached.matches);}
+                if(cached.fetched>0){handler.post(()->{if(isDestroyed())return;result=cached;render();});}
             }
             TeamRepository.Result next=repository.fetch(requested,forced);
             handler.post(()-> {

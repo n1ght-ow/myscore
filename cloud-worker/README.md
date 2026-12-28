@@ -4,8 +4,8 @@
 
 ## 目录结构
 
-- `src/index.js`：HTTP API 与 Cron (`*/5 * * * *`) 入口
-- `src/scheduler.js`：到期查询、状态机、原子认领锁与重试/过期策略
+- `src/index.js`：HTTP API 与 Cron (`* * * * *`) 入口
+- `src/scheduler.js`：到期查询、按开赛时间智能唤醒、赛前 5 分钟提醒（CS2 改为真正开打时提醒）、节末/半场/小局阶段推送、原子认领锁与重试/过期策略
 - `src/sources.js`：ESPN（`scoreboard` 批量优先，缺失回退 `summary`）与 5EPlay CS2 查分解析
 - `src/notify.js`：Server酱 Max `/v1/send` 标题/正文格式化与发送
 - `src/competitions.js`：赛事清单、状态归一与检查时间估算

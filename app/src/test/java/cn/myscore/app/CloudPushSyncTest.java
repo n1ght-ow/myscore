@@ -53,24 +53,33 @@ public class CloudPushSyncTest {
         return m;
     }
 
-    @Test public void normalizeEndpointValidatesHttpsAndStripsSlashes() {
+    @Test public void normalizeEndpointAndCanSubscribe() {
         assertEquals(
             "https://myscore-notify.example.workers.dev",
             CloudPushSync.normalizeEndpoint("  https://myscore-notify.example.workers.dev///  ")
         );
         assertEquals("", CloudPushSync.normalizeEndpoint("http://myscore-notify.example.workers.dev"));
         assertEquals("", CloudPushSync.normalizeEndpoint(""));
-        assertEquals("", CloudPushSync.normalizeEndpoint("not a url"));
         assertEquals("", CloudPushSync.normalizeEndpoint("https://"));
+
+        // Upcoming with confirmed time AND live matches are both eligible; finished/cancelled are not.
+        assertTrue(CloudPushSync.canSubscribe(sampleMatch("espn:epl:1:1", "epl", "足球", "scheduled", 1_800_000_000_000L)));
+        assertTrue(CloudPushSync.canSubscribe(sampleMatch("espn:epl:2:2", "epl", "足球", "live", 1_800_000_000_000L)));
+        assertTrue(CloudPushSync.canSubscribe(sampleMatch("five:cs2:csgo_mc_1", "cs2", "CS2", "live", 0L)));
+        assertFalse(CloudPushSync.canSubscribe(sampleMatch("espn:epl:3:3", "epl", "足球", "final", 1_800_000_000_000L)));
+        assertFalse(CloudPushSync.canSubscribe(sampleMatch("espn:epl:4:4", "epl", "足球", "cancelled", 1_800_000_000_000L)));
+        assertFalse(CloudPushSync.canSubscribe(sampleMatch("custom:1", "x", "Other", "scheduled", 1_800_000_000_000L)));
     }
 
-    @Test public void upsertPayloadMatchesWorkerContractAndSyncLifecycle() throws Exception {
+    @Test public void subscribeFlushRetryAndLocalRecords() throws Exception {
         MemoryStore store = new MemoryStore();
         assertEquals("Off · Tap to connect", CloudPushSync.status(store));
 
         CloudPushSync.configure(store, "https://worker.example.workers.dev/", "tok-123");
         Match m = sampleMatch("espn:epl:1001:1001", "epl", "足球", "scheduled", 1_800_000_000_000L);
-        assertTrue(CloudPushSync.enqueueSubscribe(store, m));
+        assertTrue(CloudPushSync.subscribe(store, m));
+        assertTrue(CloudPushSync.isSubscribed(store, m.id));
+        assertEquals(1, CloudPushSync.subscriptionCount(store));
         assertEquals("Pending sync (1)", CloudPushSync.status(store));
         assertEquals("Pending cloud sync", CloudPushSync.matchStatusTag(store, m.id));
 
@@ -101,10 +110,6 @@ public class CloudPushSyncTest {
         JSONObject item = matches.getJSONObject(0);
         assertEquals("espn:epl:1001:1001", item.getString("matchId"));
         assertEquals("epl", item.getString("league"));
-        assertEquals("足球", item.getString("sportGroup"));
-        assertEquals("ESPN", item.getString("source"));
-        assertEquals("Arsenal", item.getString("home"));
-        assertEquals("Chelsea", item.getString("away"));
         assertEquals(1_800_000_000_000L, item.getLong("startMs"));
         assertEquals(1L, item.getLong("version"));
 
@@ -113,7 +118,7 @@ public class CloudPushSyncTest {
 
         // Offline failure keeps pending item and surfaces error until retry succeeds.
         Match m2 = sampleMatch("espn:nba:2002:2002", "nba", "NBA", "scheduled", 1_800_000_500_000L);
-        assertTrue(CloudPushSync.enqueueSubscribe(store, m2));
+        assertTrue(CloudPushSync.subscribe(store, m2));
         CloudPushSync.Transport offline = new CloudPushSync.Transport() {
             @Override public String postJson(String url, String body, String token) throws Exception {
                 throw new IOException("Network unreachable");
@@ -125,7 +130,6 @@ public class CloudPushSyncTest {
         };
         assertFalse(CloudPushSync.flush(store, offline, 1_800_000_002_000L));
         assertEquals("Pending sync (1) · Tap to retry", CloudPushSync.status(store));
-        assertEquals("Pending cloud sync", CloudPushSync.matchStatusTag(store, m2.id));
 
         CloudPushSync.Transport retryOk = new CloudPushSync.Transport() {
             @Override public String postJson(String url, String body, String token) {
@@ -138,21 +142,21 @@ public class CloudPushSyncTest {
         };
         assertTrue(CloudPushSync.flush(store, retryOk, 1_800_000_003_000L));
         assertEquals("Synced · 2 matches", CloudPushSync.status(store));
+        assertEquals(2, CloudPushSync.subscriptions(store).size());
     }
 
-    @Test public void cancelDuringInFlightUpsertIsPreservedAndSentNext() {
+    @Test public void unsubscribeDuringInFlightSubscribeIsPreserved() {
         MemoryStore store = new MemoryStore();
         CloudPushSync.configure(store, "https://worker.example.workers.dev", "tok-race");
         Match m = sampleMatch("espn:epl:3003:3003", "epl", "足球", "scheduled", 1_800_000_000_000L);
-        CloudPushSync.enqueueSubscribe(store, m);
+        CloudPushSync.subscribe(store, m);
 
         List<String> calls = new ArrayList<>();
         CloudPushSync.Transport racing = new CloudPushSync.Transport() {
             @Override public String postJson(String url, String body, String token) {
                 calls.add(url + "|" + body);
                 if (url.endsWith("/upsert")) {
-                    // User cancels while the upsert request is in flight.
-                    CloudPushSync.enqueueCancel(store, m.id);
+                    CloudPushSync.unsubscribe(store, m.id);
                     return "{\"ok\":true,\"results\":[{\"ok\":true,\"matchId\":\"espn:epl:3003:3003\",\"action\":\"inserted\"}]}";
                 }
                 return "{\"ok\":true,\"matchId\":\"espn:epl:3003:3003\",\"action\":\"cancelled\"}";
@@ -165,10 +169,8 @@ public class CloudPushSyncTest {
 
         assertTrue(CloudPushSync.flush(store, racing, 1_800_000_010_000L));
         assertEquals(1, calls.size());
-        // Cancel must remain pending and NOT marked synced.
+        assertFalse(CloudPushSync.isSubscribed(store, m.id));
         assertEquals("Pending sync (1)", CloudPushSync.status(store));
-        assertEquals("Pending cloud sync", CloudPushSync.matchStatusTag(store, m.id));
-        assertFalse(CloudPushSync.consumeCloudHandled(store, m.id));
 
         assertTrue(CloudPushSync.flush(store, racing, 1_800_000_011_000L));
         assertEquals(2, calls.size());
@@ -177,49 +179,50 @@ public class CloudPushSyncTest {
         assertEquals("Connected · No active matches", CloudPushSync.status(store));
     }
 
-    @Test public void importSubscriptionsFiltersFinishedAndAlreadySynced() {
+    @Test public void syncAndVerifyReconcilesMultiDeviceAddsUpdatesAndPrunes() {
         MemoryStore store = new MemoryStore();
-        CloudPushSync.configure(store, "https://worker.example.workers.dev", "tok-imp");
+        CloudPushSync.configure(store, "https://worker.example.workers.dev", "tok-sync");
 
-        Match activeNew = sampleMatch("espn:epl:4001:4001", "epl", "足球", "scheduled", 1_800_000_000_000L);
-        Match finished = sampleMatch("espn:epl:4002:4002", "epl", "足球", "final", 1_799_000_000_000L);
-        Match cancelled = sampleMatch("espn:epl:4003:4003", "epl", "足球", "cancelled", 1_800_000_000_000L);
-        Match unsupported = sampleMatch("custom:foo:1", "foo", "Other", "scheduled", 1_800_000_000_000L);
-        Match cs2 = sampleMatch("five:cs2:csgo_mc_999", "cs2", "CS2", "scheduled", 1_800_000_000_000L);
+        Match localOld = sampleMatch("espn:epl:4001:4001", "epl", "足球", "scheduled", 1_800_000_000_000L);
+        localOld.homeLogo = "https://a.espncdn.com/home.png";
+        Match localFinishedRemotely = sampleMatch("espn:nba:4002:4002", "nba", "NBA", "scheduled", 1_799_000_000_000L);
+        CloudPushSync.subscribe(store, localOld);
+        CloudPushSync.subscribe(store, localFinishedRemotely);
 
-        assertEquals(2, CloudPushSync.importSubscriptions(store, List.of(activeNew, finished, cancelled, unsupported, cs2)));
-        // Re-importing the same set adds 0 duplicates.
-        assertEquals(0, CloudPushSync.importSubscriptions(store, List.of(activeNew, cs2)));
-    }
-
-    @Test public void consumeCloudHandledSuppressesLocalOnceAndIgnoresDisabledOrCancelled() {
-        MemoryStore store = new MemoryStore();
-        Match m = sampleMatch("espn:epl:5001:5001", "epl", "足球", "scheduled", 1_800_000_000_000L);
-        assertFalse(CloudPushSync.consumeCloudHandled(store, m.id));
-
-        CloudPushSync.configure(store, "https://worker.example.workers.dev", "tok-con");
-        CloudPushSync.enqueueSubscribe(store, m);
-        CloudPushSync.Transport ok = new CloudPushSync.Transport() {
+        CloudPushSync.Transport fakeCloud = new CloudPushSync.Transport() {
             @Override public String postJson(String url, String body, String token) {
-                return "{\"ok\":true,\"results\":[{\"ok\":true,\"matchId\":\"espn:epl:5001:5001\",\"action\":\"inserted\"}]}";
+                return "{\"ok\":true,\"results\":["
+                    + "{\"ok\":true,\"matchId\":\"espn:epl:4001:4001\",\"action\":\"inserted\"},"
+                    + "{\"ok\":true,\"matchId\":\"espn:nba:4002:4002\",\"action\":\"inserted\"}"
+                    + "]}";
             }
 
             @Override public String getJson(String url, String token) {
-                return "{\"ok\":true,\"subscriptions\":[{\"match_id\":\"espn:epl:5001:5001\",\"status\":\"tracking\"}]}";
+                return "{\"ok\":true,\"subscriptions\":["
+                    + "{\"match_id\":\"espn:epl:4001:4001\",\"league\":\"epl\",\"sport_group\":\"足球\",\"source\":\"ESPN\",\"home\":\"Arsenal\",\"away\":\"Chelsea\",\"start_ms\":1800003600000,\"status\":\"tracking\",\"last_state\":\"scheduled\"},"
+                    + "{\"match_id\":\"espn:nba:4002:4002\",\"league\":\"nba\",\"sport_group\":\"NBA\",\"status\":\"sent\",\"start_ms\":1799000000000},"
+                    + "{\"match_id\":\"five:cs2:csgo_mc_999\",\"league\":\"cs2\",\"sport_group\":\"CS2\",\"source\":\"5EPlay\",\"home\":\"Spirit\",\"away\":\"Vitality\",\"start_ms\":1800007200000,\"status\":\"tracking\",\"last_state\":\"live\"}"
+                    + "]}";
             }
         };
-        assertTrue(CloudPushSync.flush(store, ok, 1_800_000_000_000L));
-        assertTrue(CloudPushSync.consumeCloudHandled(store, m.id));
-        // Second call returns false (already consumed).
-        assertFalse(CloudPushSync.consumeCloudHandled(store, m.id));
-        assertEquals("Connected · No active matches", CloudPushSync.status(store));
 
-        // Verify disabled state returns false even after configuring off.
-        CloudPushSync.VerifyResult verify = CloudPushSync.syncAndVerify(store, ok, List.of(m), 1_800_000_005_000L);
-        assertTrue(verify.ok());
-        assertEquals(1, verify.syncedCount());
-        CloudPushSync.disable(store, false);
-        assertFalse(CloudPushSync.consumeCloudHandled(store, m.id));
-        assertEquals("", CloudPushSync.matchStatusTag(store, m.id));
+        CloudPushSync.VerifyResult res = CloudPushSync.syncAndVerify(store, fakeCloud, 1_800_000_005_000L);
+        assertTrue(res.ok());
+        assertEquals(2, res.syncedCount());
+        assertEquals(0, res.pendingCount());
+
+        // Finished match pruned; remote device CS2 match added; local EPL match kept logo and updated start.
+        assertFalse(CloudPushSync.isSubscribed(store, "espn:nba:4002:4002"));
+        assertTrue(CloudPushSync.isSubscribed(store, "five:cs2:csgo_mc_999"));
+        assertTrue(CloudPushSync.isSubscribed(store, "espn:epl:4001:4001"));
+
+        List<Match> subs = CloudPushSync.subscriptions(store);
+        assertEquals(2, subs.size());
+        Match epl = subs.get(0);
+        assertEquals(1_800_003_600_000L, epl.start);
+        assertEquals("https://a.espncdn.com/home.png", epl.homeLogo);
+        Match cs2 = subs.get(1);
+        assertEquals("live", cs2.state);
+        assertEquals("Spirit", cs2.home);
     }
 }

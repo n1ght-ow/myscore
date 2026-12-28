@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.Looper;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -21,7 +22,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Optional personal cloud result push backed by the user's Cloudflare Worker + D1 endpoint.
+ * Pure cloud subscription store and sync engine backed by the user's Cloudflare Worker + D1.
+ * All pre-match, in-play milestone, CS2 live-start, and final-score alerts run in the cloud.
  * Never embeds any endpoint URL or secret in the APK; credentials live in MODE_PRIVATE storage.
  */
 final class CloudPushSync {
@@ -32,11 +34,14 @@ final class CloudPushSync {
     private static final String KEY_VERSION = "version";
     private static final String KEY_PENDING = "pending";
     private static final String KEY_SYNCED = "synced";
+    private static final String KEY_RECORDS = "records";
     private static final String KEY_LAST_SYNC_AT = "last_sync_at";
     private static final String KEY_LAST_ERROR = "last_error";
+    private static final long PULL_COOLDOWN_MS = 20_000L;
 
     private static final Object LOCK = new Object();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static volatile long lastPullAtMs;
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "myscore-cloud-push");
         t.setDaemon(true);
@@ -126,9 +131,15 @@ final class CloudPushSync {
         return id != null && (id.startsWith("espn:") || id.startsWith("five:cs2:"));
     }
 
+    /** Cloud alerts support both upcoming (confirmed kickoff) and live matches. */
+    static boolean canSubscribe(Match match) {
+        if (match == null || !supportsMatchId(match.id)) return false;
+        if (match.finalised() || match.cancelled()) return false;
+        return match.live() || (match.scheduled() && match.timeConfirmed && match.start > 0);
+    }
+
     static boolean isEnabled(Context context) {
-        if (context == null) return false;
-        return isEnabled(prefsStore(context));
+        return context != null && isEnabled(prefsStore(context));
     }
 
     static boolean isEnabled(Store store) {
@@ -143,6 +154,10 @@ final class CloudPushSync {
 
     static String token(Context context) {
         return context == null ? "" : prefsStore(context).getString(KEY_TOKEN, "");
+    }
+
+    static boolean hasCredentials(Context context) {
+        return !endpoint(context).isBlank() && !token(context).isBlank();
     }
 
     static void configure(Context context, String rawEndpoint, String rawToken) {
@@ -172,53 +187,124 @@ final class CloudPushSync {
     static void disable(Store store, boolean clearCredentials) {
         synchronized (LOCK) {
             store.put(KEY_ENABLED, false);
-            store.remove(KEY_PENDING, KEY_SYNCED, KEY_LAST_ERROR);
+            store.remove(KEY_PENDING, KEY_SYNCED, KEY_RECORDS, KEY_LAST_ERROR);
             if (clearCredentials) {
                 store.remove(KEY_ENDPOINT, KEY_TOKEN);
             }
         }
     }
 
-    static void enqueueSubscribe(Context context, Match match) {
-        if (context == null || match == null) return;
-        Store store = prefsStore(context);
-        if (!enqueueSubscribe(store, match)) return;
-        flushAsync(context);
+    static boolean isSubscribed(Context context, String matchId) {
+        if (context == null || matchId == null || matchId.isEmpty()) return false;
+        return isSubscribed(prefsStore(context), matchId);
     }
 
-    static boolean enqueueSubscribe(Store store, Match match) {
-        if (match == null || !supportsMatchId(match.id)) return false;
+    static boolean isSubscribed(Store store, String matchId) {
+        if (matchId == null || matchId.isEmpty()) return false;
+        synchronized (LOCK) {
+            return isEnabled(store) && readObject(store, KEY_RECORDS).has(matchId);
+        }
+    }
+
+    static Set<String> subscribedIds(Context context) {
+        if (context == null) return new HashSet<>();
+        return subscribedIds(prefsStore(context));
+    }
+
+    static Set<String> subscribedIds(Store store) {
+        Set<String> ids = new HashSet<>();
+        synchronized (LOCK) {
+            if (!isEnabled(store)) return ids;
+            JSONObject records = readObject(store, KEY_RECORDS);
+            Iterator<String> keys = records.keys();
+            while (keys.hasNext()) {
+                String id = keys.next();
+                if (!id.isEmpty()) ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    static int subscriptionCount(Context context) {
+        if (context == null) return 0;
+        return subscriptionCount(prefsStore(context));
+    }
+
+    static int subscriptionCount(Store store) {
+        synchronized (LOCK) {
+            if (!isEnabled(store)) return 0;
+            return readObject(store, KEY_RECORDS).length();
+        }
+    }
+
+    static List<Match> subscriptions(Context context) {
+        if (context == null) return new ArrayList<>();
+        return subscriptions(prefsStore(context));
+    }
+
+    static List<Match> subscriptions(Store store) {
+        List<Match> list = new ArrayList<>();
+        synchronized (LOCK) {
+            if (!isEnabled(store)) return list;
+            JSONObject records = readObject(store, KEY_RECORDS);
+            Iterator<String> keys = records.keys();
+            while (keys.hasNext()) {
+                JSONObject obj = records.optJSONObject(keys.next());
+                if (obj == null) continue;
+                try {
+                    list.add(Match.fromJson(obj));
+                } catch (Exception ignored) {}
+            }
+        }
+        list.sort(Comparator.comparingLong((Match m) -> m.start == 0 ? Long.MAX_VALUE : m.start).thenComparing(m -> m.id));
+        return list;
+    }
+
+    static boolean subscribe(Context context, Match match) {
+        if (context == null || match == null) return false;
+        if (!subscribe(prefsStore(context), match)) return false;
+        flushAsync(context);
+        return true;
+    }
+
+    static boolean subscribe(Store store, Match match) {
+        if (!canSubscribe(match)) return false;
         synchronized (LOCK) {
             if (!isEnabled(store)) return false;
             long version = nextVersion(store);
             JSONObject pending = readObject(store, KEY_PENDING);
+            JSONObject records = readObject(store, KEY_RECORDS);
             JSONObject entry = new JSONObject();
             try {
                 entry.put("op", "upsert");
                 entry.put("version", version);
                 entry.put("match", compactMatch(match, version));
                 pending.put(match.id, entry);
+                records.put(match.id, match.json());
             } catch (Exception e) {
                 return false;
             }
             store.put(KEY_PENDING, pending.toString());
+            store.put(KEY_RECORDS, records.toString());
             return true;
         }
     }
 
-    static void enqueueCancel(Context context, String matchId) {
-        if (context == null) return;
-        Store store = prefsStore(context);
-        if (!enqueueCancel(store, matchId)) return;
+    static boolean unsubscribe(Context context, String matchId) {
+        if (context == null) return false;
+        if (!unsubscribe(prefsStore(context), matchId)) return false;
         flushAsync(context);
+        return true;
     }
 
-    static boolean enqueueCancel(Store store, String matchId) {
+    static boolean unsubscribe(Store store, String matchId) {
         if (!supportsMatchId(matchId)) return false;
         synchronized (LOCK) {
             if (!isEnabled(store)) return false;
             long version = nextVersion(store);
             JSONObject pending = readObject(store, KEY_PENDING);
+            JSONObject records = readObject(store, KEY_RECORDS);
+            Set<String> synced = readSet(store, KEY_SYNCED);
             JSONObject entry = new JSONObject();
             try {
                 entry.put("op", "cancel");
@@ -227,45 +313,13 @@ final class CloudPushSync {
             } catch (Exception e) {
                 return false;
             }
-            Set<String> synced = readSet(store, KEY_SYNCED);
+            records.remove(matchId);
             synced.remove(matchId);
             store.put(KEY_PENDING, pending.toString());
+            store.put(KEY_RECORDS, records.toString());
             writeSet(store, KEY_SYNCED, synced);
             return true;
         }
-    }
-
-    static int importSubscriptions(Context context, List<Match> matches) {
-        if (context == null || matches == null || matches.isEmpty()) return 0;
-        return importSubscriptions(prefsStore(context), matches);
-    }
-
-    static int importSubscriptions(Store store, List<Match> matches) {
-        if (matches == null || matches.isEmpty()) return 0;
-        int added = 0;
-        synchronized (LOCK) {
-            if (!isEnabled(store)) return 0;
-            JSONObject pending = readObject(store, KEY_PENDING);
-            Set<String> synced = readSet(store, KEY_SYNCED);
-            for (Match match : matches) {
-                if (match == null || !supportsMatchId(match.id)) continue;
-                if (match.finalised() || match.cancelled()) continue;
-                if (synced.contains(match.id) || pending.has(match.id)) continue;
-                long version = nextVersion(store);
-                try {
-                    JSONObject entry = new JSONObject();
-                    entry.put("op", "upsert");
-                    entry.put("version", version);
-                    entry.put("match", compactMatch(match, version));
-                    pending.put(match.id, entry);
-                    added++;
-                } catch (Exception ignored) {}
-            }
-            if (added > 0) {
-                store.put(KEY_PENDING, pending.toString());
-            }
-        }
-        return added;
     }
 
     static void flushAsync(Context context) {
@@ -274,6 +328,28 @@ final class CloudPushSync {
         Store store = prefsStore(app);
         if (!isEnabled(store)) return;
         WORKER.execute(() -> flush(store, HTTP_TRANSPORT, System.currentTimeMillis()));
+    }
+
+    static void pullIfStaleAsync(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        Store store = prefsStore(app);
+        if (!isEnabled(store)) return;
+        long now = System.currentTimeMillis();
+        if (now - lastPullAtMs >= 0 && now - lastPullAtMs < PULL_COOLDOWN_MS) return;
+        lastPullAtMs = now;
+        WORKER.execute(() -> syncAndVerify(store, HTTP_TRANSPORT, System.currentTimeMillis()));
+    }
+
+    static void syncWithCloudAsync(Context context, Consumer<VerifyResult> onDone) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        Store store = prefsStore(app);
+        lastPullAtMs = System.currentTimeMillis();
+        WORKER.execute(() -> {
+            VerifyResult result = syncAndVerify(store, HTTP_TRANSPORT, System.currentTimeMillis());
+            if (onDone != null) MAIN.post(() -> onDone.accept(result));
+        });
     }
 
     static boolean flush(Store store, Transport transport, long nowMs) {
@@ -388,21 +464,10 @@ final class CloudPushSync {
         }
     }
 
-    static void syncAndVerifyAsync(Context context, List<Match> existingSubs, Consumer<VerifyResult> onDone) {
-        if (context == null) return;
-        Context app = context.getApplicationContext();
-        Store store = prefsStore(app);
-        WORKER.execute(() -> {
-            VerifyResult result = syncAndVerify(store, HTTP_TRANSPORT, existingSubs, System.currentTimeMillis());
-            if (onDone != null) MAIN.post(() -> onDone.accept(result));
-        });
-    }
-
-    static VerifyResult syncAndVerify(Store store, Transport transport, List<Match> existingSubs, long nowMs) {
+    static VerifyResult syncAndVerify(Store store, Transport transport, long nowMs) {
         if (!isEnabled(store)) {
-            return new VerifyResult(false, 0, 0, "Cloud result push is turned off");
+            return new VerifyResult(false, 0, 0, "Cloud alerts are turned off");
         }
-        int imported = importSubscriptions(store, existingSubs);
         boolean flushed = flush(store, transport, nowMs);
         String baseUrl;
         String authToken;
@@ -416,7 +481,7 @@ final class CloudPushSync {
             if (!response.optBoolean("ok", false)) {
                 throw new IllegalStateException(response.optString("error", "Verification failed"));
             }
-            Set<String> remoteTracking = new HashSet<>();
+            Map<String, JSONObject> remoteTracking = new LinkedHashMap<>();
             JSONArray subs = response.optJSONArray("subscriptions");
             if (subs != null) {
                 for (int i = 0; i < subs.length(); i++) {
@@ -424,7 +489,7 @@ final class CloudPushSync {
                     if (row == null) continue;
                     if ("tracking".equals(row.optString("status", ""))) {
                         String id = row.optString("match_id", "");
-                        if (!id.isEmpty()) remoteTracking.add(id);
+                        if (!id.isEmpty()) remoteTracking.put(id, row);
                     }
                 }
             }
@@ -432,26 +497,49 @@ final class CloudPushSync {
             int pendingCount;
             synchronized (LOCK) {
                 JSONObject pending = readObject(store, KEY_PENDING);
-                // Do not show a match as synced if a local cancel is still waiting to flush.
-                for (Iterator<String> it = remoteTracking.iterator(); it.hasNext(); ) {
-                    String id = it.next();
-                    JSONObject entry = pending.optJSONObject(id);
-                    if (entry != null && "cancel".equals(entry.optString("op"))) {
-                        it.remove();
+                JSONObject records = readObject(store, KEY_RECORDS);
+                JSONObject nextRecords = new JSONObject();
+                Set<String> nextSynced = new HashSet<>();
+
+                for (Map.Entry<String, JSONObject> entry : remoteTracking.entrySet()) {
+                    String id = entry.getKey();
+                    JSONObject pendingOp = pending.optJSONObject(id);
+                    if (pendingOp != null && "cancel".equals(pendingOp.optString("op"))) {
+                        continue;
+                    }
+                    nextSynced.add(id);
+                    JSONObject merged = mergeRecord(records.optJSONObject(id), entry.getValue());
+                    if (merged != null) {
+                        try { nextRecords.put(id, merged); } catch (Exception ignored) {}
                     }
                 }
-                writeSet(store, KEY_SYNCED, remoteTracking);
+
+                // Preserve any local pending upserts so the UI stays optimistic while offline.
+                Iterator<String> pendingKeys = pending.keys();
+                while (pendingKeys.hasNext()) {
+                    String id = pendingKeys.next();
+                    JSONObject op = pending.optJSONObject(id);
+                    if (op == null || !"upsert".equals(op.optString("op"))) continue;
+                    if (nextRecords.has(id)) continue;
+                    JSONObject existingLocal = records.optJSONObject(id);
+                    if (existingLocal != null) {
+                        try { nextRecords.put(id, existingLocal); } catch (Exception ignored) {}
+                    }
+                }
+
+                store.put(KEY_RECORDS, nextRecords.toString());
+                writeSet(store, KEY_SYNCED, nextSynced);
                 store.put(KEY_LAST_SYNC_AT, nowMs);
                 if (flushed) store.remove(KEY_LAST_ERROR);
-                syncedCount = remoteTracking.size();
+                syncedCount = nextSynced.size();
                 pendingCount = pending.length();
             }
             if (!flushed) {
                 return new VerifyResult(false, syncedCount, pendingCount, "Connected, but " + pendingCount + " change(s) are still pending sync");
             }
-            String msg = imported > 0
-                ? "Synced " + syncedCount + " active match(es) (" + imported + " imported)"
-                : "Connected · " + syncedCount + " active match(es) synced";
+            String msg = syncedCount == 0
+                ? "Connected · No active matches"
+                : "Synced · " + syncedCount + (syncedCount == 1 ? " match" : " matches");
             return new VerifyResult(true, syncedCount, pendingCount, msg);
         } catch (Exception e) {
             String err = readableError(e);
@@ -462,29 +550,40 @@ final class CloudPushSync {
         }
     }
 
-    /** Returns true once for a match handled by the cloud worker, suppressing duplicate local notification. */
-    static boolean consumeCloudHandled(Context context, String matchId) {
-        if (context == null) return false;
-        return consumeCloudHandled(prefsStore(context), matchId);
-    }
-
-    static boolean consumeCloudHandled(Store store, String matchId) {
-        if (matchId == null || matchId.isEmpty()) return false;
-        synchronized (LOCK) {
-            if (!isEnabled(store)) return false;
-            JSONObject pending = readObject(store, KEY_PENDING);
-            JSONObject entry = pending.optJSONObject(matchId);
-            if (entry != null && "cancel".equals(entry.optString("op"))) return false;
-            Set<String> synced = readSet(store, KEY_SYNCED);
-            if (!synced.remove(matchId)) return false;
-            writeSet(store, KEY_SYNCED, synced);
-            return true;
+    private static JSONObject mergeRecord(JSONObject localJson, JSONObject remoteRow) {
+        try {
+            long remoteStart = remoteRow.optLong("start_ms", 0L);
+            String remoteState = remoteRow.optString("last_state", "");
+            if (localJson != null) {
+                Match local = Match.fromJson(localJson);
+                if (remoteStart > 0 && remoteStart != local.start) {
+                    local.start = remoteStart;
+                    local.timeConfirmed = true;
+                }
+                if ("live".equals(remoteState)) local.state = "live";
+                return local.json();
+            }
+            Match m = new Match();
+            m.id = remoteRow.optString("match_id", "");
+            m.league = remoteRow.optString("league", "");
+            m.group = remoteRow.optString("sport_group", "");
+            m.source = remoteRow.optString("source", "");
+            m.title = remoteRow.optString("title", "");
+            m.home = remoteRow.optString("home", "");
+            m.away = remoteRow.optString("away", "");
+            m.event = remoteRow.optString("event_name", "");
+            m.start = remoteStart;
+            m.timeConfirmed = remoteStart > 0;
+            m.state = "live".equals(remoteState) ? "live" : "scheduled";
+            m.status = Rules.stateLabel(m.state);
+            return m.json();
+        } catch (Exception e) {
+            return localJson;
         }
     }
 
     static String status(Context context) {
-        if (context == null) return "Off · Tap to connect";
-        return status(prefsStore(context));
+        return context == null ? "Off · Tap to connect" : status(prefsStore(context));
     }
 
     static String status(Store store) {

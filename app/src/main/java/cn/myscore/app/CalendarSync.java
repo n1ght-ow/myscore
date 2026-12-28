@@ -214,6 +214,7 @@ public final class CalendarSync {
                 ensureAlarm(eventId,target,owns&&existing.hasAlarm());
                 links.edit().putString("record:"+m.id,m.json().toString()).putString("fingerprint:"+m.id,fingerprint(m,target)).apply();
                 requestCloud(target);
+                CloudPushSync.enqueueSubscribe(context,m);
             } catch(Exception e) {
                 result.failed++;result.error=readable(e);
                 android.util.Log.w("MyScore","Calendar subscribe failed: "+e.getClass().getSimpleName());
@@ -245,7 +246,9 @@ public final class CalendarSync {
                 Set<Long> calendars=new HashSet<>();
                 for(Map.Entry<Long,Long> event:events.entrySet())if(context.getContentResolver().delete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI,event.getKey()),null,null)>0)calendars.add(event.getValue());
                 for(long calendar:calendars)requestCloud(calendar);
-                removeLink(id);result.cancelled++;
+                removeLink(id);
+                CloudPushSync.enqueueCancel(context,id);
+                result.cancelled++;
             } catch(RuntimeException e) {result.failed++;result.error=readable(e);}
         }
         return result;
@@ -298,7 +301,7 @@ public final class CalendarSync {
                 // Local-only known updates perform no network I/O; apply immediately under LOCK
                 // using the snapshot we already read instead of re-querying every event.
                 List<Match> newlyCompleted=applyResolved(pending,resolveKnownOnly(pending,byId,result),knownEvents,initialRecovery.verifiedAlarms(),now,result,false,false);
-                for(Match done:newlyCompleted)ResultNotify.notifyFinished(context,done);
+                for(Match done:newlyCompleted)if(!CloudPushSync.consumeCloudHandled(context,done.id))ResultNotify.notifyFinished(context,done);
                 return result;
             }
         }
@@ -347,7 +350,7 @@ public final class CalendarSync {
             }
             newlyCompleted=applyResolved(pending,resolved,currentEvents,initialRecovery.verifiedAlarms(),now,result,true,interrupted);
         }
-        for(Match done:newlyCompleted)ResultNotify.notifyFinished(context,done);
+        for(Match done:newlyCompleted)if(!CloudPushSync.consumeCloudHandled(context,done.id))ResultNotify.notifyFinished(context,done);
         return result;
     }
     private Map<String,Match> resolveKnownOnly(List<Subscription> pending,Map<String,Match> byId,Result result) {

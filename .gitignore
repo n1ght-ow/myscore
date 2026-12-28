@@ -17,3 +17,9 @@ local.properties
 .codex-remote-attachments/
 detail-probes/
 artifacts/
+
+# Cloudflare Worker 本地产物与密钥
+cloud-worker/.wrangler/
+cloud-worker/.dev.vars
+cloud-worker/wrangler.toml
+cloud-worker/node_modules/

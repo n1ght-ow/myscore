@@ -315,7 +315,7 @@ extends Activity {
                 if (completed.failed > 0) {
                     Sheet.message(this, remove ? "Couldn't remove reminder" : "Couldn't save reminder", completed.error);
                 } else {
-                    android.widget.Toast.makeText(this, remove ? "Removed from calendar" : "Saved · 5-min reminder set", android.widget.Toast.LENGTH_SHORT).show();
+                    android.widget.Toast.makeText(this, remove ? "Removed from calendar" : (CloudPushSync.isEnabled(this) ? "Saved · syncing to cloud…" : "Saved · 5-min reminder set"), android.widget.Toast.LENGTH_SHORT).show();
                     if (!remove) ResultNotify.requestIfNeeded(this);
                 }
             });

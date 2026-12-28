@@ -16,6 +16,7 @@ public final class MyScoreApp extends Application {
     @Override public void onCreate() {
         super.onCreate();
         Http.init(this);
+        Http.onNetworkChanged(() -> CloudPushSync.flushAsync(MyScoreApp.this));
         CalendarCloudSync.initialize(this);
         Thread cleanup=new Thread(this::removeLegacyLolData,"myscore-legacy-migration");
         cleanup.setDaemon(true);
@@ -25,7 +26,10 @@ public final class MyScoreApp extends Application {
             private int started;
             private boolean rotating;
             @Override public void onActivityStarted(android.app.Activity activity) {
-                if(started++==0&&!rotating)CalendarCloudSync.opened(MyScoreApp.this);
+                if(started++==0&&!rotating) {
+                    CalendarCloudSync.opened(MyScoreApp.this);
+                    CloudPushSync.flushAsync(MyScoreApp.this);
+                }
                 rotating=false;
             }
             @Override public void onActivityStopped(android.app.Activity activity) {

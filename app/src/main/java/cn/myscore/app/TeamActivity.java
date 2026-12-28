@@ -299,7 +299,7 @@ public final class TeamActivity extends Activity {
                 render();refreshSubscriptionViews();CalendarJob.schedule(this);
                 if(completed.failed>0)Sheet.message(this,remove?"Couldn't remove from calendar":"Couldn't add to calendar",completed.error);
                 else {
-                    android.widget.Toast.makeText(this,remove?"Removed from calendar":"Added to calendar · 5-minute reminder",android.widget.Toast.LENGTH_SHORT).show();
+                    android.widget.Toast.makeText(this,remove?"Removed from calendar":(CloudPushSync.isEnabled(this)?"Saved · syncing to cloud…":"Added to calendar · 5-minute reminder"),android.widget.Toast.LENGTH_SHORT).show();
                     if(!remove)ResultNotify.requestIfNeeded(this);
                 }
             });

@@ -38,6 +38,7 @@ final class Sheet {
     interface PickDate { void onDate(LocalDate date); }
     interface Action { void run(); }
     interface Reorder { void onSave(List<String> order); }
+    interface CloudPushSave { void onSave(String endpoint, String token); }
     static final class Item {
         final String title, detail;
         final boolean selected;
@@ -203,6 +204,87 @@ final class Sheet {
         Dialog dialog = base(activity, ui);
         LinearLayout content = content(activity, ui, dialog, title, message);
         content.addView(actions(activity, ui, dialog, confirmLabel, action, "Cancel"));
+        show(activity, dialog, content);
+    }
+
+    static void cloudPushConfig(Activity activity, String currentEndpoint, String currentToken, CloudPushSave onSave) {
+        Ui ui = ui(activity);
+        Dialog dialog = base(activity, ui);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+        LinearLayout content = content(
+            activity,
+            ui,
+            dialog,
+            "Cloud result push",
+            "Connect your personal Cloudflare Worker URL and sync token. Subscriptions sync only to your own endpoint."
+        );
+
+        TextView urlLabel = ui.text("Worker URL", 13, ui.muted, true);
+        content.addView(urlLabel);
+        ui.gap(content, 6);
+        android.widget.EditText urlInput = new android.widget.EditText(activity);
+        urlInput.setSingleLine(true);
+        urlInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        urlInput.setHint("https://example.workers.dev");
+        urlInput.setText(currentEndpoint == null ? "" : currentEndpoint);
+        urlInput.setTextColor(ui.text);
+        urlInput.setHintTextColor(ui.dim);
+        urlInput.setTextSize(14);
+        urlInput.setMinHeight(ui.dp(48));
+        urlInput.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+        urlInput.setBackground(ui.glassField(Ui.CONTROL_RADIUS));
+        content.addView(urlInput, new LinearLayout.LayoutParams(-1, -2));
+
+        ui.gap(content, 12);
+        TextView tokenLabel = ui.text("Sync token", 13, ui.muted, true);
+        content.addView(tokenLabel);
+        ui.gap(content, 6);
+        android.widget.EditText tokenInput = new android.widget.EditText(activity);
+        tokenInput.setSingleLine(true);
+        tokenInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        tokenInput.setTypeface(urlInput.getTypeface());
+        tokenInput.setHint("Bearer token from your Worker");
+        tokenInput.setText(currentToken == null ? "" : currentToken);
+        tokenInput.setTextColor(ui.text);
+        tokenInput.setHintTextColor(ui.dim);
+        tokenInput.setTextSize(14);
+        tokenInput.setMinHeight(ui.dp(48));
+        tokenInput.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+        tokenInput.setBackground(ui.glassField(Ui.CONTROL_RADIUS));
+        content.addView(tokenInput, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView errorView = ui.text("", 12, ui.error, false);
+        errorView.setPadding(ui.dp(2), ui.dp(8), ui.dp(2), 0);
+        errorView.setVisibility(View.GONE);
+        content.addView(errorView);
+
+        LinearLayout row = ui.row();
+        row.setPadding(0, ui.dp(16), 0, 0);
+        TextView cancel = ui.button("Cancel", false, dialog::dismiss);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, -2, 1);
+        cp.setMarginEnd(ui.dp(10));
+        row.addView(cancel, cp);
+        TextView save = ui.button("Save & Sync", true, () -> {
+            String url = CloudPushSync.normalizeEndpoint(urlInput.getText().toString());
+            String token = tokenInput.getText().toString().trim();
+            if (url.isEmpty()) {
+                errorView.setText("Enter a valid https:// Worker URL");
+                errorView.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (token.isEmpty()) {
+                errorView.setText("Enter your sync token");
+                errorView.setVisibility(View.VISIBLE);
+                return;
+            }
+            dialog.dismiss();
+            if (onSave != null) onSave.onSave(url, token);
+        });
+        row.addView(save, new LinearLayout.LayoutParams(0, -2, 1));
+        content.addView(row);
         show(activity, dialog, content);
     }
 

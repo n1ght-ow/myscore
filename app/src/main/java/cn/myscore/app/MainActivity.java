@@ -198,6 +198,7 @@ implements ScoreAdapter.Host {
         this.calendarSync = new CalendarSync((Context)this);
         this.getSharedPreferences("calendar-links", 0).registerOnSharedPreferenceChangeListener(this.calendarListener);
         this.getSharedPreferences(CalendarCloudSync.STORE, 0).registerOnSharedPreferenceChangeListener(this.cloudListener);
+        this.getSharedPreferences(CloudPushSync.STORE, 0).registerOnSharedPreferenceChangeListener(this.cloudListener);
         this.watches = WatchRepository.get(this);
         this.watchLauncher = new WatchLauncher(this, this.watches);
         this.groupMode = this.prefs.getString("feed_group_mode", ScoreFeedOrganizer.GROUP_COMPETITION);
@@ -416,6 +417,7 @@ implements ScoreAdapter.Host {
         if (this.unregisterStandingsBack != null) this.unregisterStandingsBack.run();
         this.getSharedPreferences("calendar-links", 0).unregisterOnSharedPreferenceChangeListener(this.calendarListener);
         this.getSharedPreferences(CalendarCloudSync.STORE, 0).unregisterOnSharedPreferenceChangeListener(this.cloudListener);
+        this.getSharedPreferences(CloudPushSync.STORE, 0).unregisterOnSharedPreferenceChangeListener(this.cloudListener);
         Sheet.dismissAll(this);
         this.handler.removeCallbacksAndMessages(null);
         this.executor.shutdownNow();
@@ -1079,6 +1081,7 @@ implements ScoreAdapter.Host {
         StringBuilder key = new StringBuilder(128);
         key.append(CalendarSync.permitted((Context)this)).append('|');
         key.append(CalendarCloudSync.status(this)).append('|');
+        key.append(CloudPushSync.status(this)).append('|');
         key.append(Http.epoch()).append('|');
         key.append(this.tab).append('|').append(this.calendarBusy).append('|').append(this.calendarName()).append('|').append(this.calendarSync.linkedEvents()).append('|').append(this.prefs.getLong("calendar_checked", 0L)).append('|').append(this.snapshot.failed()).append('|').append(CompetitionOrder.encode(this.competitionOrder));
         for (Repository.Batch batch : this.snapshot.batches) {
@@ -1494,6 +1497,7 @@ implements ScoreAdapter.Host {
         long checked = this.prefs.getLong("calendar_checked", 0L);
         this.settingRow(calendar, "sync-subscriptions", this.calendarBusy ? "Checking…" : "Check subscriptions", checked > 0L ? "Last checked " + MainActivity.formatInstant(checked, "M月d日 HH:mm") : "Sync postponements, cancellations, and final results", () -> this.syncSubscriptions(true));
         this.settingRow(calendar, "calendar-cloud", "Calendar cloud sync", EnglishDisplay.text(CalendarCloudSync.status(this)), this::manageCloudSync);
+        this.settingRow(calendar, "bell", "Cloud result push", CloudPushSync.status(this), this::manageCloudPush);
         this.body.addView((View)calendar);
 
         this.section("Sources & updates");
@@ -1533,10 +1537,10 @@ implements ScoreAdapter.Host {
         this.ui.clickable((View)row, 0, 14);
         row.setFocusable(true);
         int tint = "sources".equals(kind) && this.snapshot.failed() ? this.ui.error
-            : kind.startsWith("calendar") || kind.contains("sub") ? this.ui.primary
+            : kind.startsWith("calendar") || kind.contains("sub") || "bell".equals(kind) ? this.ui.primary
             : "app-update".equals(kind) || "reorder".equals(kind) ? this.ui.info : this.ui.text;
         int fill = "sources".equals(kind) && this.snapshot.failed() ? this.ui.errorSoft
-            : kind.startsWith("calendar") || kind.contains("sub") ? this.ui.primarySoft
+            : kind.startsWith("calendar") || kind.contains("sub") || "bell".equals(kind) ? this.ui.primarySoft
             : "app-update".equals(kind) || "reorder".equals(kind) ? this.ui.infoSoft : this.ui.tonal;
         FrameLayout symbol = this.ui.iconBadge(kind, tint, fill, 36, 18);
         LinearLayout.LayoutParams symbolParams = new LinearLayout.LayoutParams(this.ui.dp(36.0f), this.ui.dp(36.0f));
@@ -1631,6 +1635,86 @@ implements ScoreAdapter.Host {
             this.renderedScores = "";
             this.renderedSettings = "";
             this.render(true);
+        });
+    }
+
+    private void manageCloudPush() {
+        if (this.isFinishing() || this.isDestroyed()) {
+            return;
+        }
+        boolean enabled = CloudPushSync.isEnabled(this);
+        boolean configured = !CloudPushSync.endpoint(this).isBlank() && !CloudPushSync.token(this).isBlank();
+        String lastErr = CloudPushSync.lastError(this);
+        String detail = CloudPushSync.status(this) + (lastErr.isEmpty() ? "" : "\n" + lastErr);
+        List<Sheet.Item> items = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        items.add(new Sheet.Item(
+            configured ? "Configure endpoint & token" : "Connect Cloudflare Worker",
+            configured ? CloudPushSync.endpoint(this) : "Set your Worker URL and sync token",
+            false
+        ));
+        actions.add(() -> Sheet.cloudPushConfig(
+            this,
+            CloudPushSync.endpoint(this),
+            CloudPushSync.token(this),
+            (endpoint, token) -> {
+                CloudPushSync.configure(this, endpoint, token);
+                this.renderedSettings = "";
+                this.render(true);
+                this.runCloudPushSync();
+            }
+        ));
+        if (configured) {
+            items.add(new Sheet.Item(
+                "Sync & import now",
+                "Import active calendar subscriptions and verify connection",
+                false
+            ));
+            actions.add(() -> {
+                if (!enabled) {
+                    CloudPushSync.configure(this, CloudPushSync.endpoint(this), CloudPushSync.token(this));
+                    this.renderedSettings = "";
+                    this.render(true);
+                }
+                this.runCloudPushSync();
+            });
+        }
+        if (enabled) {
+            items.add(new Sheet.Item(
+                "Turn off cloud push",
+                "Keep local calendar reminders only",
+                false
+            ));
+            actions.add(() -> Sheet.confirm(
+                this,
+                "Turn off cloud push",
+                "Stop syncing new subscriptions to your Cloudflare Worker? Saved credentials remain on this device.",
+                "Turn off",
+                () -> {
+                    CloudPushSync.disable(this, false);
+                    this.renderedSettings = "";
+                    this.render(true);
+                    Toast.makeText(this, "Cloud result push turned off", Toast.LENGTH_SHORT).show();
+                }
+            ));
+        }
+        Sheet.choose(this, "Cloud result push", detail, items, -1, index -> actions.get(index).run());
+    }
+
+    private void runCloudPushSync() {
+        List<Match> current = CalendarSync.permitted(this) ? this.calendarSync.subscriptions() : Collections.emptyList();
+        Toast.makeText(this, "Syncing with cloud…", Toast.LENGTH_SHORT).show();
+        CloudPushSync.syncAndVerifyAsync(this, current, result -> {
+            if (this.isDestroyed() || this.isFinishing()) {
+                return;
+            }
+            this.renderedSettings = "";
+            this.render(true);
+            if (result.ok()) {
+                Toast.makeText(this, result.message(), Toast.LENGTH_SHORT).show();
+            } else {
+                Sheet.message(this, "Cloud sync incomplete", result.message());
+            }
         });
     }
 
@@ -1759,7 +1843,7 @@ implements ScoreAdapter.Host {
                 this.render(true);
                 CalendarJob.schedule((Context)this);
                 if (finalResult.inserted + finalResult.updated > 0) {
-                    Toast.makeText((Context)this, (CharSequence)"Added to calendar · 5 min reminder", (int)0).show();
+                    Toast.makeText((Context)this, (CharSequence)(CloudPushSync.isEnabled(this) ? "Added to calendar · Syncing to cloud…" : "Added to calendar · 5 min reminder"), (int)0).show();
                     ResultNotify.requestIfNeeded(this);
                 } else {
                     Sheet.message(this, "Couldn't add to calendar", finalResult.error.isEmpty() ? "Check calendar access and the selected calendar." : EnglishDisplay.text(finalResult.error));
@@ -1820,7 +1904,10 @@ implements ScoreAdapter.Host {
         }
         ArrayList<Sheet.Item> items = new ArrayList<Sheet.Item>();
         for (Match m : list) {
-            items.add(new Sheet.Item(EnglishDisplay.text(m.displayTitle()).toString(), MainActivity.formatInstant(m.start, "M月d日 HH:mm") + " · " + EnglishDisplay.text(MatchLabel.of(m)), false));
+            String cloudTag = CloudPushSync.matchStatusTag(this, m.id);
+            String rowDetail = MainActivity.formatInstant(m.start, "M月d日 HH:mm") + " · " + EnglishDisplay.text(MatchLabel.of(m))
+                + (cloudTag.isEmpty() ? "" : " · " + cloudTag);
+            items.add(new Sheet.Item(EnglishDisplay.text(m.displayTitle()).toString(), rowDetail, false));
         }
         Sheet.choose(this, "Subscribed matches", "Choose a match to unsubscribe. The system calendar reminds you before kickoff and posts the final result.", items, -1, index -> {
             Match m = (Match)list.get(index);

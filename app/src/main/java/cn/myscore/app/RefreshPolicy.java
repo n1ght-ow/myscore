@@ -148,11 +148,6 @@ final class RefreshPolicy {
         }
         return SLOW_POLL;
     }
-    /** Compatibility for callers that only need the current cadence. */
-    static long detail(Match match) {
-        return detail(match,System.currentTimeMillis());
-    }
-
     static boolean freshDetail(Match requested,Match cached,long fetched,long now){
         // A list that reports a changed state/score must not be hidden by a six-hour final cache.
         if(!sameDetailState(requested,cached))return false;

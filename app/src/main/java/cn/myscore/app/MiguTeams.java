@@ -87,10 +87,6 @@ final class MiguTeams {
         return ENGLISH_NAMES.get(team);
     }
 
-    static String chinese(String team) {
-        return team == null ? null : BY_ENGLISH.get(normalize(team));
-    }
-
     /** League-aware lookup for the two short names that exist in both sports. */
     static String chinese(String league, String team) {
         String key = normalize(team);

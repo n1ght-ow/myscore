@@ -18,19 +18,8 @@ final class UpdateTransfer {
     static boolean trustedHost(URL url) {
         return url!=null&&"https".equals(url.getProtocol())&&HOSTS.contains(url.getHost())&&url.getUserInfo()==null&&(url.getPort()==-1||url.getPort()==443);
     }
-    static void download(UpdateRelease release,File partial,Progress progress,BooleanSupplier cancelled)throws Exception {
-        download(release,partial,progress,cancelled,url->Http.openDownload(url,0));
-    }
     static void download(UpdateRelease release,File partial,Progress progress,BooleanSupplier cancelled,Connection connections)throws Exception {
         download(release,partial,progress,cancelled,connections,release.assetUrl.isEmpty()?release.url:release.assetUrl,false);
-    }
-    static void download(UpdateRelease release,File partial,Progress progress,BooleanSupplier cancelled,boolean alternate)throws Exception {
-        String address=alternate||release.assetUrl.isEmpty()?release.url:release.assetUrl;
-        download(release,partial,progress,cancelled,url->Http.openDownload(url,alternate?1:0),address,false);
-    }
-    static void download(UpdateRelease release,File partial,Progress progress,BooleanSupplier cancelled,boolean alternate,boolean keepPartial)throws Exception {
-        String address=alternate||release.assetUrl.isEmpty()?release.url:release.assetUrl;
-        download(release,partial,progress,cancelled,url->Http.openDownload(url,alternate?1:0),address,keepPartial);
     }
     static void downloadAttempt(UpdateRelease release,File partial,Progress progress,BooleanSupplier cancelled,int attempt,boolean keepPartial)throws Exception {
         boolean preferBrowserUrl=(attempt%2==0)||release.assetUrl.isEmpty();

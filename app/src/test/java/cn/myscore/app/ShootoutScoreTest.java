@@ -60,8 +60,8 @@ public class ShootoutScoreTest {
         assertEquals(m.score(),copy.score());assertEquals(m.outcome(true),copy.outcome(true));
         JSONObject old=m.json();old.remove("homeShootout");old.remove("awayShootout");old.remove("scoreDataVersion");
         Match legacy=Match.fromJson(old);assertEquals("2 : 2",legacy.score());assertTrue(legacy.needsScoreRefresh());
-        assertSame(m,Repository.mergeTerminal(List.of(legacy),List.of(m)).get(0));
-        assertSame(m,Repository.mergeTerminal(List.of(m),List.of(legacy)).get(0));
+        assertSame(m,Repository.mergeTerminal(List.of(legacy),List.of(m),false).get(0));
+        assertSame(m,Repository.mergeTerminal(List.of(m),List.of(legacy),false).get(0));
         TeamRepository.Result schedule=new TeamRepository.Result();schedule.fetched=System.currentTimeMillis();schedule.matches.add(legacy);
         assertFalse(TeamRepository.fresh(schedule,System.currentTimeMillis()));
         schedule.matches.clear();schedule.matches.add(m);assertTrue(TeamRepository.fresh(schedule,System.currentTimeMillis()));

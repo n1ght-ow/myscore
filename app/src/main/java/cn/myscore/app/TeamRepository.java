@@ -27,7 +27,6 @@ final class TeamRepository {
         final List<Match> matches=new ArrayList<>();
         long fetched=0;
         String source="", error="";
-        boolean stale() {return fetched>0&&!error.isEmpty();}
     }
     private final Context context;
     TeamRepository(Context c){context=c.getApplicationContext();}
@@ -76,9 +75,6 @@ final class TeamRepository {
     }
 
     Result fetch(Team team,boolean force) {
-        return fetch(team,force,true);
-    }
-    Result fetch(Team team,boolean force,boolean observeCalendar) {
         Result cached=cached(team);
         long now=System.currentTimeMillis();
         if(!force&&fresh(cached,now))return cached;

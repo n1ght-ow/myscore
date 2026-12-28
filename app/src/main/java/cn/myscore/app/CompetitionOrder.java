@@ -53,16 +53,6 @@ final class CompetitionOrder {
         return normalize(order).get(0);
     }
 
-    static List<String> move(List<String> order, int from, int to) {
-        List<String> next = new ArrayList<>(normalize(order));
-        if (from < 0 || from >= next.size() || to < 0 || to >= next.size() || from == to) {
-            return Collections.unmodifiableList(next);
-        }
-        String item = next.remove(from);
-        next.add(to, item);
-        return Collections.unmodifiableList(next);
-    }
-
     static String shortLabel(String id) {
         if (id == null) return "";
         return switch (id) {

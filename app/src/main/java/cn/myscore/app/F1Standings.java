@@ -89,47 +89,6 @@ final class F1Standings {
         }
     }
 
-    static Standings load(Fetcher fetcher) throws Exception {
-        JSONObject drivers = null;
-        JSONObject constructors = null;
-        Exception driversFailure = null;
-        Exception constructorsFailure = null;
-        try {
-            drivers = new JSONObject(fetcher.get(DRIVERS_URL));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw e;
-        } catch (InterruptedIOException e) {
-            if (e instanceof SocketTimeoutException) {
-                driversFailure = e;
-            } else {
-                Thread.currentThread().interrupt();
-                throw e;
-            }
-        } catch (Exception e) {
-            driversFailure = e;
-        }
-        try {
-            constructors = new JSONObject(fetcher.get(CONSTRUCTORS_URL));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw e;
-        } catch (InterruptedIOException e) {
-            if (e instanceof SocketTimeoutException) {
-                constructorsFailure = e;
-            } else {
-                Thread.currentThread().interrupt();
-                throw e;
-            }
-        } catch (Exception e) {
-            constructorsFailure = e;
-        }
-        if (drivers == null && constructors == null) {
-            throw new Exception("F1 积分榜来源不可用", driversFailure != null ? driversFailure : constructorsFailure);
-        }
-        return parse(drivers, constructors);
-    }
-
     static Standings parse(JSONObject drivers, JSONObject constructors) throws Exception {
         String driverSeason = season(drivers);
         String constructorSeason = season(constructors);

@@ -64,11 +64,6 @@ final class LiquidGlass {
      * Decoupled from Android views so it can be deterministically verified by JVM unit tests.
      */
     static final class SpringMath {
-        static final float RIM_WIDTH_DP = 1.22f;
-        static final float GLOW_FACTOR = 0.31f;
-        static final float GLOW_FALL_DP = 2.1f;
-        static final float GLOW_REACH_DP = 7.0f;
-
         // Touch spring constants from glisse press.ts (TOUCH feel)
         static final float PRESS_STIFFNESS = 515.0f;
         static final float PRESS_DAMPING = 27.3f;
@@ -130,37 +125,6 @@ final class LiquidGlass {
                 s.value = s.target;
                 s.velocity = 0f;
             }
-        }
-
-        /**
-         * Glisse rimMap directional facing factor:
-         * 1.0 along top/left/bottom/right edges, sqrt(2) on top-left and bottom-right corners,
-         * 0.0 on top-right and bottom-left corners.
-         */
-        static float rimFacing(float nx, float ny) {
-            return Math.abs(nx + ny);
-        }
-
-        /** Glisse rimMap specular light intensity at inward edge depth (in dp). */
-        static float rimLight(float depthDp, float nx, float ny, float shine) {
-            if (depthDp < 0f || shine <= 0f) return 0f;
-            float facing = rimFacing(nx, ny);
-            float width = RIM_WIDTH_DP * (float) Math.sqrt(Math.max(1.0f, facing));
-            float along = depthDp / width;
-            if (along >= 1.0f) return 0f;
-            float clampedFacing = Math.min(1.0f, facing);
-            return (float) (shine * Math.pow(clampedFacing, 1.5) * (1.0 - Math.pow(along, 1.5)));
-        }
-
-        /** Glisse alongRimMap top/bottom specular light + 7dp inner refraction glow. */
-        static float alongRimGlow(float depthDp, float ny, float shine) {
-            if (depthDp < 0f || depthDp > GLOW_REACH_DP || shine <= 0f) return 0f;
-            float vertical = Math.min(1.0f, Math.abs(ny));
-            float edge = depthDp < RIM_WIDTH_DP
-                ? (float) (1.0 - Math.pow(depthDp / RIM_WIDTH_DP, 1.5))
-                : 0f;
-            float inner = (float) (GLOW_FACTOR * Math.exp(-depthDp / GLOW_FALL_DP));
-            return Math.min(1.0f, shine * vertical * (edge + inner));
         }
 
         /** Tactile press scale for interactive Liquid Glass buttons/pills (bounded so layout never clips). */
@@ -399,7 +363,6 @@ final class LiquidGlass {
         private final int edgeColor;
         private final float rimShine;
         private final RimStyle rimStyle;
-        private final float[] cornerRadiiPx; // 8 values for Canvas Path, 4 unique corners
         private final float tl, tr, br, bl;
 
         private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -437,7 +400,6 @@ final class LiquidGlass {
             this.tr = tr;
             this.br = br;
             this.bl = bl;
-            this.cornerRadiiPx = new float[]{tl, tl, tr, tr, br, br, bl, bl};
 
             fillPaint.setStyle(Paint.Style.FILL);
             fillPaint.setColor(fillColor);
@@ -951,7 +913,6 @@ final class LiquidGlass {
         private boolean dragging = false;
         private float downRawX = 0f;
         private float downLocalX = 0f;
-        private float downLocalY = 0f;
         private float anchorCenterX = 0f;
         private int pressedIndex = -1;
         private float touchLocalX = 0f;
@@ -1326,7 +1287,6 @@ final class LiquidGlass {
                     downRawX = rawX;
                     lastRawX = rawX;
                     downLocalX = localX;
-                    downLocalY = localY;
                     touchLocalX = localX;
                     touchLocalY = localY;
                     pressedIndex = indexAt(localX);

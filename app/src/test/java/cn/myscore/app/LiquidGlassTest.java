@@ -82,43 +82,6 @@ public final class LiquidGlassTest {
     }
 
     @Test
-    public void rimFacingMatchesGlisseDiagonalBezelSymmetry() {
-        float diag = (float) (1.0 / Math.sqrt(2.0));
-        // Top-left (-diag, -diag) and bottom-right (+diag, +diag) face the diagonal specular axis
-        float topLeft = LiquidGlass.SpringMath.rimFacing(-diag, -diag);
-        float bottomRight = LiquidGlass.SpringMath.rimFacing(diag, diag);
-        float topRight = LiquidGlass.SpringMath.rimFacing(diag, -diag);
-        float bottomLeft = LiquidGlass.SpringMath.rimFacing(-diag, diag);
-
-        assertEquals(Math.sqrt(2.0), topLeft, 1e-4);
-        assertEquals(Math.sqrt(2.0), bottomRight, 1e-4);
-        assertEquals(0f, topRight, 1e-4f);
-        assertEquals(0f, bottomLeft, 1e-4f);
-    }
-
-    @Test
-    public void rimLightAndAlongRimGlowObeyPhysicalBounds() {
-        float diag = (float) (1.0 / Math.sqrt(2.0));
-        float atOuterEdge = LiquidGlass.SpringMath.rimLight(0f, -diag, -diag, 0.62f);
-        float deeperIn = LiquidGlass.SpringMath.rimLight(0.8f, -diag, -diag, 0.62f);
-        float beyondBezel = LiquidGlass.SpringMath.rimLight(3.0f, -diag, -diag, 0.62f);
-
-        assertTrue(atOuterEdge > deeperIn);
-        assertTrue(deeperIn > 0f);
-        assertEquals(0f, beyondBezel, 1e-6f);
-        assertTrue(atOuterEdge <= 1f);
-
-        float topEdgeGlow = LiquidGlass.SpringMath.alongRimGlow(0f, -1f, 0.62f);
-        float midEdgeGlow = LiquidGlass.SpringMath.alongRimGlow(2f, -1f, 0.62f);
-        float sideEdgeGlow = LiquidGlass.SpringMath.alongRimGlow(0f, 0f, 0.62f);
-        float pastReach = LiquidGlass.SpringMath.alongRimGlow(7.5f, -1f, 0.62f);
-        assertTrue(topEdgeGlow > midEdgeGlow);
-        assertTrue(midEdgeGlow > 0f);
-        assertEquals(0f, sideEdgeGlow, 1e-6f);
-        assertEquals(0f, pastReach, 1e-6f);
-    }
-
-    @Test
     public void pressScaleStaysWithinGlisseLensBounds() {
         assertEquals(1f, LiquidGlass.SpringMath.pressScale(120f, 44f, 0f), 1e-6f);
         float smallChip = LiquidGlass.SpringMath.pressScale(80f, 40f, 8f);

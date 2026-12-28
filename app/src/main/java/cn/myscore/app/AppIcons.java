@@ -9,48 +9,10 @@ final class AppIcons {
     static Path path(String kind) {
         Path p=new Path();
         switch(kind) {
-            case "external" -> {
-                p.moveTo(13.5f,3.5f);p.lineTo(20.5f,3.5f);p.lineTo(20.5f,10.5f);
-                p.moveTo(20.5f,3.5f);p.lineTo(11.5f,12.5f);
-                p.moveTo(10.5f,4.5f);p.lineTo(6.2f,4.5f);p.quadTo(4f,4.5f,4f,6.7f);
-                p.lineTo(4f,17.3f);p.quadTo(4f,19.5f,6.2f,19.5f);p.lineTo(17.3f,19.5f);p.quadTo(19.5f,19.5f,19.5f,17.3f);p.lineTo(19.5f,13.5f);
-            }
-            case "calendar-target" -> {
-                calendar(p,20.5f);
-                p.moveTo(12f,11.5f);p.lineTo(12f,17.2f);
-                p.moveTo(9.5f,14.8f);p.lineTo(12f,17.2f);p.lineTo(14.5f,14.8f);
-            }
             case "subscriptions" -> {
                 p.moveTo(7.5f,3.5f);p.lineTo(16.5f,3.5f);p.quadTo(18.5f,3.5f,18.5f,5.5f);
                 p.lineTo(18.5f,20.5f);p.lineTo(12f,16.8f);p.lineTo(5.5f,20.5f);p.lineTo(5.5f,5.5f);p.quadTo(5.5f,3.5f,7.5f,3.5f);p.close();
                 p.moveTo(9.3f,9.8f);p.lineTo(11.2f,11.7f);p.lineTo(14.8f,8.1f);
-            }
-            case "sync-subscriptions" -> {
-                p.arcTo(3.8f,3.8f,20.2f,20.2f,-155f,135f,true);
-                p.moveTo(17.4f,7.8f);p.lineTo(19.7f,9.2f);p.lineTo(20.5f,6.6f);
-                p.arcTo(3.8f,3.8f,20.2f,20.2f,25f,135f,true);
-                p.moveTo(6.6f,16.2f);p.lineTo(4.3f,14.8f);p.lineTo(3.5f,17.4f);
-                p.moveTo(9.2f,12.0f);p.lineTo(11.2f,14.0f);p.lineTo(15.0f,10.2f);
-            }
-            case "calendar-open" -> {
-                p.moveTo(11f,20f);p.lineTo(6.5f,20f);p.quadTo(4f,20f,4f,17.5f);p.lineTo(4f,7.5f);p.quadTo(4f,5f,6.5f,5f);
-                p.lineTo(17.5f,5f);p.quadTo(20f,5f,20f,7.5f);p.lineTo(20f,11f);
-                p.moveTo(8.5f,3f);p.lineTo(8.5f,6.5f);p.moveTo(15.5f,3f);p.lineTo(15.5f,6.5f);
-                p.moveTo(4f,9.2f);p.lineTo(20f,9.2f);
-                p.moveTo(13.5f,19.5f);p.lineTo(19.5f,13.5f);p.moveTo(15.2f,13.5f);p.lineTo(19.5f,13.5f);p.lineTo(19.5f,17.8f);
-            }
-            case "calendar-cloud" -> {
-                p.moveTo(7.2f,13.8f);p.lineTo(6.4f,13.8f);
-                p.cubicTo(3.5f,13.8f,3.5f,9.0f,6.8f,8.8f);
-                p.cubicTo(7.4f,4.2f,14.4f,3.8f,16.0f,8.0f);
-                p.cubicTo(20.5f,8.2f,20.5f,13.8f,17.4f,13.8f);
-                p.lineTo(16.8f,13.8f);
-                p.moveTo(9.5f,20f);p.lineTo(9.5f,14.5f);p.moveTo(7.5f,16.5f);p.lineTo(9.5f,14.5f);p.lineTo(11.5f,16.5f);
-                p.moveTo(14.5f,14.5f);p.lineTo(14.5f,20f);p.moveTo(12.5f,18.0f);p.lineTo(14.5f,20f);p.lineTo(16.5f,18.0f);
-            }
-            case "appearance" -> {
-                p.addCircle(12f,12f,8.2f,Path.Direction.CW);
-                p.moveTo(12f,3.8f);p.cubicTo(16.2f,5.6f,16.2f,18.4f,12f,20.2f);
             }
             case "app-update" -> {
                 p.addCircle(12f,12f,8.5f,Path.Direction.CW);
@@ -110,17 +72,6 @@ final class AppIcons {
                 p.moveTo(4f,12.5f);p.lineTo(12f,17f);p.lineTo(20f,12.5f);
                 p.moveTo(4f,16.5f);p.lineTo(12f,21f);p.lineTo(20f,16.5f);
             }
-            case "broadcast" -> {
-                p.addCircle(12f,12f,2.2f,Path.Direction.CW);
-                p.arcTo(6.5f,6.5f,17.5f,17.5f,-45f,90f,true);
-                p.arcTo(6.5f,6.5f,17.5f,17.5f,135f,90f,true);
-                p.arcTo(3.5f,3.5f,20.5f,20.5f,-48f,96f,true);
-                p.arcTo(3.5f,3.5f,20.5f,20.5f,132f,96f,true);
-            }
-            case "arrow-up-right" -> {
-                p.moveTo(7f,17f);p.lineTo(17f,7f);
-                p.moveTo(9f,7f);p.lineTo(17f,7f);p.lineTo(17f,15f);
-            }
             case "bell" -> {
                 p.moveTo(6.5f,16f);p.lineTo(17.5f,16f);
                 p.moveTo(18f,16f);p.lineTo(16.5f,13.5f);p.lineTo(16.5f,10f);
@@ -137,11 +88,5 @@ final class AppIcons {
             default -> {return null;}
         }
         return p;
-    }
-
-    private static void calendar(Path p,float bottom) {
-        p.addRoundRect(4f,5f,20f,bottom,2.5f,2.5f,Path.Direction.CW);
-        p.moveTo(8.5f,3f);p.lineTo(8.5f,6.5f);p.moveTo(15.5f,3f);p.lineTo(15.5f,6.5f);
-        p.moveTo(4f,9.2f);p.lineTo(20f,9.2f);
     }
 }

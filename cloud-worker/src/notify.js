@@ -191,9 +191,6 @@ export function formatMilestoneNotification(sub, match, milestone) {
     `- 开赛时间：${formatBeijingTime(startMs)}`,
     `- 数据来源：${source}`,
   ];
-  if (milestone.detail) {
-    lines.push(`- 详情：${milestone.detail}`);
-  }
   if (Array.isArray(match.results) && match.results.length > 0) {
     lines.push('', '分节 / 局分：', ...match.results.slice(0, 10).map((r) => `- ${r}`));
   }

@@ -34,7 +34,7 @@ final class Cs2Tournament {
     private static final int[][] STANDARD_COUNTS = {{8}, {4, 4}, {2, 4, 2}, {3, 3}, {3}};
 
     record Event(String id, String name, String dates) {}
-    record Stage(String label, String description, List<Group> groups) {}
+    record Stage(String label, List<Group> groups) {}
     record Group(String label, String format, List<Lane> lanes, List<Team> teams) {}
     record Lane(String label, List<Bucket> buckets) {}
     record Bucket(String id, String label, List<Game> games, List<String> next) {}
@@ -168,7 +168,7 @@ final class Cs2Tournament {
                 if (group != null && !group.lanes().isEmpty()) groups.add(group);
             }
             if (!groups.isEmpty() || !text(info, "name").isBlank()) {
-                result.add(new Stage(text(info, "name", "已公布阶段"), text(info, "desc"), groups));
+                result.add(new Stage(text(info, "name", "已公布阶段"), groups));
             }
         }
         return result;
@@ -330,7 +330,7 @@ final class Cs2Tournament {
                 rounds.add(new Bucket("", round.getKey(), round.getValue(), List.of()));
             }
             Group group = new Group("", "schedule", List.of(new Lane("", rounds)), List.of());
-            stages.add(new Stage(stage.getKey(), "来源暂未提供完整签表。", List.of(group)));
+            stages.add(new Stage(stage.getKey(), List.of(group)));
         }
         return stages;
     }

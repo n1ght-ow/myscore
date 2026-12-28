@@ -27,7 +27,7 @@ final class TeamSchedule {
     static final class Result {
         final List<Match> matches=new ArrayList<>();
         long fetched=0;
-        String source="", error="";
+        String source="";
     }
     private TeamSchedule() {}
 

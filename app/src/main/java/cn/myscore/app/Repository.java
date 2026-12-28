@@ -37,24 +37,6 @@ public final class Repository {
             sorted=all;return sorted;
         }
         public boolean failed() {for(Batch b:batches)if(!b.error.isEmpty())return true;return false;}
-        /** A newer exact-match detail can arrive before the next scoreboard poll. */
-        boolean updateMatch(Match next) {
-            for(int b=0;b<batches.size();b++) {
-                Batch current=batches.get(b);
-                if(!current.competition.id.equals(next.league))continue;
-                for(int i=0;i<current.matches.size();i++) {
-                    Match previous=current.matches.get(i);
-                    if(!previous.id.equals(next.id))continue;
-                    if(next.updated<=previous.updated)return false;
-                    // Day memories may share the old batch. Replace it rather than mutating it.
-                    Batch replacement=new Batch(current.competition);
-                    replacement.fetched=current.fetched;replacement.retryAt=current.retryAt;replacement.error=current.error;
-                    replacement.matches.addAll(current.matches);replacement.matches.set(i,next);
-                    batches.set(b,replacement);sorted=null;return true;
-                }
-            }
-            return false;
-        }
         public void merge(Batch batch) {
             for(int i=0;i<batches.size();i++)if(batches.get(i).competition.id.equals(batch.competition.id)) {batches.set(i,batch);sorted=null;return;}
             batches.add(batch);sorted=null;
@@ -257,7 +239,7 @@ public final class Repository {
         List<Future<Batch>> tasks=new ArrayList<>();
         try {
             for(NationalTeams.Entry entry:NationalTeams.FOLLOWED)tasks.add(SOURCE_DAYS.submit(()->{
-                TeamRepository.Result result=teams.fetch(entry.team(),force,false);
+                TeamRepository.Result result=teams.fetch(entry.team(),force);
                 Batch team=new Batch(view.competition);
                 team.matches.addAll(result.matches);
                 if(!result.error.isEmpty())team.error=entry.name()+": "+result.error;
@@ -338,13 +320,6 @@ public final class Repository {
      * terminal entry replaces a live one; a terminal entry missing from a successful response is
      * retained, so a temporary source omission cannot erase a finished result.
      */
-    static List<Match> mergeTerminal(List<Match> cached,List<Match> fresh) {
-        return mergeTerminal(cached,fresh,false);
-    }
-    /**
-     * @param allowTerminalUpdate after a long recheck, a source-confirmed terminal entry is
-     *        allowed to replace the stored one so a corrected final score/cancellation recovers.
-     */
     static List<Match> mergeTerminal(List<Match> cached,List<Match> fresh,boolean allowTerminalUpdate) {
         Map<String,Match> locked=new java.util.LinkedHashMap<>();
         if(cached!=null)for(Match m:cached)if(m!=null&&RefreshPolicy.terminal(m))locked.put(m.id,m);
@@ -369,7 +344,6 @@ public final class Repository {
     private static String download(String url,Map<String,String> headers) throws Exception {
         return Http.get(url,headers);
     }
-    private File cacheFile(Competition c,LocalDate from,LocalDate to) {return cacheFile(c,from,to,"view_");}
     private File cacheFile(Competition c,LocalDate from,LocalDate to,String prefix) {
         File dir=new File(context.getCacheDir(),"scores-v1");
         if(!dir.exists()&&!dir.mkdirs())android.util.Log.w("MyScore","Cannot create cache directory");

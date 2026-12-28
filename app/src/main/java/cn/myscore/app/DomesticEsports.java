@@ -172,9 +172,6 @@ public final class DomesticEsports {
         if(!id.matches("csgo_mc_[0-9]+"))return null;
         return fiveMatch(row,fetched,false);
     }
-    public static List<Match> tierOneMatches(LocalDate from,LocalDate to,long now) throws Exception {
-        return tierOneMatches(from,to,now,false);
-    }
     static List<Match> tierOneMatches(LocalDate from,LocalDate to,long now,boolean force) throws Exception {
         return tierOneMatches(from,to,now,url->cachedGet(url,force));
     }
@@ -229,9 +226,6 @@ public final class DomesticEsports {
             }
         }
         return new ArrayList<>(all.values());
-    }
-    public static List<Match> cs2(LocalDate from,LocalDate to,long now) throws Exception {
-        return cs2(from,to,now,false);
     }
     /** Flat parallel submission prevents nested pool starvation inside WORKERS. */
     public static List<Match> cs2(LocalDate from,LocalDate to,long now,boolean force) throws Exception {
@@ -316,22 +310,6 @@ public final class DomesticEsports {
             all.add(m);
         }
         return all;
-    }
-    public static List<Match> spirit(LocalDate from,long now) throws Exception {
-        Map<String,Match> all=new LinkedHashMap<>();
-        Future<List<Match>> futureTask=WORKERS.submit(()->spiritPages("future",from,now));
-        Future<List<Match>> pastTask=WORKERS.submit(()->spiritPages("past",from,now));
-        Future<List<Match>> liveTask=WORKERS.submit(()->liveSessions(now,false,true));
-        try {
-            for(Match m:awaitTask(futureTask))all.put(m.id,m);
-            for(Match m:awaitTask(pastTask))all.put(m.id,m);
-            for(Match m:awaitTask(liveTask))all.put(m.id,m);
-        } finally {
-            if(!futureTask.isDone())futureTask.cancel(true);
-            if(!pastTask.isDone())pastTask.cancel(true);
-            if(!liveTask.isDone())liveTask.cancel(true);
-        }
-        return new ArrayList<>(all.values());
     }
     private static List<Match> spiritPages(String status,LocalDate from,long now) throws Exception {
         List<Match> collected=new ArrayList<>();

@@ -6,7 +6,6 @@ import org.junit.Test;
 import java.io.InterruptedIOException;
 import java.net.SocketTimeoutException;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -169,22 +168,19 @@ public class F1StandingsTest {
         assertEquals("Jolpica F1", standings.source());
     }
 
-    @Test public void interruptedFetchStopsBeforeTheSecondTable() throws Exception {
-        AtomicInteger requests = new AtomicInteger();
+    @Test public void interruptedFetchRethrowsAndPreservesInterruptFlag() throws Exception {
         F1Standings.Fetcher fetcher = url -> {
-            requests.incrementAndGet();
             throw new InterruptedIOException("cancelled");
         };
 
         try {
-            F1Standings.load(fetcher);
+            F1Standings.loadParallel(fetcher);
             fail("interrupt must be rethrown");
         } catch (InterruptedIOException expected) {
             assertEquals("cancelled", expected.getMessage());
         } finally {
             assertTrue(Thread.interrupted());
         }
-        assertEquals(1, requests.get());
     }
 
     @Test public void socketTimeoutDoesNotSetTheCallerInterruptFlag() throws Exception {
@@ -193,7 +189,7 @@ public class F1StandingsTest {
             return CONSTRUCTORS;
         };
 
-        Standings standings = F1Standings.load(fetcher);
+        Standings standings = F1Standings.loadParallel(fetcher);
 
         assertEquals(1, standings.sections().size());
         assertEquals("车队", standings.sections().get(0).title());

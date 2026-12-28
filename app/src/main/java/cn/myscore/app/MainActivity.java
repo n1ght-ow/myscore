@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Insets;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -24,28 +23,9 @@ import android.widget.ListAdapter;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import cn.myscore.app.BuildConfig;
-import cn.myscore.app.Competition;
-import cn.myscore.app.DetailActivity;
-import cn.myscore.app.Logos;
-import cn.myscore.app.Match;
-import cn.myscore.app.R;
-import cn.myscore.app.RefreshPolicy;
-import cn.myscore.app.Repository;
-import cn.myscore.app.Rules;
-import cn.myscore.app.ScoreAdapter;
-import cn.myscore.app.ScoreList;
-import cn.myscore.app.ScoreRow;
-import cn.myscore.app.Sheet;
-import cn.myscore.app.Team;
-import cn.myscore.app.TeamActivity;
-import cn.myscore.app.Ui;
-import cn.myscore.app.UpdateActivity;
-import org.json.JSONObject;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -1274,11 +1254,6 @@ implements ScoreAdapter.Host {
     }
 
     @Override
-    public void retryScores() {
-        this.load(true);
-    }
-
-    @Override
     public void resolveEmptySchedule() {
         if (!ScoreFeedOrganizer.LENS_ALL.equals(this.lens)) {
             this.lens = ScoreFeedOrganizer.LENS_ALL;
@@ -1525,8 +1500,7 @@ implements ScoreAdapter.Host {
         List<Runnable> actions = new ArrayList<>();
         items.add(new Sheet.Item(
             configured ? "Configure endpoint & token" : "Connect Cloudflare Worker",
-            configured ? CloudPushSync.endpoint(this) : "Set your Worker URL and sync token",
-            false
+            configured ? CloudPushSync.endpoint(this) : "Set your Worker URL and sync token"
         ));
         actions.add(() -> Sheet.cloudPushConfig(
             this,
@@ -1543,8 +1517,7 @@ implements ScoreAdapter.Host {
         if (configured) {
             items.add(new Sheet.Item(
                 "Sync with cloud now",
-                "Push pending changes and pull active matches",
-                false
+                "Push pending changes and pull active matches"
             ));
             actions.add(() -> {
                 if (!enabled) {
@@ -1559,8 +1532,7 @@ implements ScoreAdapter.Host {
         if (enabled) {
             items.add(new Sheet.Item(
                 "Turn off cloud alerts",
-                "Stop syncing subscriptions (keeps saved credentials)",
-                false
+                "Stop syncing subscriptions (keeps saved credentials)"
             ));
             actions.add(() -> Sheet.confirm(
                 this,
@@ -1658,7 +1630,7 @@ implements ScoreAdapter.Host {
             String cloudTag = CloudPushSync.matchStatusTag(this, m.id);
             String rowDetail = (m.start > 0 ? MainActivity.formatInstant(m.start, "M月d日 HH:mm") : "Live") + " · " + EnglishDisplay.text(MatchLabel.of(m))
                 + (cloudTag.isEmpty() ? "" : " · " + cloudTag);
-            items.add(new Sheet.Item(EnglishDisplay.text(m.displayTitle()).toString(), rowDetail, false));
+            items.add(new Sheet.Item(EnglishDisplay.text(m.displayTitle()).toString(), rowDetail));
         }
         Sheet.choose(this, "Tracked matches", "Choose a match to stop cloud alerts.", items, -1, index -> {
             Match m = list.get(index);

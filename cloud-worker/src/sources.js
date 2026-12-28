@@ -118,24 +118,11 @@ export function parseEspnEvents(root, competition) {
       if (!eventId || !compId) continue;
 
       const startMs = parseIsoMs(comp.date || e.date);
-      const timeConfirmed = startMs > 0 && comp.timeValid !== false;
       const statusObj = comp.status || e.status || {};
       const typeObj = statusObj.type || {};
       const rawName = text(typeObj, 'name');
       const rawState = text(typeObj, 'state');
       const state = normalizeState(rawName, rawState);
-      const clock = text(statusObj, 'displayClock');
-
-      let url = '';
-      if (Array.isArray(e.links)) {
-        for (const link of e.links) {
-          const href = text(link, 'href');
-          if (href.startsWith('https://www.espn.com/')) {
-            url = href;
-            break;
-          }
-        }
-      }
 
       const match = {
         id: `espn:${competition.id}:${eventId}:${compId}`,
@@ -154,10 +141,7 @@ export function parseEspnEvents(root, competition) {
         status: rawName || state,
         rawStatusName: rawName,
         period: Number(statusObj.period || 0),
-        detail: '',
-        url,
         startMs,
-        timeConfirmed,
         results: [],
         quarterScores: [],
         completedMaps: [],
@@ -167,7 +151,6 @@ export function parseEspnEvents(root, competition) {
         const abbr = text(comp.type, 'abbreviation');
         const session = f1SessionLabel(abbr);
         match.title = `${text(e, 'name', 'F1')} · ${session}`;
-        match.detail = `F1 · ${session}`;
         const drivers = Array.isArray(comp.competitors)
           ? comp.competitors.filter((d) => d && typeof d === 'object')
           : [];
@@ -224,7 +207,6 @@ export function parseEspnEvents(root, competition) {
             }
           }
         }
-        match.detail = text(comp.venue, 'fullName') || clock;
       }
 
       list.push(match);
@@ -260,9 +242,6 @@ export function parseFiveMatch(root) {
   const away = !awayRaw || awayRaw.toUpperCase() === 'TBD' || awayRaw === '待定' ? '对阵待定' : awayRaw;
   const startMs = parseSecondsMs(mc.ts) || parseSecondsMs(mc.plan_ts);
   const event = text(tt, 'disp_name');
-  const format = text(mc, 'format');
-  const stage = text(mc, 'tt_stage_desc');
-  const detailParts = [event, format ? `BO${format}` : '', stage].filter(Boolean);
 
   const results = [];
   const completedMaps = [];
@@ -304,10 +283,7 @@ export function parseFiveMatch(root) {
     status: rawStatus,
     rawStatusName: rawStatus,
     period: 0,
-    detail: detailParts.join(' · '),
-    url: 'https://www.5eplay.com/',
     startMs,
-    timeConfirmed: startMs > 0,
     results,
     quarterScores: [],
     completedMaps,

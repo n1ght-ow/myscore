@@ -18,11 +18,7 @@ final class Formats {
 
     /** Beijing wall-clock time for an epoch timestamp. */
     static final DateTimeFormatter TIME = zoned("HH:mm");
-    static final DateTimeFormatter MONTH_DAY = date("MMM d");
-    static final DateTimeFormatter WEEKDAY = date("EEE");
     static final DateTimeFormatter MONTH_DAY_WEEK = date("EEE, MMM d");
-    static final DateTimeFormatter YEAR_MONTH = date("MMM yyyy");
-    static final DateTimeFormatter YEAR_MONTH_DAY_WEEK = date("EEE, MMM d, yyyy");
     /** Source timestamps arrive as Beijing-local text, without a zone suffix. */
 
     static DateTimeFormatter zoned(String pattern) {
@@ -55,11 +51,6 @@ final class Formats {
 
     static String date(LocalDate day, DateTimeFormatter formatter, String fallback) {
         return day == null ? fallback : formatter.format(day);
-    }
-
-    /** "Updated HH:mm" without allocating a formatter for every bound row. */
-    static String updated(long millis) {
-        return millis > 0 ? "Updated " + TIME.format(Instant.ofEpochMilli(millis)) : "Update time unknown";
     }
 
     static String kickoff(long millis, String fallback) {

@@ -40,7 +40,7 @@ public final class UiAuditInstrumentation extends Instrumentation {
         require(find(main.getWindow().getDecorView(),"接收日历").size()==1,"settings calendar action appears once");
         require(find(main.getWindow().getDecorView(),"已订阅的比赛").size()==1,"settings subscriptions action appears once");capture(main.getWindow(),"settings");review(main);
         sheet(main,"date",()->Sheet.date(main,Match.today(System.currentTimeMillis()),date->{}));
-        sheet(main,"choice",()->Sheet.choose(main,"外观",null,List.of(new Sheet.Item("深色","",true),new Sheet.Item("浅色","",false),new Sheet.Item("跟随系统","",false)),0,index->{}));
+        sheet(main,"choice",()->Sheet.choose(main,"外观",null,List.of(new Sheet.Item("深色",""),new Sheet.Item("浅色",""),new Sheet.Item("跟随系统","")),0,index->{}));
         sheet(main,"confirmation",()->Sheet.confirm(main,"取消订阅","这条确认不会执行日历写入。","取消订阅",()->{}));
         Map<String,MatchDetail> samples=samples();
         for(MatchDetail detail:samples.values()){

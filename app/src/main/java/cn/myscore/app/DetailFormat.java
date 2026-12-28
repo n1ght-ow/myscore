@@ -2,7 +2,6 @@ package cn.myscore.app;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.Locale;
 
 /** Presentation rules shared by live values and restored detail caches. */
 final class DetailFormat {
@@ -10,10 +9,6 @@ final class DetailFormat {
     static String number(String value,int decimals){
         try{return new BigDecimal(value).setScale(decimals,RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();}
         catch(RuntimeException e){return value==null||value.isBlank()?"—":value;}
-    }
-    static String damage(String value){
-        String rounded=number(value,0);
-        try{return String.format(Locale.US,"%,d",Long.parseLong(rounded));}catch(RuntimeException e){return rounded;}
     }
     static String shortName(String full){
         if(full==null||full.isBlank())return "—";

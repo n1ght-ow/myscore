@@ -28,7 +28,7 @@ final class UpdateRepository {
     private static final Pattern TAG_PATH=Pattern.compile("/n1ght-ow/myscore/releases/tag/v([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)(?:[/?#]|$)");
     private static final Pattern CONTENT_RANGE=Pattern.compile("bytes\\s+0-0/([1-9][0-9]{0,12})");
     private static final java.util.concurrent.ExecutorService LEGACY_CLEANUP=java.util.concurrent.Executors.newSingleThreadExecutor(task->{Thread thread=new Thread(task,"old-update-cleanup");thread.setDaemon(true);return thread;});
-    record Progress(int status,long downloaded,long total,int reason){}
+    record Progress(int status,long downloaded,long total){}
     private final Context context;
     final SharedPreferences preferences;
     private final DownloadManager downloads;
@@ -187,7 +187,7 @@ final class UpdateRepository {
             if(status==DownloadManager.STATUS_FAILED)throw new IOException(preferences.getString("error","The download was interrupted. Download again"));
             UpdateRelease release=pending();if(release==null)throw new IOException("Download information has expired. Check for updates again");
             if(status!=DownloadManager.STATUS_SUCCESSFUL&&!UpdateService.running(token())&&System.currentTimeMillis()-preferences.getLong("updated",0)>30000)throw new IOException("The download was interrupted. Download again");
-            return new Progress(status,preferences.getLong("bytes",0),release.size,0);
+            return new Progress(status,preferences.getLong("bytes",0),release.size);
         }
     }
     Uri verify(UpdateRelease release)throws Exception {

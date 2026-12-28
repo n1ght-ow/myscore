@@ -82,7 +82,7 @@ public final class EnglishUiInstrumentation extends Instrumentation {
         checkDialog(main, "help");
         closeDialog(main);
         runOnMainSync(() -> Sheet.choose(main, "Appearance", null,
-            List.of(new Sheet.Item("Light", "", true), new Sheet.Item("Dark", "", false)), 0, ignored -> {}));
+            List.of(new Sheet.Item("Light", ""), new Sheet.Item("Dark", "")), 0, ignored -> {}));
         checkDialog(main, "choice");
         closeDialog(main);
         runOnMainSync(() -> Sheet.confirm(main, "Remove reminder?", "Calendar reminder", "Remove", () -> {}));

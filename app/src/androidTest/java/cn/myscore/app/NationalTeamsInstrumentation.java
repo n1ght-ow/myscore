@@ -166,10 +166,10 @@ public final class NationalTeamsInstrumentation extends Instrumentation {
 
     private TeamRepository.Result fetch(Team team) throws Exception {
         TeamRepository repository = new TeamRepository(context);
-        TeamRepository.Result result = repository.fetch(team, true, false);
+        TeamRepository.Result result = repository.fetch(team, true);
         for (int attempt = 0; attempt < 2 && !result.error.isEmpty(); attempt++) {
             Thread.sleep(1200);
-            result = repository.fetch(team, true, false);
+            result = repository.fetch(team, true);
         }
         return result;
     }

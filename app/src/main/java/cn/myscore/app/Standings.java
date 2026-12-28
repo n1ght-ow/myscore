@@ -34,10 +34,6 @@ record Standings(String source, String season, List<Section> sections, List<Roun
 
     record Round(String label, List<Tie> ties, boolean started) {
         Round { ties = immutable(ties); }
-        Round(String label, List<Tie> ties) {
-            this(label, ties, ties.stream().anyMatch(tie -> scored(tie.first()) || scored(tie.second())));
-        }
-        private static boolean scored(Side side) { return !side.score().isBlank() && !side.score().equals("—"); }
     }
 
     record Tie(String date, String stage, Side first, Side second, String result) {}

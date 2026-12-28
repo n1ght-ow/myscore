@@ -69,8 +69,8 @@ public class DetailParsersTest {
         assertTrue(DetailParsers.espn(noOfficials,espnMatch("nba"),100).facts.stream().noneMatch(f->f.label().equals("裁判")));
     }
     @Test(expected=Exception.class) public void mismatchingEventCannotEnterCache()throws Exception {Match m=espnMatch("epl");m.id="espn:epl:999999:999999";DetailParsers.espn(fixture("epl"),m,100);}
-    @Test public void cs2HasFinishedMapsAndActualPlayerRatings()throws Exception {Match m=new Match();m.id="five:cs2:csgo_mc_2398756";MatchDetail d=DetailParsers.five(fixture("cs2"),m,100);assertEquals("Spirit",d.match.away);assertEquals("csgo_tm_7020",d.match.awayId);assertTrue(d.facts.stream().anyMatch(f->f.label().equals("级别")&&f.value().equals("S+赛事")));assertTrue(d.tables.stream().anyMatch(t->t.title.equals("地图比分")&&t.rows.get(0).get(1).equals("13")&&t.rows.get(0).get(2).equals("9")));assertTrue(d.tables.stream().anyMatch(t->t.columns.contains("ADR")&&!t.rows.isEmpty()));}
-    @Test public void cs2MapsExposeTSideAndCtSideScores()throws Exception {Match m=new Match();m.id="five:cs2:csgo_mc_2398756";MatchDetail d=DetailParsers.five(fixture("cs2"),m,100);MatchDetail.Table mirage=d.tables.stream().filter(t->t.title.equals("Mirage · T / CT")).findFirst().orElseThrow();assertEquals(List.of("球队","首开方","T 方","CT 方","加时","总分"),mirage.columns);assertEquals(List.of("Aurora","CT","6","7","—","13"),mirage.rows.get(0));assertEquals(List.of("Spirit","T","5","4","—","9"),mirage.rows.get(1));MatchDetail.Table anubis=d.tables.stream().filter(t->t.title.equals("Anubis · T / CT")).findFirst().orElseThrow();assertEquals(List.of("Aurora","CT","4","9","—","13"),anubis.rows.get(0));assertEquals(List.of("Spirit","T","3","3","—","6"),anubis.rows.get(1));}
+    @Test public void cs2HasFinishedMapsAndActualPlayerRatings()throws Exception {Match m=new Match();m.id="five:cs2:csgo_mc_2398756";MatchDetail d=DetailParsers.five(fixture("cs2"),m,100,Map.of());assertEquals("Spirit",d.match.away);assertEquals("csgo_tm_7020",d.match.awayId);assertTrue(d.facts.stream().anyMatch(f->f.label().equals("级别")&&f.value().equals("S+赛事")));assertTrue(d.tables.stream().anyMatch(t->t.title.equals("地图比分")&&t.rows.get(0).get(1).equals("13")&&t.rows.get(0).get(2).equals("9")));assertTrue(d.tables.stream().anyMatch(t->t.columns.contains("ADR")&&!t.rows.isEmpty()));}
+    @Test public void cs2MapsExposeTSideAndCtSideScores()throws Exception {Match m=new Match();m.id="five:cs2:csgo_mc_2398756";MatchDetail d=DetailParsers.five(fixture("cs2"),m,100,Map.of());MatchDetail.Table mirage=d.tables.stream().filter(t->t.title.equals("Mirage · T / CT")).findFirst().orElseThrow();assertEquals(List.of("球队","首开方","T 方","CT 方","加时","总分"),mirage.columns);assertEquals(List.of("Aurora","CT","6","7","—","13"),mirage.rows.get(0));assertEquals(List.of("Spirit","T","5","4","—","9"),mirage.rows.get(1));MatchDetail.Table anubis=d.tables.stream().filter(t->t.title.equals("Anubis · T / CT")).findFirst().orElseThrow();assertEquals(List.of("Aurora","CT","4","9","—","13"),anubis.rows.get(0));assertEquals(List.of("Spirit","T","3","3","—","6"),anubis.rows.get(1));}
     @Test public void f1SeparatesQualifyingSessionAndKeepsUnknownStatsBlank()throws Exception {JSONObject board=fixture("f1-board"),e=board.getJSONArray("events").getJSONObject(0);Match m=Parsers.espn(board,Competition.find("f1"),1).get(0);JSONObject core=fixture("f1-core");MatchDetail d=DetailParsers.f1(e,e.getJSONArray("competitions").getJSONObject(0),core,Map.of("5503",fixture("f1-stats")),m,100);MatchDetail.Table result=d.tables.stream().filter(t->t.title.equals("场次成绩")).findFirst().orElseThrow();assertEquals("George Russell",result.rows.get(0).get(0));assertEquals("1:18.518",result.rows.get(0).get(4));assertEquals("—",result.rows.get(1).get(4));assertTrue(d.tables.stream().anyMatch(t->t.title.contains("比赛周末")));assertEquals("Melbourne Grand Prix Circuit",fact(d,"赛道"));assertEquals("Melbourne · Australia",fact(d,"地点"));}
     @Test public void detailCacheRoundTripKeepsLogoStatsAndIdentity()throws Exception {MatchDetail d=DetailParsers.espn(fixture("nba"),espnMatch("nba"),123);MatchDetail restored=MatchDetail.fromJson(d.json());assertEquals(d.match.id,restored.match.id);assertEquals(d.match.homeLogo,restored.match.homeLogo);assertEquals(d.stats,restored.stats);assertEquals(d.tables.get(0).rows,restored.tables.get(0).rows);assertEquals(123,restored.fetched);}
     @Test public void sourceZeroRemainsARealZero()throws Exception {MatchDetail d=DetailParsers.espn(fixture("epl"),espnMatch("epl"),100);assertTrue(d.stats.stream().anyMatch(s->s.home().equals("0")||s.away().equals("0")));}
@@ -82,7 +82,7 @@ public class DetailParsersTest {
         Match nba=espnMatch("nba");assertEquals("0-2",nba.homeRecord);assertEquals("1-1",nba.awayRecord);
         Match nfl=espnMatch("nfl");assertEquals("4-2",nfl.homeRecord);assertEquals("2-4",nfl.awayRecord);
         Match cs=new Match();cs.id="five:cs2:csgo_mc_2398756";
-        MatchDetail csDetail=DetailParsers.five(fixture("cs2"),cs,100);
+        MatchDetail csDetail=DetailParsers.five(fixture("cs2"),cs,100,Map.of());
         assertEquals("#5",csDetail.match.homeRecord);assertEquals("#1",csDetail.match.awayRecord);
     }
     @Test public void footballGoalsExtractScorersAndRoundTripAndClearOnPregame()throws Exception {
@@ -100,7 +100,7 @@ public class DetailParsersTest {
         assertEquals("CHI leads series 1-0",fact(nba,"系列赛"));
         assertTrue(fact(nba,"转播").contains("NBA League Pass"));
         Match cs=new Match();cs.id="five:cs2:csgo_mc_2398756";
-        MatchDetail csDetail=DetailParsers.five(fixture("cs2"),cs,100);
+        MatchDetail csDetail=DetailParsers.five(fixture("cs2"),cs,100,Map.of());
         assertEquals("Katowice, Poland",fact(csDetail,"地点"));
         assertEquals("$1,000,000",fact(csDetail,"奖金"));
         assertEquals("Series",EnglishDisplay.text("系列赛"));
@@ -118,7 +118,7 @@ public class DetailParsersTest {
         liveMap.getJSONObject("t2_stats").put("all_score","").put("quick_score","5").put("fh_score","5").put("sh_score","");
         bouts.getJSONObject(2).put("status","0");
         Match previous=new Match();previous.id="five:cs2:csgo_mc_2398756";
-        MatchDetail direct=DetailParsers.five(root,previous,100);
+        MatchDetail direct=DetailParsers.five(root,previous,100,Map.of());
         MatchDetail.Table maps=direct.tables.stream().filter(t->t.title.equals("地图比分")).findFirst().orElseThrow();
         assertEquals(List.of("2  Anubis","8","5","进行中"),maps.rows.get(1));
         assertEquals("M2 Anubis 8:5",direct.match.status);

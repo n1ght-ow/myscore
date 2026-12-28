@@ -14,16 +14,6 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import cn.myscore.app.DetailFormat;
-import cn.myscore.app.DetailParsers;
-import cn.myscore.app.DetailRows;
-import cn.myscore.app.FootballLayout;
-import cn.myscore.app.FootballMetrics;
-import cn.myscore.app.Logos;
-import cn.myscore.app.Match;
-import cn.myscore.app.MatchDetail;
-import cn.myscore.app.Sheet;
-import cn.myscore.app.Ui;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -410,10 +400,6 @@ final class FootballLineupView {
             case "传球" -> "Passes";
             default -> EnglishDisplay.text(key);
         };
-    }
-
-    private int blend(int from, int to, float ratio) {
-        return Color.rgb((int)Math.round((float)Color.red((int)from) + (float)(Color.red((int)to) - Color.red((int)from)) * ratio), (int)Math.round((float)Color.green((int)from) + (float)(Color.green((int)to) - Color.green((int)from)) * ratio), (int)Math.round((float)Color.blue((int)from) + (float)(Color.blue((int)to) - Color.blue((int)from)) * ratio));
     }
 
     private final class Wrap

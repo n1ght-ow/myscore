@@ -43,12 +43,12 @@ public class MiguMatchesTest {
         assertNull(MiguMatches.find(response(),match("nba","Boston Celtics","Miami Heat","2026-10-27T07:00:00+08:00"),"nba"));
     }
     @Test public void teamAliasesCoverBothCompetitions() throws Exception {
-        assertEquals("曼联",MiguTeams.chinese("Manchester United"));
-        assertEquals("托特纳姆热刺",MiguTeams.chinese("Tottenham Hotspur"));
-        assertEquals("快船",MiguTeams.chinese("LA Clippers"));
-        assertEquals("76人",MiguTeams.chinese("Philadelphia 76ers"));
-        assertEquals("马刺",MiguTeams.chinese("San Antonio Spurs"));
-        assertNull(MiguTeams.chinese("Unknown FC"));
+        assertEquals("曼联",MiguTeams.chinese("epl","Manchester United"));
+        assertEquals("托特纳姆热刺",MiguTeams.chinese("epl","Tottenham Hotspur"));
+        assertEquals("快船",MiguTeams.chinese("nba","LA Clippers"));
+        assertEquals("76人",MiguTeams.chinese("nba","Philadelphia 76ers"));
+        assertEquals("马刺",MiguTeams.chinese("nba","San Antonio Spurs"));
+        assertNull(MiguTeams.chinese("epl","Unknown FC"));
         assertEquals("托特纳姆热刺",MiguTeams.chinese("epl","Spurs"));
         assertEquals("马刺",MiguTeams.chinese("nba","Spurs"));
         assertEquals("狼队",MiguTeams.chinese("epl","Wolves"));
@@ -66,7 +66,7 @@ public class MiguMatchesTest {
             "Miami Heat","Milwaukee Bucks","Minnesota Timberwolves","New Orleans Pelicans","New York Knicks",
             "Oklahoma City Thunder","Orlando Magic","Philadelphia 76ers","Phoenix Suns","Portland Trail Blazers",
             "Sacramento Kings","San Antonio Spurs","Toronto Raptors","Utah Jazz","Washington Wizards"};
-        for(String name:epl)assertNotNull(name,MiguTeams.chinese(name));
-        for(String name:nba)assertNotNull(name,MiguTeams.chinese(name));
+        for(String name:epl)assertNotNull(name,MiguTeams.chinese("epl",name));
+        for(String name:nba)assertNotNull(name,MiguTeams.chinese("nba",name));
     }
 }

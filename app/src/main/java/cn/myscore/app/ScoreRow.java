@@ -35,10 +35,6 @@ final class ScoreRow {
         return new ScoreRow(FAILURE, null, text, null, null, "", "", 0, 0, "", "", false);
     }
 
-    static ScoreRow section(String text) {
-        return new ScoreRow(SECTION, null, text, null, null, "", "", 0, 0, "", "", false);
-    }
-
     static ScoreRow competitionSection(ScoreFeedOrganizer.CompetitionGroup group) {
         String action = group.hasCs2Tournament() ? "Bracket"
             : group.hasStandings() ? "Standings" : "";
@@ -59,10 +55,6 @@ final class ScoreRow {
 
     static ScoreRow match(Match match, boolean hideCompetition) {
         return new ScoreRow(match.group.equals("F1") ? F1 : MATCH, match, null, null, null, "", "", 0, 0, "", "", hideCompetition);
-    }
-
-    static ScoreRow empty(String title, String message) {
-        return new ScoreRow(EMPTY, null, null, title, message, "", "", 0, 0, "", "", false);
     }
 
     static ScoreRow empty(String title, String message, String action) {

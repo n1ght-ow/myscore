@@ -122,11 +122,7 @@ public class TeamScheduleTest {
     @Test public void unknownStartTimeIsNotFabricated()throws Exception{
         Match m=new Match();m.id="m";m.league="epl";m.group="足球";m.home="Arsenal";m.away="Everton";m.homeId="359";m.awayId="368";m.state="scheduled";
         TeamScheduleRow row=TeamScheduleRow.match(m,team("epl","359","Arsenal"));
-        assertEquals("日期待定",row.date);assertEquals("待定",row.time);
-    }
-    @Test public void resultLabelOnlyAcceptsNumericScores(){
-        assertEquals("胜",TeamScheduleRow.result("2","1"));assertEquals("负",TeamScheduleRow.result("1","2"));assertEquals("平",TeamScheduleRow.result("1","1"));
-        assertEquals("",TeamScheduleRow.result("—","1"));assertEquals("",TeamScheduleRow.result("",""));
+        assertEquals("Date TBD",row.displayDate());assertEquals("TBD",row.displayTime());
     }
 
     @Test public void teamIdentityRoundTripsAndMissingIdsStayUnusable()throws Exception{

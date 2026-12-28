@@ -50,12 +50,11 @@ final class Ui {
     final Context c;
     final boolean dark;
     static final int CARD_RADIUS = 22, CONTROL_RADIUS = 16, PILL_RADIUS = 999, SHEET_RADIUS = 30;
-    static final float ACTION_ICON_ALPHA = 0.90f;
 
     // Core surface & typography tokens (preserving existing public/package field names)
     final int bg, surface, elevated, text, muted, dim, primary, onPrimary, primarySoft;
-    final int tonal, line, border, borderStrong, error, errorSoft, secondary, action, onAction;
-    final int live, liveSoft, info, infoSoft, warn, warnSoft, navBg;
+    final int tonal, line, border, borderStrong, error, errorSoft, action, onAction;
+    final int live, liveSoft, info, infoSoft, warn, warnSoft;
     // Glisse Liquid Glass optical tokens
     final int glassFill, fieldGlassFill, floatingFill, glassEdge, segmentTrackFill, glassShadow;
     final int scheduleBackground, scheduleSurface, scheduleControl, scheduleSelection, scheduleAccent, scheduleMuted;
@@ -108,7 +107,6 @@ final class Ui {
             surface = glassFill;
             elevated = Color.argb(204, 62, 68, 84);           // --lg-segment-thumb / lifted glass
             tonal = fieldGlassFill;
-            navBg = floatingFill;
             line = Color.argb(36, 235, 235, 245);             // --lg-separator
             border = Color.argb(34, 255, 255, 255);
             borderStrong = Color.argb(60, 255, 255, 255);
@@ -126,7 +124,6 @@ final class Ui {
             warnSoft = Color.argb(56, 255, 179, 64);
             error = Color.parseColor("#FF453A");
             errorSoft = Color.argb(60, 255, 69, 58);
-            secondary = Color.argb(190, 220, 228, 242);
             action = Color.parseColor("#0091FF");             // --lg-fill
             onAction = Color.parseColor("#FFFFFF");
         } else {
@@ -144,7 +141,6 @@ final class Ui {
             surface = glassFill;
             elevated = Color.argb(242, 255, 255, 255);        // --lg-segment-thumb
             tonal = fieldGlassFill;
-            navBg = floatingFill;
             line = Color.argb(36, 60, 60, 67);                // --lg-separator
             border = Color.argb(24, 15, 25, 45);
             borderStrong = Color.argb(42, 15, 25, 45);
@@ -162,7 +158,6 @@ final class Ui {
             warnSoft = Color.argb(42, 245, 158, 11);
             error = Color.parseColor("#E02424");
             errorSoft = Color.argb(40, 255, 56, 60);
-            secondary = Color.argb(190, 58, 68, 86);
             action = Color.parseColor("#0088FF");             // --lg-fill
             onAction = Color.parseColor("#FFFFFF");
         }
@@ -516,10 +511,8 @@ final class Ui {
     /** Applies soft optical elevation shadow to floating Liquid Glass containers (tab bar, cards, modals). */
     void elevateGlass(View v, float elevationDp) {
         v.setElevation(dp(elevationDp));
-        if (android.os.Build.VERSION.SDK_INT >= 28) {
-            v.setOutlineAmbientShadowColor(glassShadow);
-            v.setOutlineSpotShadowColor(glassShadow);
-        }
+        v.setOutlineAmbientShadowColor(glassShadow);
+        v.setOutlineSpotShadowColor(glassShadow);
     }
 
     static int blend(int base, int overlay, float ratio) {
@@ -1072,28 +1065,6 @@ final class Ui {
     View divider() { View d = new View(c); d.setBackgroundColor(line); d.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(1))); return d; }
     void gap(LinearLayout into, int h) { View space = new View(c); into.addView(space, new LinearLayout.LayoutParams(1, dp(h))); }
 
-    final class MatchTime extends LinearLayout {
-        private final TextView time, caption;
-        MatchTime() {
-            super(c);
-            setOrientation(VERTICAL);
-            setGravity(Gravity.CENTER_VERTICAL);
-            setMinimumHeight(dp(40));
-            setPadding(0, dp(2), 0, dp(2));
-            setScreenReaderFocusable(true);
-            time = text("", 15, Ui.this.text, true);
-            caption = text("", 11, muted, false);
-            addView(time, new LinearLayout.LayoutParams(-1, -2));
-            addView(caption, new LinearLayout.LayoutParams(-1, -2));
-        }
-        void bind(String start, String provenance) {
-            String shownTime = EnglishDisplay.text(start), shownSource = EnglishDisplay.text(provenance);
-            if (!shownTime.contentEquals(time.getText())) time.setText(shownTime);
-            if (!shownSource.contentEquals(caption.getText())) caption.setText(shownSource);
-            caption.setVisibility(provenance.isBlank() ? GONE : VISIBLE);
-        }
-    }
-
     static final class Icon extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private String kind;
@@ -1121,7 +1092,6 @@ final class Ui {
             appPath = AppIcons.path(kind);
             int resource = kind.equals("mark") ? R.drawable.brand_s : 0;
             glyph = resource == 0 ? null : getContext().getDrawable(resource).mutate();
-            if (glyph != null && !kind.equals("mark")) glyph.setTint(color);
         }
 
         void set(String kind, int color) {
@@ -1130,7 +1100,6 @@ final class Ui {
             this.kind = kind;
             this.color = color;
             if (changed) loadGlyph();
-            else if (glyph != null && !kind.equals("mark")) glyph.setTint(color);
             invalidate();
         }
 
@@ -1182,34 +1151,15 @@ final class Ui {
                     canvas.drawLine(8.8f, 15.2f, 11f, 17.4f, p);
                     canvas.drawLine(11f, 17.4f, 15.2f, 13.2f, p);
                 }
-            } else if (kind.equals("settings")) {
-                for (int rowIndex = 0; rowIndex < 3; rowIndex++) {
-                    float y = 6f + rowIndex * 6f;
-                    float cx = rowIndex == 1 ? 9f : 15f;
-                    canvas.drawLine(4f, y, cx - 2.3f, y, p);
-                    canvas.drawCircle(cx, y, 2.3f, p);
-                    canvas.drawLine(cx + 2.3f, y, 20f, y, p);
-                }
             } else if (kind.equals("clock")) {
                 canvas.drawCircle(12f, 12f, 8.2f, p);
                 canvas.drawLine(12f, 7.5f, 12f, 12f, p);
                 canvas.drawLine(12f, 12f, 15.5f, 14f, p);
-            } else if (kind.equals("theme")) {
-                canvas.drawCircle(12f, 12f, 8.2f, p);
-                p.setStyle(Paint.Style.FILL);
-                canvas.drawArc(3.8f, 3.8f, 20.2f, 20.2f, 90f, 180f, true, p);
             } else if (kind.equals("info")) {
                 canvas.drawCircle(12f, 12f, 8.2f, p);
                 canvas.drawLine(12f, 11.2f, 12f, 16f, p);
                 p.setStyle(Paint.Style.FILL);
                 canvas.drawCircle(12f, 8.1f, 0.9f, p);
-            } else if (kind.equals("download")) {
-                canvas.drawLine(12f, 4f, 12f, 14.5f, p);
-                canvas.drawLine(7.8f, 10.3f, 12f, 14.5f, p);
-                canvas.drawLine(16.2f, 10.3f, 12f, 14.5f, p);
-                canvas.drawLine(4.5f, 16.5f, 4.5f, 19.5f, p);
-                canvas.drawLine(4.5f, 19.5f, 19.5f, 19.5f, p);
-                canvas.drawLine(19.5f, 19.5f, 19.5f, 16.5f, p);
             } else {
                 canvas.drawRoundRect(3, 5, 21, 20, 2, 2, p);
                 canvas.drawLine(6, 10, 12, 10, p);

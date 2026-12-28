@@ -2,8 +2,6 @@ package cn.myscore.app;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.graphics.Color;
-import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -214,7 +212,7 @@ public final class Cs2EventActivity extends Activity {
         for (Cs2Tournament.Event entry : catalog) {
             boolean same = event != null && (entry.id().equals(event.id()) || edition(entry.name()).equals(edition(event.name())));
             if (same) selected = options.size();
-            options.add(new Sheet.Item(EnglishDisplay.tournament(entry.name()), displayDates(entry.dates()), same));
+            options.add(new Sheet.Item(EnglishDisplay.tournament(entry.name()), displayDates(entry.dates())));
         }
         List<Cs2Tournament.Event> choices = catalog;
         Sheet.choose(this, "Choose a tournament", "", options, selected, index -> selectEvent(choices.get(index)));

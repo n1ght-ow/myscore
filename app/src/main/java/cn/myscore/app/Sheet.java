@@ -41,8 +41,7 @@ final class Sheet {
     interface CloudPushSave { void onSave(String endpoint, String token); }
     static final class Item {
         final String title, detail;
-        final boolean selected;
-        Item(String title, String detail, boolean selected) { this.title = title; this.detail = detail; this.selected = selected; }
+        Item(String title, String detail) { this.title = title; this.detail = detail; }
     }
     private Sheet() {}
 

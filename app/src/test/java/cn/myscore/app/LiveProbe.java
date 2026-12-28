@@ -23,12 +23,11 @@ public final class LiveProbe {
                     Map<String,Match> unique=new LinkedHashMap<>();
                     for(NationalTeams.Entry entry:NationalTeams.FOLLOWED) {
                         TeamSchedule.Result result=TeamSchedule.fetch(entry.team(),System.currentTimeMillis());
-                        if(!result.error.isEmpty())throw new Exception(entry.name()+"："+result.error);
                         for(Match match:result.matches)unique.putIfAbsent(match.id,match);
                     }
                     matches=new ArrayList<>(unique.values());
                 } else if(c.id.equals("cs2")) {
-                    matches=DomesticEsports.cs2(from,from,System.currentTimeMillis());
+                    matches=DomesticEsports.cs2(from,from,System.currentTimeMillis(),false);
                 } else {
                     String url="https://site.api.espn.com/apis/site/v2/sports/"+c.path+"/scoreboard?dates="+(c.id.equals("f1")?from.minusDays(7).format(DateTimeFormatter.BASIC_ISO_DATE)+"-"+from.plusDays(2).format(DateTimeFormatter.BASIC_ISO_DATE):from.format(DateTimeFormatter.BASIC_ISO_DATE))+"&limit=1000";
                     matches=Parsers.espn(new JSONObject(Repository.get(url)),c,System.currentTimeMillis());

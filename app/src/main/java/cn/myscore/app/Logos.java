@@ -262,7 +262,6 @@ final class Logos {
         }
         android.util.Log.i("MyScorePerf", "crest memory trimmed level=" + level + " bytes=" + before + "->" + MEMORY.size());
     }
-    static Bitmap load(Context c,String url)throws Exception {return load(c,url,256);}
     static Bitmap load(Context c,String url,int maxPx)throws Exception {
         if(!allowed(url))throw new IOException("Unsupported crest host");
         File dir=new File(c.getCacheDir(),"crests-v1");if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("Cannot create image cache");

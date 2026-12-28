@@ -17,7 +17,7 @@ final class DetailChecks {
     private static void check(boolean condition,String message){if(!condition)throw new AssertionError(message);checks++;android.util.Log.i("MyScoreDetails","PASS "+message);}
     static void run(Instrumentation test,Context c)throws Exception {
         instrumentation=test;context=c;checks=0;
-        Bitmap crest=Logos.load(c,"https://a.espncdn.com/i/teamlogos/soccer/500/362.png");check(crest.getWidth()>0,"real Aston Villa crest downloads and decodes on Android");crest.recycle();
+        Bitmap crest=Logos.load(c,"https://a.espncdn.com/i/teamlogos/soccer/500/362.png",256);check(crest.getWidth()>0,"real Aston Villa crest downloads and decodes on Android");crest.recycle();
         String[][] targets={{"epl","401879256"},{"ucl","401915395"},{"efl","401859837"},{"fa","401867655"},{"nba","401909848"},{"nfl","401872996"},{"f1","600057427:401839031"},{"cs2","csgo_mc_2398756"}};
         List<MatchDetail> data=new ArrayList<>();DetailRepository repo=new DetailRepository(c);
         for(String[] t:targets){Competition comp=Competition.find(t[0]);Match m=new Match();m.league=comp.id;m.group=comp.group;m.source=comp.esports()?comp.id:"ESPN";m.start=java.time.LocalDate.of(2026,3,6).atStartOfDay(Match.ZONE).toInstant().toEpochMilli();

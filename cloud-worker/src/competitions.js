@@ -65,7 +65,7 @@ export function cooldownAfterMilestoneMs(group, milestoneKey = '') {
   }
 }
 
-function parseMilestoneSet(raw) {
+export function parseMilestoneSet(raw) {
   const set = new Set();
   for (const part of String(raw ?? '').split(',')) {
     const key = part.trim();

@@ -79,10 +79,6 @@ final class CompetitionCapsule extends HorizontalScrollView {
         if (activeKey != null) select(activeKey, false);
     }
 
-    List<String> currentOrder() {
-        return currentOrder;
-    }
-
     private void addTab(Ui ui, String key, String fullLabel, View glyph, Drawable logo, Consumer<String> onSelect) {
         keys.add(key);
         FrameLayout item = new FrameLayout(ui.c);
@@ -134,10 +130,6 @@ final class CompetitionCapsule extends HorizontalScrollView {
             if (entry != null) result.add(entry);
         }
         return result;
-    }
-
-    static String standingsFor(String filter) {
-        return standingsFor(filter, CompetitionOrder.DEFAULT_ORDER);
     }
 
     static String standingsFor(String filter, List<String> order) {

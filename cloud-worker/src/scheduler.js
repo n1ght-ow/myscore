@@ -1,4 +1,4 @@
-import { computeNextCheckAt, cooldownAfterMilestoneMs, firstCheckOffsetMs } from './competitions.js';
+import { computeNextCheckAt, cooldownAfterMilestoneMs, firstCheckOffsetMs, parseMilestoneSet } from './competitions.js';
 import {
   formatMilestoneNotification,
   formatNotification,
@@ -20,21 +20,12 @@ function isCompleteResult(sub, match) {
   return match.homeScore !== '' && match.awayScore !== '';
 }
 
-function shouldExpire(sub, startMs, nowMs, checkCount) {
+function shouldExpire(startMs, nowMs, checkCount) {
   return startMs > 0 && nowMs - startMs > EXPIRE_AFTER_START_MS && checkCount >= 10;
 }
 
-function parseMilestones(raw) {
-  const set = new Set();
-  for (const part of String(raw ?? '').split(',')) {
-    const key = part.trim();
-    if (key) set.add(key);
-  }
-  return set;
-}
-
 function mergeMilestones(raw, keys) {
-  const set = parseMilestones(raw);
+  const set = parseMilestoneSet(raw);
   for (const k of keys) {
     if (k) set.add(k);
   }
@@ -202,7 +193,7 @@ export async function runCheckCycle(db, env, options = {}) {
     if (!fetched || !fetched.ok) {
       const nextCount = prevCount + 1;
       const errMsg = fetched?.error || 'fetch failed';
-      if (shouldExpire(sub, startMs, nowMs, nextCount)) {
+      if (shouldExpire(startMs, nowMs, nextCount)) {
         await db
           .prepare(
             `UPDATE subscriptions
@@ -244,7 +235,7 @@ export async function runCheckCycle(db, env, options = {}) {
 
     if (match.state === 'scheduled' || match.state === 'delayed') {
       const nextCount = prevCount + 1;
-      if (shouldExpire(sub, effectiveStart, nowMs, nextCount)) {
+      if (shouldExpire(effectiveStart, nowMs, nextCount)) {
         await db
           .prepare(
             `UPDATE subscriptions
@@ -258,7 +249,7 @@ export async function runCheckCycle(db, env, options = {}) {
       }
 
       const prevMilestones = String(sub.sent_milestones || '');
-      const sentSet = parseMilestones(prevMilestones);
+      const sentSet = parseMilestoneSet(prevMilestones);
       const league = match.league || sub.league;
       const group = match.group || sub.sport_group;
 
@@ -336,7 +327,7 @@ export async function runCheckCycle(db, env, options = {}) {
     if (match.state === 'live' || match.state === 'unknown') {
       const nextCount = prevCount + 1;
       const score = formatScore(match);
-      if (shouldExpire(sub, effectiveStart, nowMs, nextCount)) {
+      if (shouldExpire(effectiveStart, nowMs, nextCount)) {
         await db
           .prepare(
             `UPDATE subscriptions
@@ -351,7 +342,7 @@ export async function runCheckCycle(db, env, options = {}) {
 
       if (match.state === 'live') {
         const prevMilestones = String(sub.sent_milestones || '');
-        const milestone = detectMilestone(sub, match, parseMilestones(prevMilestones));
+        const milestone = detectMilestone(sub, match, parseMilestoneSet(prevMilestones));
         if (milestone) {
           const nextMilestones = mergeMilestones(prevMilestones, milestone.markKeys);
           const cooldownMs = cooldownAfterMilestoneMs(match.group || sub.sport_group, milestone.key);

@@ -15,14 +15,6 @@ public final class Rules {
         return "unknown";
     }
 
-    public static long estimatedDuration(String group) {
-        return switch(group) {
-            case "NFL" -> 4*60*60_000L;
-            case "NBA", "CS2" -> 3*60*60_000L;
-            default -> 2*60*60_000L;
-        };
-    }
-
     public static String stateLabel(String state) {
         return switch(state) {
             case "live" -> "Live";

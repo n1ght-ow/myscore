@@ -25,7 +25,6 @@ final class ScoreAdapter extends BaseAdapter {
         void toggleSubscription(Match match);
         void openWatch(Match match);
         WatchLinks.Link watchLink(Match match);
-        void retryScores();
         void resolveEmptySchedule();
         void showSourceStatus();
         boolean isSubscribed(String id);

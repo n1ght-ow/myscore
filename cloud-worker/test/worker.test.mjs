@@ -1038,7 +1038,7 @@ test('14. CS2 skips pre5, resleeps on delay, and sends start only when truly liv
           match: {
             mc_info: {
               id: 'csgo_mc_888',
-              ts: String((mode === 'delayed' ? delayedMs : delayedMs) / 1000),
+              ts: String(delayedMs / 1000),
               format: '3',
               t1_info: { disp_name: 'Team Spirit' },
               t2_info: { disp_name: 'Vitality' },

@@ -99,7 +99,6 @@ final class TeamScheduleAdapter extends BaseAdapter {
         final FrameLayout crestWrap;
         final Logos.Crest crest;
         final View footDivider;
-        final int scoreWidth;
         TeamScheduleRow row;
 
         MatchHolder() {
@@ -147,7 +146,6 @@ final class TeamScheduleAdapter extends BaseAdapter {
             middleParams.setMarginStart(ui.dp(12));
             main.addView(middle, middleParams);
 
-            scoreWidth = Math.max(ui.dp(66), ui.scoreColumnWidth(20));
             numbers = ui.row();
             numbers.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             score = ui.score("", "", false, 20);

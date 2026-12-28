@@ -18,7 +18,7 @@ public class CompetitionOrderTest {
 
     @Test
     public void moveCs2ToFrontUpdatesOrderSummaryAndStandingsFallback() {
-        List<String> moved = CompetitionOrder.move(CompetitionOrder.DEFAULT_ORDER, 7, 0);
+        List<String> moved = CompetitionOrder.normalize(List.of("cs2"));
         assertEquals(
             List.of("cs2", "epl", "ucl", "fa", "efl", "nba", "nfl", "f1"),
             moved
@@ -44,19 +44,6 @@ public class CompetitionOrderTest {
         );
         assertEquals(CompetitionOrder.DEFAULT_ORDER, CompetitionOrder.parse(null));
         assertEquals(CompetitionOrder.DEFAULT_ORDER, CompetitionOrder.parse("   "));
-    }
-
-    @Test
-    public void moveHandlesEdgeCasesSafely() {
-        assertEquals(CompetitionOrder.DEFAULT_ORDER, CompetitionOrder.move(CompetitionOrder.DEFAULT_ORDER, -1, 0));
-        assertEquals(CompetitionOrder.DEFAULT_ORDER, CompetitionOrder.move(CompetitionOrder.DEFAULT_ORDER, 0, 99));
-        assertEquals(CompetitionOrder.DEFAULT_ORDER, CompetitionOrder.move(CompetitionOrder.DEFAULT_ORDER, 3, 3));
-
-        List<String> swapped = CompetitionOrder.move(CompetitionOrder.DEFAULT_ORDER, 0, 7);
-        assertEquals(
-            List.of("ucl", "fa", "efl", "nba", "nfl", "f1", "cs2", "epl"),
-            swapped
-        );
     }
 
     @Test

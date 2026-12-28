@@ -79,11 +79,13 @@ implements ScoreAdapter.Host {
     private LinearLayout groupToggle;
     private Ui.Icon groupToggleIcon;
     private TextView groupToggleLabel;
+    private String lastGroupModeToggle;
     private LocalDate headerDay;
     private FrameLayout stage;
     private PageCrossfade pages;
     private FrameLayout dockFilters;
     private int dockBottom;
+    private int lastRenderedNavIndex = -1;
     private static final int STANDINGS_TAB = 2;
     private int standingsBackTab;
     private Runnable unregisterStandingsBack;
@@ -196,6 +198,8 @@ implements ScoreAdapter.Host {
         }
         this.ui.applyScheduleWindow(this);
         this.root = this.ui.column();
+        this.root.setClipChildren(false);
+        this.root.setClipToPadding(false);
         this.setContentView((View)this.root);
         this.root.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -479,6 +483,16 @@ implements ScoreAdapter.Host {
             }
         }
         if (nextTab == STANDINGS_TAB) this.standingsBackTab = this.tab;
+        String prevGroup = this.group;
+        int prevOffset = this.dayOffset;
+        int slideDir = 0;
+        if (!prevGroup.equals(nextGroup)) {
+            int pIdx = "全部".equals(prevGroup) ? 0 : this.competitionFilterIndex(prevGroup);
+            int nIdx = "全部".equals(nextGroup) ? 0 : this.competitionFilterIndex(nextGroup);
+            slideDir = Integer.compare(nIdx, pIdx);
+        } else if (prevOffset != offset) {
+            slideDir = Integer.compare(offset, prevOffset);
+        }
         this.tab = nextTab;
         this.group = nextGroup;
         this.dayOffset = offset;
@@ -505,6 +519,7 @@ implements ScoreAdapter.Host {
             this.rebuildHeader();
             this.updateScoreRows();
             this.scoreList.setSelection(0);
+            this.animateScoreRows(slideDir);
         } else {
             this.render(false);
         }
@@ -772,6 +787,7 @@ implements ScoreAdapter.Host {
             this.stage.setClipToPadding(false);
             this.root.addView(this.stage, new LinearLayout.LayoutParams(-1, 0, 1f));
             this.pages = new PageCrossfade(this);
+            this.pages.setBackgroundColor(this.ui.scheduleBackground);
             this.stage.addView(this.pages, new FrameLayout.LayoutParams(-1, -1));
         }
         this.pullRefresh = null;
@@ -806,7 +822,11 @@ implements ScoreAdapter.Host {
             }
             this.standingsSourceGroup = this.group;
             this.standings.refreshIfStale();
-            this.pages.show(this.standings.view());
+            this.standings.view().setBackgroundColor(this.ui.scheduleBackground);
+            int nextNavIndex = this.navigationIndex();
+            int dir = this.lastRenderedNavIndex < 0 ? 0 : Integer.compare(nextNavIndex, this.lastRenderedNavIndex);
+            this.lastRenderedNavIndex = nextNavIndex;
+            this.pages.show(this.standings.view(), dir);
             this.navigation(this.standings.scrollView(), this.standings.filters());
             return;
         }
@@ -848,7 +868,10 @@ implements ScoreAdapter.Host {
         int inset = this.ui.pageInset();
         params.setMargins(inset, 0, inset, 0);
         page.addView(this.pullRefresh, params);
-        this.pages.show(page);
+        int nextNavIndex = this.navigationIndex();
+        int dir = this.lastRenderedNavIndex < 0 ? 0 : Integer.compare(nextNavIndex, this.lastRenderedNavIndex);
+        this.lastRenderedNavIndex = nextNavIndex;
+        this.pages.show(page, dir);
         this.navigation(scores ? this.scoreList : this.scroll, scores ? this.scoreFilters : null);
     }
 
@@ -1009,8 +1032,15 @@ implements ScoreAdapter.Host {
 
     private void bindGroupToggle() {
         boolean byLeague = ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode);
-        this.groupToggleIcon.set(byLeague ? "reorder" : "clock", this.ui.scheduleMuted);
-        this.groupToggleLabel.setText(byLeague ? "By league" : "By status");
+        boolean stateChanged = this.lastGroupModeToggle != null && !this.lastGroupModeToggle.equals(this.groupMode);
+        this.lastGroupModeToggle = this.groupMode;
+        if (stateChanged) {
+            this.groupToggleIcon.setAnimated(byLeague ? "reorder" : "clock", this.ui.scheduleMuted, false);
+            Ui.swapText(this.groupToggleLabel, byLeague ? "By league" : "By status");
+        } else {
+            this.groupToggleIcon.set(byLeague ? "reorder" : "clock", this.ui.scheduleMuted);
+            this.groupToggleLabel.setText(byLeague ? "By league" : "By status");
+        }
         this.groupToggle.setContentDescription(byLeague ? "Grouped by competition · Tap to group by status" : "Grouped by status · Tap to group by competition");
         this.groupToggle.setTooltipText(byLeague ? "Grouped by competition" : "Grouped by status");
     }
@@ -1112,17 +1142,16 @@ implements ScoreAdapter.Host {
             boolean cloudOn = CloudPushSync.isEnabled(this);
             int pendingCount = cloudOn ? CloudPushSync.pendingCount(this) : 0;
             String lastErr = cloudOn ? CloudPushSync.lastError(this) : "";
-            boolean showSync = cloudOn && (pendingCount > 0 || !lastErr.isEmpty());
+            boolean showSync = cloudOn && !lastErr.isEmpty();
             this.feedSyncRow.setVisibility(showSync ? View.VISIBLE : View.GONE);
             if (showSync) {
-                boolean hasErr = !lastErr.isEmpty();
-                int ink = hasErr ? this.ui.error : this.ui.warn;
-                int soft = hasErr ? this.ui.errorSoft : this.ui.warnSoft;
+                int ink = this.ui.error;
+                int soft = this.ui.errorSoft;
                 this.ui.clickableDrawable(this.feedSyncRow, this.ui.outlined(soft, Ui.alpha(ink, 80), Ui.CONTROL_RADIUS), Ui.CONTROL_RADIUS);
                 this.feedSyncIcon.set("info", ink);
                 this.feedSyncText.setTextColor(ink);
                 this.feedSyncText.setText(pendingCount > 0
-                    ? "Cloud alerts: " + pendingCount + " pending · Tap to sync"
+                    ? "Cloud alerts sync failed (" + pendingCount + " pending) · Tap to retry"
                     : "Cloud alerts sync failed · Tap to retry");
                 ((Ui.Icon) this.feedSyncRow.getChildAt(2)).set("chevron", ink);
             }
@@ -1219,8 +1248,8 @@ implements ScoreAdapter.Host {
 
             LinearLayout cell = this.ui.column();
             cell.setGravity(Gravity.CENTER);
-            cell.setPadding(this.ui.dp(2), this.ui.dp(6), this.ui.dp(2), this.ui.dp(6));
-            cell.setMinimumHeight(this.ui.dp(48));
+            cell.setPadding(this.ui.dp(2), this.ui.dp(4), this.ui.dp(2), this.ui.dp(4));
+            cell.setMinimumHeight(this.ui.dp(44));
             cell.setFocusable(true);
             cell.setSelected(chip.selected());
             cell.setContentDescription(chip.weekday() + " " + chip.dayNumber() + (chip.selected() ? ", selected" : ""));
@@ -1268,7 +1297,7 @@ implements ScoreAdapter.Host {
 
         FrameLayout calendarBtn = new FrameLayout(this);
         calendarBtn.addView(new Ui.Icon(this, "calendar", this.ui.text), new FrameLayout.LayoutParams(this.ui.dp(18), this.ui.dp(18), Gravity.CENTER));
-        this.ui.clickable(calendarBtn, this.ui.scheduleSurface, 16);
+        this.ui.clickableDrawable(calendarBtn, this.ui.glassField(16), 16);
         calendarBtn.setContentDescription("Open calendar date picker");
         calendarBtn.setFocusable(true);
         calendarBtn.setOnClickListener(v -> Sheet.date(this, this.from(), this::selectDay));
@@ -1739,6 +1768,35 @@ implements ScoreAdapter.Host {
         Sheet.message(this, "Data sources & connection", content.toString());
     }
 
+    private int competitionFilterIndex(String filter) {
+        List<CompetitionCapsule.Entry> entries = CompetitionCapsule.orderedEntries(this.competitionOrder);
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.get(i).scoreFilter().equals(filter)) return i + 1;
+        }
+        return 0;
+    }
+
+    private void animateScoreRows(int direction) {
+        if (this.scoreList == null || !android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+        ScoreList target = this.scoreList;
+        target.post(() -> {
+            if (target != this.scoreList) return;
+            float offset = direction * this.ui.dp(18);
+            int headers = target.getHeaderViewsCount();
+            int first = target.getFirstVisiblePosition();
+            for (int i = 0; i < target.getChildCount(); i++) {
+                if (first + i < headers) continue;
+                View child = target.getChildAt(i);
+                child.animate().cancel();
+                child.setAlpha(0.25f);
+                child.setTranslationX(offset);
+                child.animate().alpha(1f).translationX(0f).setDuration(220)
+                    .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                    .start();
+            }
+        });
+    }
+
     private int navigationIndex() {
         return this.tab == STANDINGS_TAB ? 1 : this.tab == 1 ? 2 : 0;
     }
@@ -1751,6 +1809,8 @@ implements ScoreAdapter.Host {
             });
             this.scoreFilters = new CompetitionCapsule(this.ui, true, filter -> this.select(0, filter, this.dayOffset));
             this.dockFilters = new FrameLayout(this);
+            this.dockFilters.setClipChildren(false);
+            this.dockFilters.setClipToPadding(false);
             this.dockFilters.addView(this.scoreFilters, new FrameLayout.LayoutParams(-1, -2));
             this.ui.placeBottomNavigation(this.stage, this.pages, this.nav, this.dockFilters, bottom -> {
                 this.dockBottom = bottom;
@@ -1758,16 +1818,33 @@ implements ScoreAdapter.Host {
             });
             if (this.tab == 0) filters = this.scoreFilters;
         }
-        this.scoreFilters.setVisibility(filters == this.scoreFilters ? View.VISIBLE : View.GONE);
-        this.scoreFilters.setBackdropSource(filters == this.scoreFilters ? backdrop : null, this.ui.scheduleBackground);
+        boolean wasDockVisible = this.dockFilters.getVisibility() == View.VISIBLE;
+        boolean wasScoreVisible = this.scoreFilters.getVisibility() == View.VISIBLE;
+        boolean showScore = filters == this.scoreFilters;
+        this.scoreFilters.setVisibility(showScore ? View.VISIBLE : View.GONE);
+        this.scoreFilters.setBackdropSource(showScore ? backdrop : null, this.ui.scheduleBackground);
+        boolean showStandings = false;
         if (this.standings != null) {
             CompetitionCapsule standingsFilters = this.standings.filters();
             if (standingsFilters.getParent() == null) {
                 this.dockFilters.addView(standingsFilters, new FrameLayout.LayoutParams(-1, -2));
             }
-            standingsFilters.setVisibility(filters == standingsFilters ? View.VISIBLE : View.GONE);
+            showStandings = filters == standingsFilters;
+            standingsFilters.setVisibility(showStandings ? View.VISIBLE : View.GONE);
         }
-        this.dockFilters.setVisibility(filters == null ? View.GONE : View.VISIBLE);
+        boolean showDock = filters != null;
+        this.dockFilters.setVisibility(showDock ? View.VISIBLE : View.GONE);
+        if (showDock && android.animation.ValueAnimator.areAnimatorsEnabled()
+            && (!wasDockVisible || wasScoreVisible != showScore)) {
+            View activeCapsule = showScore ? this.scoreFilters : (showStandings && this.standings != null ? this.standings.filters() : null);
+            if (activeCapsule != null) {
+                activeCapsule.animate().cancel();
+                activeCapsule.setAlpha(0.2f);
+                activeCapsule.animate().alpha(1f).setDuration(180)
+                    .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                    .start();
+            }
+        }
         this.nav.setBackdropSource(backdrop, this.nav, this.ui.scheduleBackground);
         this.nav.setSelectedIndex(index, true);
         if (this.tab == 0) this.scoreFilters.select(this.group, false);

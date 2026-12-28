@@ -15,6 +15,7 @@ import android.widget.ListView;
 final class ScoreList extends ListView {
     interface OnScrollPixels { void onScroll(int deltaPixels); }
     private OnScrollPixels listener;
+    private final java.util.List<Runnable> backdropObservers=new java.util.ArrayList<>();
     private final ScrollTracker scrollTracker=new ScrollTracker();
     private boolean fingerDown;
     private boolean layingOut;
@@ -36,10 +37,11 @@ final class ScoreList extends ListView {
             @Override public void onScrollStateChanged(AbsListView view,int state){scrollState=state;}
             @Override public void onScroll(AbsListView view,int first,int visible,int total){
                 View child=getChildAt(0);
-                if(child==null){scrollTracker.reset();return;}
+                if(child==null){scrollTracker.reset();notifyBackdropObservers();return;}
                 int delta=scrollTracker.update(first,child.getTop(),child.getHeight(),getHeight(),
                         !layingOut&&scrollState!=AbsListView.OnScrollListener.SCROLL_STATE_IDLE);
                 if(delta!=0&&listener!=null)listener.onScroll(delta);
+                notifyBackdropObservers();
             }
         });
     }
@@ -56,6 +58,7 @@ final class ScoreList extends ListView {
     @Override protected void onLayout(boolean changed,int left,int top,int right,int bottom){
         layingOut=true;
         try{super.onLayout(changed,left,top,right,bottom);}finally{layingOut=false;}
+        notifyBackdropObservers();
     }
 
     void stopScrollForSelection(){
@@ -66,6 +69,13 @@ final class ScoreList extends ListView {
     }
 
     void setOnScrollPixels(OnScrollPixels listener){this.listener=listener;}
+    void addBackdropObserver(Runnable observer){
+        if(observer!=null&&!backdropObservers.contains(observer))backdropObservers.add(observer);
+    }
+    void removeBackdropObserver(Runnable observer){backdropObservers.remove(observer);}
+    private void notifyBackdropObservers(){
+        for(int i=0;i<backdropObservers.size();i++)backdropObservers.get(i).run();
+    }
     /** Called before replacing items so the new layout cannot be mistaken for a user scroll. */
     void resetScrollTracking(){scrollTracker.reset();}
 

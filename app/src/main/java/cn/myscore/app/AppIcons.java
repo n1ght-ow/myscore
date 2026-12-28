@@ -98,4 +98,29 @@ final class AppIcons {
         }
         return p;
     }
+
+    static Path accentPath(String kind) {
+        if ("bell-check".equals(kind)) {
+            Path p = new Path();
+            p.moveTo(9.4f, 11.6f); p.lineTo(11.3f, 13.5f); p.lineTo(14.8f, 9.6f);
+            return p;
+        }
+        if ("subscriptions".equals(kind)) {
+            Path p = new Path();
+            p.moveTo(9.3f, 9.8f); p.lineTo(11.2f, 11.7f); p.lineTo(14.8f, 8.1f);
+            return p;
+        }
+        return null;
+    }
+
+    static Path basePath(String kind) {
+        if ("bell-check".equals(kind)) return path("bell");
+        if ("subscriptions".equals(kind)) {
+            Path p = new Path();
+            p.moveTo(7.5f, 3.5f); p.lineTo(16.5f, 3.5f); p.quadTo(18.5f, 3.5f, 18.5f, 5.5f);
+            p.lineTo(18.5f, 20.5f); p.lineTo(12f, 16.8f); p.lineTo(5.5f, 20.5f); p.lineTo(5.5f, 5.5f); p.quadTo(5.5f, 3.5f, 7.5f, 3.5f); p.close();
+            return p;
+        }
+        return path(kind);
+    }
 }

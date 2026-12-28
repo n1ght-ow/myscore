@@ -804,6 +804,26 @@ final class Sheet {
             }
             Ui.highRefresh(window);
         }
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            android.view.animation.PathInterpolator springEase = new android.view.animation.PathInterpolator(0.22f, 1.12f, 0.36f, 1f);
+            scroll.setTranslationY(ui.dp(42));
+            scroll.setScaleX(0.965f);
+            scroll.setScaleY(0.965f);
+            scroll.setAlpha(0f);
+            scroll.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(280).setInterpolator(springEase).withLayer().start();
+            int staggerCount = Math.min(5, content.getChildCount());
+            for (int i = 0; i < staggerCount; i++) {
+                View child = content.getChildAt(i);
+                if (child.getVisibility() != View.VISIBLE) continue;
+                child.setAlpha(0f);
+                child.setTranslationY(ui.dp(8));
+                child.animate().alpha(1f).translationY(0f)
+                    .setStartDelay(18L * i).setDuration(210)
+                    .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                    .start();
+            }
+        }
         List<Dialog> open = OPEN.get(activity);
         if (open == null) { open = new ArrayList<>(); OPEN.put(activity, open); }
         open.add(dialog);

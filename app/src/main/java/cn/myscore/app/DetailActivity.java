@@ -81,7 +81,8 @@ extends Activity {
     private String[] tabNames;
     private String renderedTab;
     private View tabStrip;
-    private View tabDivider;
+    private LiquidGlass.LensBar tabTrack;
+    private Drawable tabTrackRestingBg;
     private boolean tabsPinned;
     private String tab = "overview";
     private String error = "";
@@ -104,6 +105,7 @@ extends Activity {
     private String rendered = "";
     private long lastScroll;
     private String teamFilter = "all";
+    private Boolean lastRemindSaved = null;
     private String categoryFilter = "";
     private String sortColumn = "";
     private String mapFilter = "";
@@ -308,9 +310,17 @@ extends Activity {
         }
         if (!eligible) return;
         boolean saved = CloudPushSync.isSubscribed(this, this.match.id);
-        ic.set(saved ? "bell-check" : "bell", saved ? this.ui.onAction : this.ui.text);
-        lbl.setText(saved ? "Saved" : "Remind");
-        lbl.setTextColor(saved ? this.ui.onAction : this.ui.text);
+        boolean stateChanged = this.lastRemindSaved != null && this.lastRemindSaved != saved;
+        this.lastRemindSaved = saved;
+        int ink = saved ? this.ui.onAction : this.ui.text;
+        if (stateChanged) {
+            ic.setAnimated(saved ? "bell-check" : "bell", ink, saved);
+            Ui.swapText(lbl, saved ? "Saved" : "Remind");
+        } else {
+            ic.set(saved ? "bell-check" : "bell", ink);
+            lbl.setText(saved ? "Saved" : "Remind");
+        }
+        lbl.setTextColor(ink);
         pill.setBackground(saved
             ? this.ui.glassTinted(this.ui.action, Ui.PILL_RADIUS)
             : this.ui.glassField(Ui.PILL_RADIUS));
@@ -599,6 +609,8 @@ extends Activity {
     private void buildScoreHeader() {
         int accent = this.ui.sportAccent(this.match.league, this.match.group);
         LinearLayout card = this.ui.column();
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
         card.setBackground(this.ui.heroPanel(accent));
         card.setPadding(this.ui.dp(14.0f), this.ui.dp(12.0f), this.ui.dp(14.0f), this.ui.dp(12.0f));
 
@@ -662,11 +674,16 @@ extends Activity {
 
         // Integrated Quick Actions row: Remind + Standings/Bracket directly in Match Center hero
         LinearLayout quick = this.ui.row();
+        quick.setClipChildren(false);
+        quick.setClipToPadding(false);
         this.headerRemindBtn = this.buildRemindPill();
         this.headerRemindIcon = (Ui.Icon) this.headerRemindBtn.getChildAt(0);
         this.headerRemindLabel = (TextView) this.headerRemindBtn.getChildAt(1);
         this.headerRemindWrap = this.buildHitWrap(this.headerRemindBtn, this::toggleSubscription);
-        this.ui.clickable(this.headerRemindWrap, android.graphics.Color.TRANSPARENT, Ui.PILL_RADIUS);
+        this.headerRemindWrap.setClipChildren(false);
+        this.headerRemindWrap.setClipToPadding(false);
+        this.headerRemindWrap.setBackground(null);
+        LiquidGlass.attachJellyPress(this.headerRemindWrap, this.headerRemindBtn);
         boolean hasRemind = this.canRemindMatch();
         this.headerRemindWrap.setVisibility(hasRemind ? View.VISIBLE : View.GONE);
         this.styleRemindPill(this.headerRemindBtn, this.headerRemindIcon, this.headerRemindLabel);
@@ -829,6 +846,9 @@ extends Activity {
         this.body.setPadding(this.ui.dp(16.0f), this.ui.dp(8.0f), this.ui.dp(16.0f), this.ui.dp(24.0f));
         if (previous != null) this.content.removeView(previous);
         this.content.addView(this.body);
+        if (this.tabsPinned && this.tabTrack != null) {
+            this.tabTrack.setBackdropSource(this.body, this.tabTrack, this.ui.bg);
+        }
         this.status = null;
         if (!this.error.isEmpty()) {
             LinearLayout warning = this.panel();
@@ -850,6 +870,7 @@ extends Activity {
             new FootballLineupView(this.ui, this.detail, this.body).show(this.teamFilter, id -> {
                 this.teamFilter = id;
                 this.render(true);
+                Ui.revealPage(this.body);
             });
         } else if (this.match.group.equals("F1")) {
             this.f1Drivers();
@@ -955,7 +976,9 @@ extends Activity {
             this.tabNames = new String[]{"Overview", this.lineupName(), "Stats", "Events"};
         }
         this.tabLabels = new TextView[this.tabKeys.length];
-        LinearLayout track = this.ui.segmentedTrack();
+        LiquidGlass.LensBar track = this.ui.segmentedTrack();
+        this.tabTrack = track;
+        this.tabTrackRestingBg = track.getBackground();
         for (int i = 0; i < this.tabKeys.length; ++i) {
             String key = this.tabKeys[i];
             TextView label = this.ui.tab(this.tabNames[i], this.tab.equals(key), () -> this.selectTab(key));
@@ -966,16 +989,18 @@ extends Activity {
             track.addView(label, lp);
             this.tabLabels[i] = label;
         }
-        LinearLayout sticky = this.ui.column();
-        sticky.setPadding(0, this.ui.dp(6), 0, 0);
-        sticky.setTranslationZ(this.ui.dp(8));
+        track.setOnSelect(idx -> {
+            if (idx >= 0 && idx < this.tabKeys.length) this.selectTab(this.tabKeys[idx]);
+        });
+        FrameLayout sticky = new FrameLayout(this);
+        sticky.setClipChildren(false);
+        sticky.setClipToPadding(false);
+        sticky.setTranslationZ(this.ui.dp(10));
         HorizontalScrollView segmentScroll = this.ui.scrollableSegments(track);
-        segmentScroll.setPadding(this.ui.dp(16), 0, this.ui.dp(16), this.ui.dp(6));
+        segmentScroll.setClipChildren(false);
         segmentScroll.setClipToPadding(false);
-        sticky.addView(segmentScroll, new LinearLayout.LayoutParams(-1, -2));
-        this.tabDivider = this.ui.divider();
-        this.tabDivider.setVisibility(View.INVISIBLE);
-        sticky.addView(this.tabDivider);
+        segmentScroll.setPadding(this.ui.dp(16), this.ui.dp(8), this.ui.dp(16), this.ui.dp(8));
+        sticky.addView(segmentScroll, new FrameLayout.LayoutParams(-1, -2));
         this.tabStrip = sticky;
         this.tabsPinned = false;
         this.content.addView(this.tabStrip, new LinearLayout.LayoutParams(-1, -2));
@@ -990,8 +1015,17 @@ extends Activity {
         this.tabStrip.setTranslationY(pinned ? scrollY - top : 0f);
         if (pinned != this.tabsPinned) {
             this.tabsPinned = pinned;
-            this.tabStrip.setBackgroundColor(pinned ? this.ui.bg : android.graphics.Color.TRANSPARENT);
-            if (this.tabDivider != null) this.tabDivider.setVisibility(pinned ? View.VISIBLE : View.INVISIBLE);
+            if (this.tabTrack != null) {
+                if (pinned) {
+                    this.tabTrack.setBackground(this.ui.floatingBarBg());
+                    this.ui.elevateGlass(this.tabTrack, 14f);
+                    this.tabTrack.setBackdropSource(this.body, this.tabTrack, this.ui.bg);
+                } else {
+                    this.tabTrack.setBackground(this.tabTrackRestingBg);
+                    this.tabTrack.setElevation(0f);
+                    this.tabTrack.setBackdropSource(null, null, 0);
+                }
+            }
         }
     }
 
@@ -1287,6 +1321,7 @@ extends Activity {
             new TeamPanelsView(this.ui, this.detail, this.body).show(this.teamFilter, id -> {
                 this.teamFilter = id;
                 this.render(true);
+                Ui.revealPage(this.body);
             }, this.sortColumn, this.descending, sort -> {
                 this.sortColumn = sort.column();
                 this.descending = sort.descending();

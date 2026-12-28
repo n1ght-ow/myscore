@@ -173,6 +173,8 @@ final class StandingsPage {
 
     void selectSport(String sport, boolean resetScroll) {
         if (sport.equals(selected)) return;
+        List<String> order = CompetitionOrder.load(activity);
+        int dir = Integer.compare(order.indexOf(sport), order.indexOf(selected));
         cancelRequest();
         selected = sport;
         long now = System.currentTimeMillis();
@@ -182,7 +184,7 @@ final class StandingsPage {
         shell.requestLayout();
         refreshIfStale();
         render(resetScroll);
-        if (resetScroll) Ui.revealPage(content);
+        if (resetScroll) Ui.revealHorizontal(content, dir);
     }
 
     void refreshIfStale() {

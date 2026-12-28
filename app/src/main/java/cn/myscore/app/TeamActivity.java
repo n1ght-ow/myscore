@@ -469,6 +469,7 @@ public final class TeamActivity extends Activity {
         list.stopScrollForSelection();
         list.setSelection(0);
         render();
+        Ui.revealPage(list);
     }
     private void append(List<TeamScheduleRow> rows,String title,List<Match> matches) {
         if(matches.isEmpty())return;

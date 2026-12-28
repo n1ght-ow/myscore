@@ -1,3 +1,4 @@
 <resources>
     <item name="brand_s_press_tag" type="id" />
+    <item name="brand_s_backdrop_tag" type="id" />
 </resources>

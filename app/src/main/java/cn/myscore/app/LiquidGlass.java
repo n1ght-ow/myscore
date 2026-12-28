@@ -22,6 +22,7 @@ import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
+import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -29,9 +30,12 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.ViewTreeObserver;
+import android.widget.AbsListView;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.function.BooleanSupplier;
 
 /**
  * Apple iOS 26 Liquid Glass optical renderer and spring press physics,
@@ -46,7 +50,359 @@ import android.widget.TextView;
  * - Luminous ambient backdrop canvas so translucent glass surfaces refract color depth
  */
 final class LiquidGlass {
+    private static boolean capturingBackdrop = false;
+
     private LiquidGlass() {}
+
+    static final class BackdropMath {
+        private BackdropMath() {}
+
+        static float captureScale(float density) {
+            return Math.max(0.5f, Math.min(1.0f, 2.0f / Math.max(1f, density)));
+        }
+
+        static int scaledDimension(int sizePx, float scale) {
+            float clamped = Math.max(0.25f, Math.min(1f, scale));
+            return Math.max(1, Math.round(Math.max(0, sizePx) * clamped));
+        }
+
+        static int outsetPx(float density) {
+            return Math.round(16f * Math.max(1f, density));
+        }
+    }
+
+    /** Exact analytic iOS response + damping spring solver ported from Glass-HQ/liquid-glass (motion/spring.ts). */
+    static final class HqSpring {
+        float value;
+        float target;
+        float velocity;
+        float response;
+        float damping;
+
+        HqSpring(float initial, float response, float damping) {
+            this.value = initial;
+            this.target = initial;
+            this.response = Math.max(0.01f, response);
+            this.damping = Math.max(0.01f, damping);
+        }
+
+        void to(float nextTarget, float nextResponse, float nextDamping) {
+            this.target = nextTarget;
+            this.response = Math.max(0.01f, nextResponse);
+            this.damping = Math.max(0.01f, nextDamping);
+        }
+
+        void jump(float nextValue) {
+            this.value = nextValue;
+            this.target = nextValue;
+            this.velocity = 0f;
+        }
+
+        boolean settled(float rest) {
+            return Math.abs(value - target) <= rest && Math.abs(velocity) <= rest * 10f;
+        }
+
+        boolean step(float dt, float rest) {
+            if (dt <= 0f) return !settled(rest);
+            double w = (2.0 * Math.PI) / response;
+            double k = damping * w;
+            double x = value - target;
+            double b = velocity + k * x;
+            double fall = Math.exp(-k * dt);
+            if (damping < 1f) {
+                double d = w * Math.sqrt(1.0 - damping * damping);
+                double c = Math.cos(d * dt);
+                double s = Math.sin(d * dt);
+                double at = x * c + (b / d) * s;
+                value = (float) (target + fall * at);
+                velocity = (float) (fall * (b * c - d * x * s - k * at));
+            } else {
+                double at = x + b * dt;
+                value = (float) (target + fall * at);
+                velocity = (float) (fall * (b - k * at));
+            }
+            if (settled(rest)) {
+                jump(target);
+                return false;
+            }
+            return true;
+        }
+
+        static float clamp(float v, float lo, float hi) {
+            return Math.min(hi, Math.max(lo, v));
+        }
+
+        static float mix(float a, float b, float t) {
+            return a + (b - a) * t;
+        }
+
+        static float soft(float v, float lo, float hi) {
+            if (hi <= lo) return lo;
+            float give = (hi - lo) / 3f;
+            if (v < lo) return lo + give * (float) Math.tanh((0.55f * (v - lo)) / give);
+            if (v > hi) return hi + give * (float) Math.tanh((0.55f * (v - hi)) / give);
+            return v;
+        }
+    }
+
+    /** QuartzCore glass tone matrix ported from Glass-HQ/liquid-glass (optics/color.ts). */
+    static final class ToneMath {
+        private static final float[] LUMA = {0.2126f, 0.7152f, 0.0722f};
+
+        private ToneMath() {}
+
+        static float[] toneMatrix(float white, float black, float saturation, float veil) {
+            float keep = 1f - veil;
+            float[] matrix = new float[12];
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 3; col++) {
+                    matrix[row * 4 + col] = keep
+                        * (LUMA[col] * (white - black - saturation) + (row == col ? saturation : 0f));
+                }
+                matrix[row * 4 + 3] = keep * black + veil;
+            }
+            return matrix;
+        }
+    }
+
+    /** Whole-bar elastic stretch, press swell, and finger glow ported from Glass-HQ/liquid-glass (motion/flex.ts). */
+    static final class FlexState {
+        final HqSpring scaleX = new HqSpring(1f, 0.3f, 1f);
+        final HqSpring scaleY = new HqSpring(1f, 0.3f, 1f);
+        final HqSpring tx = new HqSpring(0f, 0.3f, 1f);
+        final HqSpring ty = new HqSpring(0f, 0.3f, 1f);
+        private final HqSpring glow = new HqSpring(0f, 0.1f, 1f);
+        private final HqSpring around = new HqSpring(0f, 0.1f, 1f);
+        private final HqSpring spread = new HqSpring(1f, 0.5f, 1f);
+        private final HqSpring glowX = new HqSpring(0f, 0.15f, 1f);
+        private final HqSpring glowY = new HqSpring(0f, 0.15f, 1f);
+
+        private float density = 1f;
+        private float widthDp = 44f, heightDp = 44f;
+        private float fromXdp, fromYdp;
+        private float liftDp, stiffness, insideShare = 0.25f;
+        private float heldResp = 0.3f, heldDamp = 0.625f;
+        private float freeResp = 0.38f, freeDamp = 0.5f;
+        private float glowWeight = 1f, glowAroundWeight = 0.3f;
+        private boolean held = false;
+
+        void press(float xPx, float yPx, float widthPx, float heightPx, float density) {
+            this.density = Math.max(1f, density);
+            widthDp = Math.max(1f, widthPx / this.density);
+            heightDp = Math.max(1f, heightPx / this.density);
+            float t = HqSpring.clamp((Math.min(widthDp, heightDp) - 44f) / 116f, 0f, 1f);
+            float u = HqSpring.clamp((Math.max(widthDp, heightDp) - 44f) / 116f, 0f, 1f);
+            boolean small = Math.max(widthDp, heightDp) < 120f;
+            liftDp = small ? 12f : HqSpring.mix(10f, 4f, t);
+            stiffness = small ? 2200f : HqSpring.mix(5200f, 14000f, t);
+            insideShare = 0.25f;
+            heldResp = HqSpring.mix(0.262f, 0.314f, u);
+            heldDamp = 0.625f;
+            freeResp = HqSpring.mix(0.4f, 0.36f, u);
+            freeDamp = HqSpring.mix(0.375f, 0.6f, u);
+            glowWeight = small ? 1f : HqSpring.mix(1f, 0f, t);
+            glowAroundWeight = small ? 1f : HqSpring.mix(0.3f, 0.2f, t);
+
+            float xDp = xPx / this.density;
+            float yDp = yPx / this.density;
+            fromXdp = xDp;
+            fromYdp = yDp;
+            held = true;
+            if (around.value < 0.01f) {
+                glowX.jump(xDp);
+                glowY.jump(yDp);
+            }
+            spread.jump(1f);
+            glow.to(1f, 0.1f, 1f);
+            around.to(1f, 0.1f, 1f);
+            move(xPx, yPx);
+        }
+
+        void move(float xPx, float yPx) {
+            move(xPx, yPx, 0f);
+        }
+
+        void move(float xPx, float yPx, float overScrollDp) {
+            if (!held) return;
+            float xDp = xPx / density;
+            float yDp = yPx / density;
+            float inX = HqSpring.clamp(xDp, 0f, widthDp);
+            float inY = HqSpring.clamp(yDp, 0f, heightDp);
+            float dx = xDp - fromXdp;
+            float dy = yDp - fromYdp;
+            glowX.to(inX, 0.15f, 1f);
+            glowY.to(inY, 0.15f, 1f);
+            if (Math.hypot(dx, dy) > 50.0) {
+                around.to(0.5f, 0.5f, 1f);
+                spread.to(2f, 0.5f, 1f);
+            }
+            float edgeOver = xDp < 0f ? xDp : (xDp > widthDp ? xDp - widthDp : 0f);
+            float effectiveOver = Math.abs(overScrollDp) >= Math.abs(edgeOver) ? overScrollDp : edgeOver;
+            float extraSx = 0f;
+            float extraSy = 0f;
+            float extraShiftX = 0f;
+            if (Math.abs(effectiveOver) > 0.1f) {
+                float rubber = (float) Math.tanh(Math.abs(effectiveOver) / 85.0);
+                extraSx = rubber * 0.068f;
+                extraSy = -rubber * 0.095f;
+                extraShiftX = Math.signum(effectiveOver) * rubber * 14f * density;
+            }
+            float pullX = (Math.abs(dx) - (1f - insideShare) * Math.abs(inX - fromXdp)) / stiffness;
+            float pullY = (Math.abs(dy) - (1f - insideShare) * Math.abs(inY - fromYdp)) / stiffness;
+            float grown = Math.min(1.055f, 1f + liftDp / Math.max(widthDp, heightDp));
+            float sx = HqSpring.clamp(grown + pullX - pullY + extraSx, 0.94f, 1.09f);
+            float sy = HqSpring.clamp(grown + pullY - pullX + extraSy, 0.93f, 1.08f);
+            float maxShift = 16f * density;
+            float maxShiftY = 10f * density;
+            float shiftX = HqSpring.clamp(widthDp * Math.signum(dx) * pullX * density + extraShiftX, -maxShift, maxShift);
+            float shiftY = HqSpring.clamp(heightDp * Math.signum(dy) * pullY * density, -maxShiftY, maxShiftY);
+            scaleX.to(sx, heldResp, heldDamp);
+            scaleY.to(sy, heldResp, heldDamp);
+            tx.to(shiftX, heldResp, heldDamp);
+            ty.to(shiftY, heldResp, heldDamp);
+        }
+
+        void release() {
+            held = false;
+            scaleX.to(1f, freeResp, freeDamp);
+            scaleY.to(1f, freeResp, freeDamp);
+            tx.to(0f, freeResp, freeDamp);
+            ty.to(0f, freeResp, freeDamp);
+            glow.to(0f, 0.5f, 1f);
+            around.to(0f, 0.5f, 1f);
+            spread.to(4f, 0.5f, 1f);
+        }
+
+        boolean step(float dt) {
+            boolean moving = scaleX.step(dt, 1e-4f);
+            moving |= scaleY.step(dt, 1e-4f);
+            moving |= tx.step(dt, 0.05f);
+            moving |= ty.step(dt, 0.05f);
+            moving |= glow.step(dt, 0.002f);
+            moving |= around.step(dt, 0.002f);
+            moving |= spread.step(dt, 0.002f);
+            moving |= glowX.step(dt, 0.05f);
+            moving |= glowY.step(dt, 0.05f);
+            return moving;
+        }
+
+        boolean isActive() {
+            return held || !scaleX.settled(1e-4f) || !scaleY.settled(1e-4f)
+                || !tx.settled(0.05f) || !ty.settled(0.05f)
+                || glow.value > 0.002f || around.value > 0.002f;
+        }
+
+        float glowAmount() { return glowAroundWeight * around.value; }
+        float glowFill() { return glowWeight * glow.value; }
+        float glowXpx() { return glowX.value * density; }
+        float glowYpx() { return glowY.value * density; }
+        float glowRadiusPx() { return (Math.min(160f, 1.5f * Math.min(widthDp, heightDp)) * 0.5f) * spread.value * density; }
+
+        void reset() {
+            held = false;
+            scaleX.jump(1f);
+            scaleY.jump(1f);
+            tx.jump(0f);
+            ty.jump(0f);
+            glow.jump(0f);
+            around.jump(0f);
+            spread.jump(1f);
+        }
+    }
+
+    /** Velocity-driven lens squash & stretch ported from Glass-HQ/liquid-glass (motion/flex.ts Drift). */
+    static final class DriftState {
+        final HqSpring scaleX = new HqSpring(1f, 0.45f, 0.8f);
+        final HqSpring scaleY = new HqSpring(1f, 0.45f, 0.8f);
+        final HqSpring dx = new HqSpring(0f, 0.45f, 0.8f);
+        final HqSpring dy = new HqSpring(0f, 0.45f, 0.8f);
+
+        private boolean hasSample;
+        private float lastX, lastY;
+        private boolean hasVelocity;
+        private float velX, velY;
+        private float accX, accY;
+        private float accumDt;
+
+        void follow(float cxDp, float cyDp, float wDp, float hDp, boolean held, float dt) {
+            accumDt += dt;
+            if (accumDt < 0.0033f) return;
+            float sampleDt = accumDt;
+            accumDt = 0f;
+            if (sampleDt > 0.05f || !hasSample) {
+                hasSample = true;
+                lastX = cxDp;
+                lastY = cyDp;
+                hasVelocity = false;
+                velX = velY = accX = accY = 0f;
+                return;
+            }
+            float nextX = HqSpring.mix(lastX, cxDp, 0.3f);
+            float nextY = HqSpring.mix(lastY, cyDp, 0.3f);
+            float rawVx = (nextX - lastX) / sampleDt;
+            float rawVy = (nextY - lastY) / sampleDt;
+            lastX = nextX;
+            lastY = nextY;
+            float prevVx = velX, prevVy = velY;
+            if (hasVelocity) {
+                velX = HqSpring.mix(prevVx, rawVx, 0.3f);
+                velY = HqSpring.mix(prevVy, rawVy, 0.3f);
+            } else {
+                velX = rawVx;
+                velY = rawVy;
+                hasVelocity = true;
+            }
+            float rawAx = (Math.abs(velX) - Math.abs(prevVx)) / sampleDt;
+            float rawAy = (Math.abs(velY) - Math.abs(prevVy)) / sampleDt;
+            accX = HqSpring.mix(accX, rawAx, 0.3f);
+            accY = HqSpring.mix(accY, rawAy, 0.3f);
+
+            float t = HqSpring.clamp((Math.min(wDp, hDp) - 37f) / 33f, 0f, 1f);
+            float strength = HqSpring.mix(2000f, 2500f, t);
+            float movement = HqSpring.mix(10f, 100f, t);
+            float least = HqSpring.mix(0.92f, 0.88f, t);
+            float most = HqSpring.mix(1.08f, 1.12f, t);
+            float lowX = Math.max(least, 1f - movement / Math.max(1f, wDp));
+            float highX = Math.min(most, 1f + movement / Math.max(1f, wDp));
+            float lowY = Math.max(least, 1f - movement / Math.max(1f, hDp));
+            float highY = Math.min(most, 1f + movement / Math.max(1f, hDp));
+            float a = accX / strength;
+            float b = accY / strength;
+            float xx = HqSpring.soft(1f + a * (highX - 1f), lowX, highX);
+            float xy = HqSpring.soft(1f + a * (lowY - 1f), lowY, highY);
+            float yy = HqSpring.soft(1f + b * (highY - 1f), lowY, highY);
+            float yx = HqSpring.soft(1f + b * (lowX - 1f), lowX, highX);
+            float resp = HqSpring.mix(0.444f, 0.5f, t);
+            float damp = held ? HqSpring.mix(0.56f, 0.9f, t) : HqSpring.mix(0.56f, 1f, t);
+            scaleX.to(HqSpring.clamp(xx + yx - 1f, 0.86f, 1.14f), resp, damp);
+            scaleY.to(HqSpring.clamp(xy + yy - 1f, 0.86f, 1.14f), resp, damp);
+            dx.to(((1f - xx) * wDp * (velX < 0f ? -1f : 1f)) * 0.5f, resp, damp);
+            dy.to(((1f - yy) * hDp * (velY < 0f ? -1f : 1f)) * 0.5f, resp, damp);
+        }
+
+        boolean step(float dt) {
+            boolean moving = scaleX.step(dt, 1e-4f);
+            moving |= scaleY.step(dt, 1e-4f);
+            moving |= dx.step(dt, 0.01f);
+            moving |= dy.step(dt, 0.01f);
+            return moving;
+        }
+
+        boolean isActive() {
+            return !scaleX.settled(1e-4f) || !scaleY.settled(1e-4f)
+                || !dx.settled(0.01f) || !dy.settled(0.01f);
+        }
+
+        void reset() {
+            hasSample = false;
+            hasVelocity = false;
+            velX = velY = accX = accY = accumDt = 0f;
+            scaleX.jump(1f);
+            scaleY.jump(1f);
+            dx.jump(0f);
+            dy.jump(0f);
+        }
+    }
 
     enum RimStyle {
         /** Diagonal top-left + bottom-right Fresnel specular rim (cards, panels, sheets, sidebars). */
@@ -251,109 +607,268 @@ final class LiquidGlass {
             + "uniform float uRimShine;\n"
             + "uniform float uRimMode;\n" // 0=DIAGONAL, 1=ALONG, 2=BOTTOM_EDGE, 3=SUBTLE
             + "uniform float uDark;\n"
-            + "uniform float3 uTouch;\n" // x, y, press [0..1]
+            + "uniform float4 uGlow;\n" // x, y, amount, fill
+            + "uniform float uGlowRadius;\n"
             + "\n"
-            + "float sdRoundBox(float2 p, float2 b, float4 r) {\n"
-            + "    float2 rr = (p.x > 0.0) ? r.yz : r.xw;\n"
-            + "    float rad = (p.y > 0.0) ? rr.y : rr.x;\n"
-            + "    float2 q = abs(p) - b + rad;\n"
-            + "    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rad;\n"
+            + "const float EXPANSION = 1.516390;\n"
+            + "const float3 LUMA = float3(0.2126, 0.7152, 0.0722);\n"
+            + "\n"
+            + "float3 appleCorner(float2 p, float2 halfSize, float radius) {\n"
+            + "    float rad = max(radius, 0.001);\n"
+            + "    float extent = rad * EXPANSION;\n"
+            + "    float2 circle = clamp((EXPANSION - halfSize / rad) / (EXPANSION - 1.0), 0.0, 1.0);\n"
+            + "    float inset = mix(extent, rad, max(circle.x, circle.y));\n"
+            + "    float2 q = p - halfSize + inset;\n"
+            + "    float2 u = max(float2(0.0), (p - halfSize + extent) / extent);\n"
+            + "    float along = length(u);\n"
+            + "    float high = max(u.x, u.y);\n"
+            + "    float t = high > 0.0 ? min(u.x, u.y) / high : 0.0;\n"
+            + "    float ease = (((-0.5398552 * t + 1.8142069) * t - 1.9336953) * t + 0.3369532) * t + 0.4460091;\n"
+            + "    float smoothC = along + 1.0 - 1.0 / max(0.001, 1.0 - t * t * clamp(along, 0.0, 1.0) * ease);\n"
+            + "    float roundC = length(max(EXPANSION * u - (EXPANSION - 1.0), 0.0)) / EXPANSION + 1.0 - 1.0 / EXPANSION;\n"
+            + "    float2 mixed = mix(float2(smoothC), float2(roundC), circle);\n"
+            + "    float turn = u.y > u.x ? 1.0 : -1.0;\n"
+            + "    float contour = mix(mixed.x, mixed.y, clamp(0.5 - turn + turn * t, 0.0, 1.0)) - 1.0;\n"
+            + "    float2 outside = max(float2(0.0), q);\n"
+            + "    float2 normal = dot(outside, outside) > 0.0 ? normalize(outside) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));\n"
+            + "    return float3(min(max(q.x, q.y), 0.0) + extent * contour, normal);\n"
+            + "}\n"
+            + "\n"
+            + "float lobe(float depth, float height, float cosine, float facing, bool hard, float pxDp) {\n"
+            + "    float t = clamp(depth / max(0.001, height), 0.0, 1.0);\n"
+            + "    float band = hard ? mix(t < 1.0 ? 1.0 : 0.0, 1.0 - t, 0.75) : 1.0 - t;\n"
+            + "    band *= clamp(depth / pxDp + 0.5, 0.0, 1.0) * clamp((height - depth) / pxDp + 0.5, 0.0, 1.0);\n"
+            + "    return band * clamp((facing - cosine) / max(1.0 - cosine, 0.0001), 0.0, 1.0);\n"
+            + "}\n"
+            + "\n"
+            + "float shine(float value, float amount) {\n"
+            + "    return value / max(0.0001, (1.0 - value) * (1.0 / amount - 2.0) + 1.0);\n"
             + "}\n"
             + "\n"
             + "half4 main(float2 fragCoord) {\n"
-            + "    float2 halfSize = uSize * 0.5;\n"
-            + "    float2 p = fragCoord - halfSize;\n"
-            + "    float maxR = min(halfSize.x, halfSize.y);\n"
-            + "    float4 r = min(uRadii, float4(maxR));\n"
-            + "    float d = sdRoundBox(p, halfSize, r);\n"
-            + "    float aa = smoothstep(0.6, -0.6, d);\n"
+            + "    float invD = 1.0 / max(1.0, uDensity);\n"
+            + "    float2 sizeDp = uSize * invD;\n"
+            + "    float2 halfDp = sizeDp * 0.5;\n"
+            + "    float2 localDp = fragCoord * invD - halfDp;\n"
+            + "    float2 side = float2(localDp.x < 0.0 ? -1.0 : 1.0, localDp.y < 0.0 ? -1.0 : 1.0);\n"
+            + "    float4 rDp = min(uRadii * invD, float4(min(halfDp.x, halfDp.y)));\n"
+            + "    float rad = side.y < 0.0 ? (side.x < 0.0 ? rDp.x : rDp.y) : (side.x < 0.0 ? rDp.w : rDp.z);\n"
+            + "    float3 shape = appleCorner(abs(localDp), halfDp, rad);\n"
+            + "    float d = shape.x;\n"
+            + "    float2 normal = shape.yz * side;\n"
+            + "    float aa = clamp(0.5 - d / invD, 0.0, 1.0);\n"
             + "    if (aa <= 0.001) return half4(0.0);\n"
-            + "    float depthPx = max(0.0, -d);\n"
-            + "    float depthDp = depthPx / max(1.0, uDensity);\n"
+            + "    float depth = max(0.0, -d);\n"
             + "\n"
-            + "    // Outward SDF normal\n"
-            + "    float eps = 0.75;\n"
-            + "    float nx = sdRoundBox(p + float2(eps, 0.0), halfSize, r) - sdRoundBox(p - float2(eps, 0.0), halfSize, r);\n"
-            + "    float ny = sdRoundBox(p + float2(0.0, eps), halfSize, r) - sdRoundBox(p - float2(0.0, eps), halfSize, r);\n"
-            + "    float nLen = max(0.0001, length(float2(nx, ny)));\n"
-            + "    float2 n = float2(nx, ny) / nLen;\n"
-            + "\n"
-            + "    // Base translucent glass + subtle vertical optical refraction gradient\n"
             + "    float vNorm = clamp(fragCoord.y / max(1.0, uSize.y), 0.0, 1.0);\n"
             + "    float hNorm = clamp(fragCoord.x / max(1.0, uSize.x), 0.0, 1.0);\n"
             + "    float3 rgb = uFill.rgb;\n"
             + "    float alpha = uFill.a;\n"
-            + "\n"
-            + "    // Optional competition/status glass tint (glisse data-tint blend)\n"
             + "    if (uTint.a > 0.001) {\n"
-            + "        float tintMix = uTint.a * (1.0 - 0.35 * vNorm) * (1.0 - 0.20 * hNorm);\n"
+            + "        float tintMix = uTint.a * (1.0 - 0.32 * vNorm) * (1.0 - 0.18 * hNorm);\n"
             + "        rgb = mix(rgb, uTint.rgb, clamp(tintMix, 0.0, 0.88));\n"
             + "        alpha = max(alpha, clamp(uFill.a + uTint.a * 0.25, 0.0, 0.96));\n"
             + "    }\n"
             + "\n"
-            + "    // Soft internal top-down glass luminosity (refraction depth)\n"
-            + "    float topSweep = exp(-vNorm * 3.8) * (uDark > 0.5 ? 0.065 : 0.14);\n"
-            + "    float bottomBounce = exp(-(1.0 - vNorm) * 6.0) * (uDark > 0.5 ? 0.035 : 0.06);\n"
-            + "    rgb += float3(topSweep + bottomBounce);\n"
+            + "    // Clear QuartzCore top sweep & bounce\n"
+            + "    float topSweep = exp(-vNorm * 3.8) * (uDark > 0.5 ? 0.06 : 0.14);\n"
+            + "    float botBounce = exp(-(1.0 - vNorm) * 5.8) * (uDark > 0.5 ? 0.03 : 0.06);\n"
+            + "    rgb += float3(topSweep + botBounce);\n"
             + "\n"
-            + "    // Specular Fresnel rim light (exact 0kzh/glisse rimMap & alongRimMap math)\n"
-            + "    float rimLight = 0.0;\n"
-            + "    float3 dispersion = float3(0.0);\n"
-            + "    if (uRimMode < 0.5) {\n"
-            + "        // DIAGONAL: glisse rimMap\n"
-            + "        float facing = abs(n.x + n.y);\n"
-            + "        float rimW = 1.35 * sqrt(max(1.0, facing));\n"
-            + "        float along = depthDp / rimW;\n"
-            + "        if (along < 1.0) {\n"
-            + "            rimLight = uRimShine * pow(min(1.0, facing), 1.5) * (1.0 - pow(along, 1.5));\n"
-            + "        }\n"
-            + "        // Subtle soft bevel refraction glow just inside top-left & bottom-right corners\n"
-            + "        float innerGlow = exp(-depthDp / 3.4) * pow(min(1.0, facing), 1.8) * uRimShine * 0.22;\n"
-            + "        rimLight = min(1.0, rimLight + innerGlow);\n"
-            + "        // Subtle optical dispersion prism along curved bezel (glisse dispersion 0.6)\n"
-            + "        float prism = exp(-depthDp / 2.6) * pow(min(1.0, facing), 2.0) * (uDark > 0.5 ? 0.055 : 0.045);\n"
-            + "        dispersion = (n.y < 0.0) ? float3(-0.3, 0.55, 1.0) * prism : float3(0.9, 0.45, 0.85) * (prism * 0.75);\n"
-            + "    } else if (uRimMode < 1.5) {\n"
-            + "        // ALONG: glisse alongRimMap for buttons, chips, tab bars, segmented controls\n"
-            + "        float vertical = min(1.0, abs(n.y));\n"
-            + "        float edgeBand = (depthDp < 1.25) ? (1.0 - pow(depthDp / 1.25, 1.5)) : 0.0;\n"
-            + "        float innerGlow = 0.31 * exp(-depthDp / 2.1) * step(depthDp, 7.2);\n"
-            + "        rimLight = min(1.0, uRimShine * vertical * (edgeBand + innerGlow));\n"
-            + "        // Subtle side shading where edge stands upright\n"
-            + "        float sideShade = (1.0 - vertical) * exp(-depthDp / 1.8) * (uDark > 0.5 ? 0.06 : 0.045);\n"
-            + "        rgb -= float3(sideShade);\n"
-            + "        float prism = exp(-depthDp / 2.2) * vertical * (uDark > 0.5 ? 0.04 : 0.035);\n"
-            + "        dispersion = (n.y < 0.0) ? float3(0.2, 0.7, 1.0) * prism : float3(0.85, 0.6, 1.0) * (prism * 0.6);\n"
+            + "    // Apple QuartzCore color-preserving highlight lobes\n"
+            + "    float hSpread = mix(1.39626, 1.5708, clamp((min(sizeDp.x, sizeDp.y) - 96.0) / 96.0, 0.0, 1.0));\n"
+            + "    float cosHard = cos(hSpread);\n"
+            + "    float cosSoft = cos(hSpread * 0.65);\n"
+            + "    float spec = 0.0;\n"
+            + "    if (uRimMode < 1.5) {\n"
+            + "        float lUp = shine(lobe(depth, 1.0, cosHard, -normal.y, true, invD), 0.5)\n"
+            + "            + shine(lobe(depth, 7.5, cosSoft, -normal.y, false, invD), 0.5) * 0.16;\n"
+            + "        float lDn = shine(lobe(depth, 1.0, cosHard, normal.y, true, invD), 0.5)\n"
+            + "            + shine(lobe(depth, 7.5, cosSoft, normal.y, false, invD), 0.5) * 0.16;\n"
+            + "        spec = clamp((lUp + lDn) * (uRimMode < 0.5 ? uRimShine * 1.15 : uRimShine * 1.35), 0.0, 0.9);\n"
             + "    } else if (uRimMode < 2.5) {\n"
-            + "        // BOTTOM_EDGE: header glass bar with crisp bottom specular lip\n"
-            + "        float fromBottom = (uSize.y - fragCoord.y) / max(1.0, uDensity);\n"
-            + "        if (fromBottom < 1.4) {\n"
-            + "            rimLight = uRimShine * 0.65 * (1.0 - fromBottom / 1.4);\n"
-            + "        }\n"
-            + "    } else {\n"
-            + "        // SUBTLE\n"
-            + "        if (depthDp < 1.0) rimLight = uRimShine * 0.35 * (1.0 - depthDp);\n"
+            + "        float fromBottom = (uSize.y - fragCoord.y) * invD;\n"
+            + "        if (fromBottom < 1.4) spec = uRimShine * 0.65 * (1.0 - fromBottom / 1.4);\n"
+            + "    } else if (depth < 1.0) {\n"
+            + "        spec = uRimShine * 0.35 * (1.0 - depth);\n"
+            + "    }\n"
+            + "    float luma = dot(rgb, LUMA);\n"
+            + "    float3 vivid = 1.3333 * (rgb - luma) + 1.2667 * luma + (uDark > 0.5 ? 0.22 : 0.26);\n"
+            + "    rgb = mix(rgb, clamp(vivid, 0.0, 1.0), spec);\n"
+            + "\n"
+            + "    // Side hairline rim\n"
+            + "    float edgeLine = (depth < 0.75) ? uEdge.a * (1.0 - depth / 0.75) : 0.0;\n"
+            + "    float edgeContrib = edgeLine * (1.0 - spec);\n"
+            + "    rgb = mix(rgb, uEdge.rgb, clamp(edgeContrib, 0.0, 1.0));\n"
+            + "\n"
+            + "    // Apple finger glow (glass.frag lines 287-294)\n"
+            + "    float gFill = uGlow.w;\n"
+            + "    float gAmt = uGlow.z;\n"
+            + "    float glowSpec = 0.0;\n"
+            + "    if (gFill + gAmt > 0.004) {\n"
+            + "        float gl = dot(rgb, LUMA);\n"
+            + "        rgb = mix(rgb, float3(gl + 1.2 * (rgb - gl) + 0.05), clamp(gFill * 0.55, 0.0, 0.6));\n"
+            + "        float dist = length(fragCoord - uGlow.xy) / max(1.0, uGlowRadius);\n"
+            + "        float gGain = uDark > 0.5 ? 3.2 : 1.67;\n"
+            + "        float3 lit = (gl + 1.5 * (rgb - gl)) * gGain;\n"
+            + "        float gWeight = gAmt * 0.393 * exp(-1.2 * dist * dist);\n"
+            + "        rgb = mix(rgb, clamp(lit, 0.0, 1.0), clamp(gWeight, 0.0, 0.85));\n"
+            + "        glowSpec = clamp(gWeight * 0.45 + gFill * 0.14, 0.0, 0.45);\n"
+            + "    }\n"
+            + "    float outAlpha = clamp(alpha + spec * (1.0 - alpha) + edgeContrib * (1.0 - alpha) + glowSpec * (1.0 - alpha), 0.0, 1.0) * aa;\n"
+            + "    return half4(clamp(rgb, 0.0, 1.0) * outAlpha, outAlpha);\n"
+            + "}\n";
+
+        private static final String AGSL_CLEAR_BACKDROP = ""
+            + "uniform shader uBackdrop;\n"
+            + "uniform float2 uSize;\n"
+            + "uniform float2 uBackdropSize;\n"
+            + "uniform float4 uBackdropMap;\n" // scaleX, scaleY, padX*scaleX, padY*scaleY
+            + "uniform float4 uRadii;\n" // tl, tr, br, bl
+            + "uniform float uDensity;\n"
+            + "uniform float4 uFace0;\n"
+            + "uniform float4 uFace1;\n"
+            + "uniform float4 uFace2;\n"
+            + "uniform float4 uFill;\n"
+            + "uniform float uDark;\n"
+            + "uniform float4 uGlow;\n" // x, y, amount, fill
+            + "uniform float uGlowRadius;\n"
+            + "\n"
+            + "const float EXPANSION = 1.516390;\n"
+            + "const float3 LUMA = float3(0.2126, 0.7152, 0.0722);\n"
+            + "\n"
+            + "float3 appleCorner(float2 p, float2 halfSize, float radius) {\n"
+            + "    float rad = max(radius, 0.001);\n"
+            + "    float extent = rad * EXPANSION;\n"
+            + "    float2 circle = clamp((EXPANSION - halfSize / rad) / (EXPANSION - 1.0), 0.0, 1.0);\n"
+            + "    float inset = mix(extent, rad, max(circle.x, circle.y));\n"
+            + "    float2 q = p - halfSize + inset;\n"
+            + "    float2 u = max(float2(0.0), (p - halfSize + extent) / extent);\n"
+            + "    float along = length(u);\n"
+            + "    float high = max(u.x, u.y);\n"
+            + "    float t = high > 0.0 ? min(u.x, u.y) / high : 0.0;\n"
+            + "    float ease = (((-0.5398552 * t + 1.8142069) * t - 1.9336953) * t + 0.3369532) * t + 0.4460091;\n"
+            + "    float smoothC = along + 1.0 - 1.0 / max(0.001, 1.0 - t * t * clamp(along, 0.0, 1.0) * ease);\n"
+            + "    float roundC = length(max(EXPANSION * u - (EXPANSION - 1.0), 0.0)) / EXPANSION + 1.0 - 1.0 / EXPANSION;\n"
+            + "    float2 mixed = mix(float2(smoothC), float2(roundC), circle);\n"
+            + "    float turn = u.y > u.x ? 1.0 : -1.0;\n"
+            + "    float contour = mix(mixed.x, mixed.y, clamp(0.5 - turn + turn * t, 0.0, 1.0)) - 1.0;\n"
+            + "    float2 outside = max(float2(0.0), q);\n"
+            + "    float2 normal = dot(outside, outside) > 0.0 ? normalize(outside) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));\n"
+            + "    return float3(min(max(q.x, q.y), 0.0) + extent * contour, normal);\n"
+            + "}\n"
+            + "\n"
+            + "float bendArc(float depth, float amount, float height) {\n"
+            + "    float s = clamp(depth / max(0.001, height), 0.0, 1.0);\n"
+            + "    float t = 1.0 - s;\n"
+            + "    return amount * mix(t * t, 1.0 - sqrt(max(0.0, (2.0 - s) * s)), smoothstep(0.0, 0.35, s));\n"
+            + "}\n"
+            + "\n"
+            + "float3 samplePage(float2 pDp, float softDp) {\n"
+            + "    float2 uvMax = max(float2(0.5), uBackdropSize - float2(0.5));\n"
+            + "    float2 uv = pDp * uDensity * uBackdropMap.xy + uBackdropMap.zw;\n"
+            + "    float2 off = float2(softDp * uDensity) * uBackdropMap.xy;\n"
+            + "    half4 c0 = uBackdrop.eval(clamp(uv, float2(0.5), uvMax));\n"
+            + "    half4 c1 = uBackdrop.eval(clamp(uv + float2(off.x, 0.0), float2(0.5), uvMax));\n"
+            + "    half4 c2 = uBackdrop.eval(clamp(uv - float2(off.x, 0.0), float2(0.5), uvMax));\n"
+            + "    half4 c3 = uBackdrop.eval(clamp(uv + float2(0.0, off.y), float2(0.5), uvMax));\n"
+            + "    half4 c4 = uBackdrop.eval(clamp(uv - float2(0.0, off.y), float2(0.5), uvMax));\n"
+            + "    return float3(c0.rgb * 0.44 + (c1.rgb + c2.rgb + c3.rgb + c4.rgb) * 0.14);\n"
+            + "}\n"
+            + "\n"
+            + "float3 applyTone(float3 c) {\n"
+            + "    float4 v = float4(c, 1.0);\n"
+            + "    return clamp(float3(dot(uFace0, v), dot(uFace1, v), dot(uFace2, v)), 0.0, 1.0);\n"
+            + "}\n"
+            + "\n"
+            + "float lobe(float depth, float height, float cosine, float facing, bool hard, float pxDp) {\n"
+            + "    float t = clamp(depth / max(0.001, height), 0.0, 1.0);\n"
+            + "    float band = hard ? mix(t < 1.0 ? 1.0 : 0.0, 1.0 - t, 0.75) : 1.0 - t;\n"
+            + "    band *= clamp(depth / pxDp + 0.5, 0.0, 1.0) * clamp((height - depth) / pxDp + 0.5, 0.0, 1.0);\n"
+            + "    return band * clamp((facing - cosine) / max(1.0 - cosine, 0.0001), 0.0, 1.0);\n"
+            + "}\n"
+            + "\n"
+            + "float shine(float value, float amount) {\n"
+            + "    return value / max(0.0001, (1.0 - value) * (1.0 / amount - 2.0) + 1.0);\n"
+            + "}\n"
+            + "\n"
+            + "half4 main(float2 fragCoord) {\n"
+            + "    float invD = 1.0 / max(1.0, uDensity);\n"
+            + "    float2 sizeDp = uSize * invD;\n"
+            + "    float2 halfDp = sizeDp * 0.5;\n"
+            + "    float2 pDp = fragCoord * invD;\n"
+            + "    float2 localDp = pDp - halfDp;\n"
+            + "    float2 sideSign = float2(localDp.x < 0.0 ? -1.0 : 1.0, localDp.y < 0.0 ? -1.0 : 1.0);\n"
+            + "    float4 rDp = min(uRadii * invD, float4(min(halfDp.x, halfDp.y)));\n"
+            + "    float rad = sideSign.y < 0.0 ? (sideSign.x < 0.0 ? rDp.x : rDp.y) : (sideSign.x < 0.0 ? rDp.w : rDp.z);\n"
+            + "    float3 shape = appleCorner(abs(localDp), halfDp, rad);\n"
+            + "    float d = shape.x;\n"
+            + "    float2 normal = shape.yz * sideSign;\n"
+            + "    float aa = clamp(0.5 - d / invD, 0.0, 1.0);\n"
+            + "    if (aa <= 0.001) return half4(0.0);\n"
+            + "\n"
+            + "    float shortSide = min(sizeDp.x, sizeDp.y);\n"
+            + "    float depth = max(0.0, -d);\n"
+            + "    float innerH = min(0.36 * shortSide, 20.0);\n"
+            + "    float innerA = -min(0.42 * shortSide, 22.0);\n"
+            + "    float inner = bendArc(depth, innerA, innerH);\n"
+            + "    float softDp = 0.72 * mix(0.65, 1.15, clamp(depth / max(1.0, innerH), 0.0, 1.0));\n"
+            + "    float3 rgb = samplePage(pDp + inner * normal, softDp);\n"
+            + "\n"
+            + "    // Secondary QuartzCore outer lip ray pulling pixels from the 16dp outset margin\n"
+            + "    float edgeLip = clamp(1.0 - depth / 1.3, 0.0, 1.0);\n"
+            + "    if (edgeLip > 0.001) {\n"
+            + "        float outer = bendArc(depth, 0.16 * shortSide, 0.125 * shortSide);\n"
+            + "        float3 lipCol = samplePage(pDp + outer * normal, 0.6);\n"
+            + "        rgb = mix(rgb, lipCol, 0.32 * edgeLip);\n"
             + "    }\n"
             + "\n"
-            + "    // Crisp 0.65dp outer edge hairline under the specular rim (glisse --lg-edge)\n"
-            + "    float edgeLine = (depthDp < 0.75) ? uEdge.a * (1.0 - depthDp / 0.75) : 0.0;\n"
-            + "    float edgeContrib = edgeLine * (1.0 - rimLight);\n"
-            + "\n"
-            + "    // Touch-following radial specular glow (glisse .lg-glass[data-interactive]::after)\n"
-            + "    float touchGlow = 0.0;\n"
-            + "    if (uTouch.z > 0.005) {\n"
-            + "        float dist = length(fragCoord - uTouch.xy);\n"
-            + "        float glowR = max(140.0 * uDensity, max(uSize.x, uSize.y) * 0.75);\n"
-            + "        touchGlow = exp(-pow(dist / glowR, 1.6)) * uTouch.z * (uDark > 0.5 ? 0.22 : 0.32);\n"
+            + "    // Subtle tangential edge prism inside outer curved bevel\n"
+            + "    float bezel = clamp(depth / max(1.0, innerH), 0.0, 1.0);\n"
+            + "    if (bezel < 0.75) {\n"
+            + "        float splitDp = (1.0 - bezel) * (1.0 - bezel) * 0.42;\n"
+            + "        float3 redS = samplePage(pDp + (inner - splitDp) * normal, softDp * 0.7);\n"
+            + "        float3 blueS = samplePage(pDp + (inner + splitDp) * normal, softDp * 0.7);\n"
+            + "        float pm = (1.0 - bezel) * (1.0 - bezel) * 0.45;\n"
+            + "        rgb = float3(mix(rgb.r, redS.r, pm), rgb.g, mix(rgb.b, blueS.b, pm));\n"
             + "    }\n"
             + "\n"
-            + "    rgb = clamp(rgb + dispersion, 0.0, 1.0);\n"
-            + "    // Composite edge hairline + white specular rim + touch bloom over glass fill\n"
-            + "    float3 litColor = mix(rgb, uEdge.rgb, clamp(edgeContrib, 0.0, 1.0));\n"
-            + "    float spec = clamp(rimLight + touchGlow, 0.0, 0.92);\n"
-            + "    litColor = mix(litColor, float3(1.0), spec);\n"
-            + "    float outAlpha = clamp(alpha + spec * (1.0 - alpha) + edgeContrib * (1.0 - alpha), 0.0, 1.0) * aa;\n"
-            + "    return half4(litColor * outAlpha, outAlpha);\n"
+            + "    // QuartzCore clear tone matrix + whisper of theme tint\n"
+            + "    rgb = applyTone(rgb);\n"
+            + "    rgb = mix(rgb, uFill.rgb, uDark > 0.5 ? 0.12 : 0.16);\n"
+            + "\n"
+            + "    // Side hairline rim defining left/right arcs\n"
+            + "    float rimH = invD < 0.5 ? 1.6 * invD : invD;\n"
+            + "    float rimBand = (depth < rimH * 1.4) ? (1.0 - depth / (rimH * 1.4)) : 0.0;\n"
+            + "    float cosRim = cos(1.85);\n"
+            + "    float sideLobe = max(clamp((normal.x - cosRim) / (1.0 - cosRim), 0.0, 1.0),\n"
+            + "                         clamp((-normal.x - cosRim) / (1.0 - cosRim), 0.0, 1.0));\n"
+            + "    float hairline = rimBand * sideLobe * 0.42;\n"
+            + "    rgb = rgb * (1.0 + (uDark > 0.5 ? 0.35 : -0.22) * hairline * (3.0 - 2.0 * rgb));\n"
+            + "\n"
+            + "    // Apple QuartzCore color-preserving highlight lobes\n"
+            + "    float hSpread = mix(1.39626, 1.5708, clamp((shortSide - 96.0) / 96.0, 0.0, 1.0));\n"
+            + "    float cosHard = cos(hSpread);\n"
+            + "    float cosSoft = cos(hSpread * 0.65);\n"
+            + "    float light = shine(lobe(depth, 1.0, cosHard, -normal.y, true, invD), 0.5)\n"
+            + "        + shine(lobe(depth, 8.0, cosSoft, -normal.y, false, invD), 0.5) * 0.15\n"
+            + "        + shine(lobe(depth, 1.0, cosHard, normal.y, true, invD), 0.5)\n"
+            + "        + shine(lobe(depth, 8.0, cosSoft, normal.y, false, invD), 0.5) * 0.15;\n"
+            + "    light = clamp(light, 0.0, 0.88);\n"
+            + "    float luma = dot(rgb, LUMA);\n"
+            + "    float3 vivid = 1.3333 * (rgb - luma) + 1.2667 * luma + (uDark > 0.5 ? 0.19 : 0.24);\n"
+            + "    rgb = mix(rgb, clamp(vivid, 0.0, 1.0), light);\n"
+            + "\n"
+            + "    // Apple finger press glow (glass.frag lines 287-294)\n"
+            + "    if (uGlow.w + uGlow.z > 0.004) {\n"
+            + "        float gl = dot(rgb, LUMA);\n"
+            + "        rgb = mix(rgb, float3(gl + 1.2 * (rgb - gl) + 0.05), clamp(uGlow.w * 0.5, 0.0, 0.55));\n"
+            + "        float gd = length(fragCoord - uGlow.xy) / max(1.0, uGlowRadius);\n"
+            + "        float gGain = uDark > 0.5 ? 3.2 : 1.67;\n"
+            + "        float3 lit = (gl + 1.5 * (rgb - gl)) * gGain;\n"
+            + "        rgb = mix(rgb, clamp(lit, 0.0, 1.0), clamp(uGlow.z * 0.393 * exp(-1.2 * gd * gd), 0.0, 0.85));\n"
+            + "    }\n"
+            + "    return half4(clamp(rgb, 0.0, 1.0) * aa, aa);\n"
             + "}\n";
 
         private final float density;
@@ -366,6 +881,7 @@ final class LiquidGlass {
         private final float tl, tr, br, bl;
 
         private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint backdropPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -377,8 +893,13 @@ final class LiquidGlass {
         private final Path strokePath = new Path();
 
         private RuntimeShader runtimeShader;
+        private RuntimeShader backdropRuntimeShader;
+        private BitmapShader backdropShader;
+        private int backdropW, backdropH, backdropPadPx;
+        private final float[] clearFaceMatrix;
+        private boolean backdropShaderUnavailable;
         private boolean shaderAvailable;
-        private float touchX = -1f, touchY = -1f, touchPress = 0f;
+        private float touchX = -1f, touchY = -1f, glowAmount = 0f, glowFill = 0f, glowRadiusPx = 0f;
         private int lastW = -1, lastH = -1;
 
         GlassDrawable(float density, boolean dark, int fillColor, int tintColor, int edgeColor,
@@ -400,6 +921,9 @@ final class LiquidGlass {
             this.tr = tr;
             this.br = br;
             this.bl = bl;
+            this.clearFaceMatrix = dark
+                ? ToneMath.toneMatrix(1.08f, 0.055f, 1.08f, 0.04f)
+                : ToneMath.toneMatrix(1.06f, 0.12f, 1.06f, 0.14f);
 
             fillPaint.setStyle(Paint.Style.FILL);
             fillPaint.setColor(fillColor);
@@ -422,15 +946,36 @@ final class LiquidGlass {
             }
         }
 
-        void setTouchLight(float x, float y, float press) {
-            float clamped = Math.max(0f, Math.min(1f, press));
-            if (Math.abs(touchX - x) < 0.5f && Math.abs(touchY - y) < 0.5f && Math.abs(touchPress - clamped) < 0.005f) {
+        void setBackdropShader(BitmapShader shader, int width, int height, int padPx) {
+            if (backdropShader == shader && backdropW == width && backdropH == height && backdropPadPx == padPx) return;
+            backdropShader = shader;
+            backdropW = width;
+            backdropH = height;
+            backdropPadPx = padPx;
+            invalidateSelf();
+        }
+
+        void setFingerGlow(float x, float y, float amount, float fill, float radiusPx) {
+            float ca = Math.max(0f, Math.min(1f, amount));
+            float cf = Math.max(0f, Math.min(1f, fill));
+            float cr = Math.max(1f, radiusPx);
+            if (Math.abs(touchX - x) < 0.5f && Math.abs(touchY - y) < 0.5f
+                && Math.abs(glowAmount - ca) < 0.004f && Math.abs(glowFill - cf) < 0.004f
+                && Math.abs(glowRadiusPx - cr) < 0.5f) {
                 return;
             }
             touchX = x;
             touchY = y;
-            touchPress = clamped;
+            glowAmount = ca;
+            glowFill = cf;
+            glowRadiusPx = cr;
             invalidateSelf();
+        }
+
+        void setTouchLight(float x, float y, float press) {
+            float clamped = Math.max(0f, Math.min(1f, press));
+            float r = Math.max(120f * density, Math.max(rect.width(), rect.height()) * 0.6f);
+            setFingerGlow(x, y, clamped, clamped * 0.4f, r);
         }
 
         @Override
@@ -517,7 +1062,50 @@ final class LiquidGlass {
             int w = b.width();
             int h = b.height();
 
-            if (shaderAvailable && Build.VERSION.SDK_INT >= 33 && runtimeShader != null) {
+            if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated() && !capturingBackdrop
+                && backdropShader != null && backdropW > 0 && backdropH > 0 && !backdropShaderUnavailable) {
+                try {
+                    if (backdropRuntimeShader == null) {
+                        backdropRuntimeShader = new RuntimeShader(AGSL_CLEAR_BACKDROP);
+                    }
+                    float capW = Math.max(1f, w + 2f * backdropPadPx);
+                    float capH = Math.max(1f, h + 2f * backdropPadPx);
+                    float mapSx = backdropW / capW;
+                    float mapSy = backdropH / capH;
+                    backdropRuntimeShader.setInputShader("uBackdrop", backdropShader);
+                    backdropRuntimeShader.setFloatUniform("uSize", w, h);
+                    backdropRuntimeShader.setFloatUniform("uBackdropSize", backdropW, backdropH);
+                    backdropRuntimeShader.setFloatUniform("uBackdropMap", mapSx, mapSy, backdropPadPx * mapSx, backdropPadPx * mapSy);
+                    backdropRuntimeShader.setFloatUniform("uRadii", tl, tr, br, bl);
+                    backdropRuntimeShader.setFloatUniform("uDensity", density);
+                    backdropRuntimeShader.setFloatUniform("uFace0", clearFaceMatrix[0], clearFaceMatrix[1], clearFaceMatrix[2], clearFaceMatrix[3]);
+                    backdropRuntimeShader.setFloatUniform("uFace1", clearFaceMatrix[4], clearFaceMatrix[5], clearFaceMatrix[6], clearFaceMatrix[7]);
+                    backdropRuntimeShader.setFloatUniform("uFace2", clearFaceMatrix[8], clearFaceMatrix[9], clearFaceMatrix[10], clearFaceMatrix[11]);
+                    backdropRuntimeShader.setFloatUniform("uFill",
+                        Color.red(fillColor) / 255f, Color.green(fillColor) / 255f,
+                        Color.blue(fillColor) / 255f, Color.alpha(fillColor) / 255f);
+                    backdropRuntimeShader.setFloatUniform("uDark", dark ? 1f : 0f);
+                    float tx = touchX >= 0f ? touchX : w * 0.5f;
+                    float ty = touchY >= 0f ? touchY : h * 0.5f;
+                    float gr = glowRadiusPx > 0f ? glowRadiusPx : Math.max(80f * density, Math.min(w, h) * 0.75f);
+                    backdropRuntimeShader.setFloatUniform("uGlow", tx, ty, glowAmount, glowFill);
+                    backdropRuntimeShader.setFloatUniform("uGlowRadius", gr);
+                    backdropPaint.setShader(backdropRuntimeShader);
+
+                    canvas.save();
+                    canvas.translate(b.left, b.top);
+                    canvas.drawRect(0, 0, w, h, backdropPaint);
+                    canvas.restore();
+                    return;
+                } catch (RuntimeException error) {
+                    backdropShaderUnavailable = true;
+                    if (BuildConfig.DEBUG) {
+                        android.util.Log.w("MyScoreGlass", "Using flat glass shader for floating base", error);
+                    }
+                }
+            }
+
+            if (shaderAvailable && Build.VERSION.SDK_INT >= 33 && runtimeShader != null && canvas.isHardwareAccelerated()) {
                 runtimeShader.setFloatUniform("uSize", w, h);
                 runtimeShader.setFloatUniform("uRadii", tl, tr, br, bl);
                 runtimeShader.setFloatUniform("uDensity", density);
@@ -538,7 +1126,9 @@ final class LiquidGlass {
                 runtimeShader.setFloatUniform("uDark", dark ? 1f : 0f);
                 float tx = touchX >= 0f ? touchX : w * 0.5f;
                 float ty = touchY >= 0f ? touchY : h * 0.5f;
-                runtimeShader.setFloatUniform("uTouch", tx, ty, touchPress);
+                float gr = glowRadiusPx > 0f ? glowRadiusPx : Math.max(80f * density, Math.min(w, h) * 0.75f);
+                runtimeShader.setFloatUniform("uGlow", tx, ty, glowAmount, glowFill);
+                runtimeShader.setFloatUniform("uGlowRadius", gr);
 
                 canvas.save();
                 canvas.translate(b.left, b.top);
@@ -557,11 +1147,11 @@ final class LiquidGlass {
             canvas.clipPath(clipPath);
             canvas.drawPath(clipPath, fillPaint);
             canvas.drawRect(rect, sheenPaint);
-            if (touchPress > 0.01f) {
+            if (glowAmount > 0.01f || glowFill > 0.01f) {
                 float tx = touchX >= 0f ? b.left + touchX : b.exactCenterX();
                 float ty = touchY >= 0f ? b.top + touchY : b.exactCenterY();
-                float radius = Math.max(120f * density, Math.max(w, h) * 0.7f);
-                int a = Math.round(touchPress * (dark ? 56 : 84));
+                float radius = glowRadiusPx > 0f ? glowRadiusPx : Math.max(120f * density, Math.max(w, h) * 0.7f);
+                int a = Math.round(Math.max(glowAmount, glowFill) * (dark ? 56 : 84));
                 touchPaint.setShader(new RadialGradient(
                     tx, ty, radius,
                     new int[]{Color.argb(a, 255, 255, 255), Color.argb(a / 3, 255, 255, 255), 0x00FFFFFF},
@@ -633,6 +1223,127 @@ final class LiquidGlass {
         view.setTag(R.id.brand_s_press_tag, controller);
         view.setOnTouchListener(controller);
         view.addOnAttachStateChangeListener(controller);
+    }
+
+    /** Jelly spring press bounce (ζ = 0.42 on release) with finger glow mapped onto visualPill, zero ripple shadow. */
+    @SuppressLint("ClickableViewAccessibility")
+    static void attachJellyPress(View hitTarget, View visualPill) {
+        if (hitTarget == null || visualPill == null) return;
+        if (hitTarget instanceof ViewGroup vg) {
+            vg.setClipChildren(false);
+            vg.setClipToPadding(false);
+        }
+        Object existing = hitTarget.getTag(R.id.brand_s_press_tag);
+        if (existing instanceof JellyPressController jpc && jpc.visual == visualPill) return;
+        JellyPressController controller = new JellyPressController(hitTarget, visualPill);
+        hitTarget.setTag(R.id.brand_s_press_tag, controller);
+        hitTarget.setOnTouchListener(controller);
+        hitTarget.addOnAttachStateChangeListener(controller);
+    }
+
+    private static final class JellyPressController implements View.OnTouchListener, View.OnAttachStateChangeListener, Choreographer.FrameCallback {
+        private final View hit;
+        final View visual;
+        private final HqSpring scaleX = new HqSpring(1f, 0.34f, 0.42f);
+        private final HqSpring scaleY = new HqSpring(1f, 0.34f, 0.42f);
+        private final HqSpring glow = new HqSpring(0f, 0.14f, 1f);
+        private float glowX = -1f, glowY = -1f;
+        private boolean scheduled;
+        private long lastFrameNanos;
+
+        JellyPressController(View hit, View visual) {
+            this.hit = hit;
+            this.visual = visual;
+        }
+
+        private void mapTouch(float x, float y) {
+            glowX = x - visual.getLeft();
+            glowY = y - visual.getTop();
+        }
+
+        @Override
+        @SuppressLint("ClickableViewAccessibility")
+        public boolean onTouch(View v, MotionEvent event) {
+            if (!v.isEnabled()) return false;
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                mapTouch(event.getX(), event.getY());
+                scaleX.to(1.10f, 0.22f, 0.55f);
+                scaleY.to(1.07f, 0.22f, 0.55f);
+                glow.to(1f, 0.12f, 1f);
+                startFrames();
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                mapTouch(event.getX(), event.getY());
+                GlassDrawable gd = findGlass(visual);
+                if (gd != null) {
+                    float r = Math.max(visual.getWidth(), visual.getHeight()) * 0.7f;
+                    gd.setFingerGlow(glowX, glowY, glow.value, glow.value * 0.45f, r);
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                scaleX.to(1f, 0.34f, 0.42f);
+                scaleY.to(1f, 0.34f, 0.42f);
+                glow.to(0f, 0.35f, 1f);
+                startFrames();
+            }
+            return false;
+        }
+
+        private void startFrames() {
+            if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                scaleX.jump(1f);
+                scaleY.jump(1f);
+                glow.jump(0f);
+                visual.setScaleX(1f);
+                visual.setScaleY(1f);
+                GlassDrawable gd = findGlass(visual);
+                if (gd != null) gd.setFingerGlow(glowX, glowY, 0f, 0f, 1f);
+                return;
+            }
+            if (!scheduled && hit.isAttachedToWindow()) {
+                scheduled = true;
+                lastFrameNanos = System.nanoTime();
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        }
+
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            scheduled = false;
+            if (!hit.isAttachedToWindow()) return;
+            float dt = Math.min(0.05f, Math.max(0.001f, (frameTimeNanos - lastFrameNanos) / 1_000_000_000f));
+            lastFrameNanos = frameTimeNanos;
+            boolean mx = scaleX.step(dt, 1e-4f);
+            boolean my = scaleY.step(dt, 1e-4f);
+            boolean mg = glow.step(dt, 0.004f);
+            visual.setScaleX(scaleX.value);
+            visual.setScaleY(scaleY.value);
+            GlassDrawable gd = findGlass(visual);
+            if (gd != null) {
+                float r = Math.max(visual.getWidth(), visual.getHeight()) * 0.7f;
+                gd.setFingerGlow(glowX, glowY, glow.value, glow.value * 0.45f, r);
+            }
+            if (mx || my || mg) {
+                scheduled = true;
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        }
+
+        @Override public void onViewAttachedToWindow(View v) {}
+
+        @Override
+        public void onViewDetachedFromWindow(View v) {
+            if (scheduled) {
+                Choreographer.getInstance().removeFrameCallback(this);
+                scheduled = false;
+            }
+            scaleX.jump(1f);
+            scaleY.jump(1f);
+            glow.jump(0f);
+            visual.setScaleX(1f);
+            visual.setScaleY(1f);
+            GlassDrawable gd = findGlass(visual);
+            if (gd != null) gd.setFingerGlow(glowX, glowY, 0f, 0f, 1f);
+        }
     }
 
     private static final class PressController implements View.OnTouchListener, View.OnAttachStateChangeListener, Choreographer.FrameCallback {
@@ -821,58 +1532,177 @@ final class LiquidGlass {
         interface OnSelectListener { void onSelect(int index); }
         interface HoverStyler { void style(int index, View child, boolean highlighted); }
 
-        // Glisse's optic separates bezel displacement from directional rim lighting.
-        private static final String LENS_REFRACT_AGSL = """
+        // QuartzCore dual-layer optical lens with 7-tap tangential fringe, ported from Glass-HQ/liquid-glass.
+        private static final String HQ_LENS_AGSL = """
             uniform shader uContent;
+            uniform shader uBackdrop;
             uniform float4 uLensRect;
-            uniform float4 uParams;  // corner radius, density, lift, dark
-            uniform float4 uTouch;   // x, y, pressure, tint strength
+            uniform float2 uBackdropSize;
+            uniform float4 uBackdropOffset; // offsetX, offsetY, hasBackdrop, dark
+            uniform float4 uParams;         // corner radius, density, lift, tint strength
+            uniform float4 uTouch;          // x, y, glowAmount, glowFill
             uniform float4 uTint;
 
+            const float EXPANSION = 1.516390;
+            const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+
+            float3 appleCorner(float2 p, float2 halfSize, float radius) {
+                float rad = max(radius, 0.001);
+                float extent = rad * EXPANSION;
+                float2 circle = clamp((EXPANSION - halfSize / rad) / (EXPANSION - 1.0), 0.0, 1.0);
+                float inset = mix(extent, rad, max(circle.x, circle.y));
+                float2 q = p - halfSize + inset;
+                float2 u = max(float2(0.0), (p - halfSize + extent) / extent);
+                float along = length(u);
+                float high = max(u.x, u.y);
+                float t = high > 0.0 ? min(u.x, u.y) / high : 0.0;
+                float ease = (((-0.5398552 * t + 1.8142069) * t - 1.9336953) * t + 0.3369532) * t + 0.4460091;
+                float smoothC = along + 1.0 - 1.0 / max(0.001, 1.0 - t * t * clamp(along, 0.0, 1.0) * ease);
+                float roundC = length(max(EXPANSION * u - (EXPANSION - 1.0), 0.0)) / EXPANSION + 1.0 - 1.0 / EXPANSION;
+                float2 mixed = mix(float2(smoothC), float2(roundC), circle);
+                float turn = u.y > u.x ? 1.0 : -1.0;
+                float contour = mix(mixed.x, mixed.y, clamp(0.5 - turn + turn * t, 0.0, 1.0)) - 1.0;
+                float2 outside = max(float2(0.0), q);
+                float2 normal = dot(outside, outside) > 0.0 ? normalize(outside) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+                return float3(min(max(q.x, q.y), 0.0) + extent * contour, normal);
+            }
+
+            float bendArc(float depth, float amount, float height) {
+                float s = clamp(depth / max(0.001, height), 0.0, 1.0);
+                float t = 1.0 - s;
+                return amount * mix(t * t, 1.0 - sqrt(max(0.0, (2.0 - s) * s)), smoothstep(0.0, 0.3, s));
+            }
+
+            float lobe(float depth, float height, float cosine, float facing, bool hard, float pxDp) {
+                float t = clamp(depth / max(0.001, height), 0.0, 1.0);
+                float band = hard ? mix(t < 1.0 ? 1.0 : 0.0, 1.0 - t, 0.75) : 1.0 - t;
+                band *= clamp(depth / pxDp + 0.5, 0.0, 1.0) * clamp((height - depth) / pxDp + 0.5, 0.0, 1.0);
+                return band * clamp((facing - cosine) / max(1.0 - cosine, 0.0001), 0.0, 1.0);
+            }
+
+            float shine(float value, float amount) {
+                return value / max(0.0001, (1.0 - value) * (1.0 / amount - 2.0) + 1.0);
+            }
+
+            float4 sampleLensLayer(float2 ptDp, float2 centerDp, float2 halfDp, float radDp, float invD, float lift, float hasBd) {
+                float2 local = ptDp - centerDp;
+                float2 sideSign = float2(local.x < 0.0 ? -1.0 : 1.0, local.y < 0.0 ? -1.0 : 1.0);
+                float3 shp = appleCorner(abs(local), halfDp, radDp);
+                float2 normal = shp.yz * sideSign;
+                float depth = max(0.0, -shp.x);
+                float shortSide = min(halfDp.x, halfDp.y) * 2.0;
+
+                float2 ell = float2(local.x, halfDp.x * local.y / max(0.001, halfDp.y));
+                float ellLen = length(ell);
+                float2 lean = ellLen > 0.0001 ? normalize(mix(normal, ell / ellLen, 0.5)) : normal;
+
+                // Background ray (pulled from around lens, clamped inside lens box)
+                float inner = bendArc(depth, -0.15 * shortSide * lift, 0.10 * shortSide);
+                float warp = bendArc(depth - inner, 9.0 * lift, 36.0);
+                float2 clampHalf = max(float2(0.0), halfDp - float2(0.5 * invD));
+                float2 fromDp = clamp(local + inner * normal + warp * lean, -clampHalf, clampHalf);
+                float2 bgPx = (centerDp + fromDp) / invD;
+
+                float4 bg = float4(0.0);
+                if (hasBd > 0.5) {
+                    float2 uvMax = max(float2(0.5), uBackdropSize - float2(0.5));
+                    half4 b = uBackdrop.eval(clamp(bgPx - uBackdropOffset.xy, float2(0.5), uvMax));
+                    bg = float4(b.rgb, b.a);
+                }
+
+                // Foreground labels/icons ray (exact measured iOS 27 values from measured.md)
+                float outer = bendArc(depth, -0.20 * shortSide * lift, 0.16 * shortSide);
+                float label = bendArc(depth - outer, -17.5 * lift, 11.2);
+                float2 fgPx = (ptDp + outer * normal + label * lean) / invD;
+                half4 fg = uContent.eval(fgPx);
+
+                return float4(bg.rgb * (1.0 - float(fg.a)) + float3(fg.rgb), max(bg.a, float(fg.a)));
+            }
+
             half4 main(float2 point) {
-                float2 center = (uLensRect.xy + uLensRect.zw) * 0.5;
-                float2 size = (uLensRect.zw - uLensRect.xy) * 0.5;
-                float2 p = point - center;
-                float density = uParams.y;
-                float lift = uParams.z;
-                float dark = uParams.w;
-                float2 corner = abs(p) - size + min(uParams.x, min(size.x, size.y));
-                float distance = length(max(corner, 0.0)) + min(max(corner.x, corner.y), 0.0)
-                    - min(uParams.x, min(size.x, size.y));
-                float mask = 1.0 - smoothstep(-0.65, 0.65, distance);
-                if (mask <= 0.0) return half4(0.0);
+                float density = max(1.0, uParams.y);
+                float invD = 1.0 / density;
+                float lift = clamp(uParams.z, 0.0, 1.0);
+                float hasBd = uBackdropOffset.z;
+                float dark = uBackdropOffset.w;
 
-                float2 outward = max(corner.x, corner.y) > 0.0
-                    ? normalize(max(corner, 0.0))
-                    : (corner.x > corner.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
-                outward *= float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
-                float depth = max(-distance, 0.0) / density;
-                float bezel = clamp(depth / 11.0, 0.0, 1.0);
-                float bend = 9.5 * density * lift * (1.0 - sqrt(bezel * (2.0 - bezel)));
-                float2 samplePoint = center + p * (1.0 - 0.034 * lift) - outward * bend;
-                float2 split = outward * bend * 0.12;
-                half4 red = uContent.eval(samplePoint - split);
-                half4 green = uContent.eval(samplePoint);
-                half4 blue = uContent.eval(samplePoint + split);
-                half alpha = max(red.a, max(green.a, blue.a));
-                half3 color = min(half3(red.r, green.g, blue.b), half3(alpha));
+                float2 centerPx = (uLensRect.xy + uLensRect.zw) * 0.5;
+                float2 halfPx = (uLensRect.zw - uLensRect.xy) * 0.5;
+                float2 centerDp = centerPx * invD;
+                float2 halfDp = halfPx * invD;
+                float2 ptDp = point * invD;
+                float2 localDp = ptDp - centerDp;
+                float radDp = min(uParams.x * invD, min(halfDp.x, halfDp.y));
 
-                // The clear center carries little tint. A separate key and fill give the bevel depth.
-                float top = clamp(0.5 - p.y / max(1.0, size.y) * 0.5, 0.0, 1.0);
-                half filmAlpha = half((mix(0.11, 0.055, dark) + top * top * 0.045) * lift);
-                half3 filmTone = mix(half3(0.93, 0.96, 1.0), half3(uTint.rgb), half(uTouch.w));
-                half4 base = half4(color, alpha) + (1.0 - alpha) * half4(filmTone * filmAlpha, filmAlpha);
+                float2 sideSign = float2(localDp.x < 0.0 ? -1.0 : 1.0, localDp.y < 0.0 ? -1.0 : 1.0);
+                float3 shp = appleCorner(abs(localDp), halfDp, radDp);
+                float dist = shp.x;
+                float2 normal = shp.yz * sideSign;
+                float mask = clamp(0.5 - dist / invD, 0.0, 1.0);
+                if (mask <= 0.001) return half4(0.0);
 
-                float key = max(0.0, dot(outward, float2(-0.707, -0.707)));
-                float fill = max(0.0, dot(outward, float2(0.707, 0.707)));
-                float line = 1.0 - smoothstep(0.0, 1.2, depth);
-                float glow = 1.0 - smoothstep(0.0, 4.4, depth);
-                float specular = (0.12 + 0.62 * key + 0.45 * fill)
-                    * (line * 0.68 + glow * glow * 0.26);
-                float pointer = 1.0 - smoothstep(0.0, max(size.x, size.y) * 1.3, length(point - uTouch.xy));
-                half light = half(clamp((specular + pointer * uTouch.z * glow * 0.06) * lift, 0.0, 0.84));
-                half3 rimColor = mix(half3(1.0, 0.98, 0.95), half3(0.84, 0.93, 1.0), half(fill));
-                return (base * (1.0 - light) + half4(rimColor * light, light)) * half(mask);
+                float depth = max(0.0, -dist);
+                float shortSide = min(halfDp.x, halfDp.y) * 2.0;
+
+                float4 c = sampleLensLayer(ptDp, centerDp, halfDp, radDp, invD, lift, hasBd);
+
+                // 7-tap tangential chromatic fringe over outer 14dp band (glass.frag: fringed())
+                float fringeBand = clamp(1.0 + dist / 14.0, 0.0, 1.0) * lift;
+                if (fringeBand > 0.01) {
+                    float fAmt = (shortSide / 19.0) * lift;
+                    float fa = -0.261799; // -PI / 12
+                    float2 spread = fAmt * float2(sin(fa) * normal.x + cos(fa) * normal.y, cos(fa) * normal.x - sin(fa) * normal.y);
+                    float3 accRgb = float3(0.0);
+                    float accA = 0.0;
+                    for (int i = -3; i <= 3; i++) {
+                        float s = float(i) / 3.0;
+                        float4 samp = (i == 0) ? c : sampleLensLayer(ptDp + s * spread, centerDp, halfDp, radDp, invD, lift, hasBd);
+                        float3 w = float3(max(0.0, s), 1.0 - abs(s), max(0.0, -s));
+                        accRgb += samp.rgb * w;
+                        accA = max(accA, samp.a);
+                    }
+                    float3 fringedRgb = accRgb * float3(0.5, 0.333333, 0.5);
+                    c = float4(mix(c.rgb, fringedRgb, fringeBand), max(c.a, accA));
+                }
+
+                // Clear luminous film tint in center
+                float top = clamp(0.5 - localDp.y / max(1.0, halfDp.y) * 0.5, 0.0, 1.0);
+                float filmA = (mix(0.11, 0.055, dark) + top * top * 0.045) * lift;
+                float3 filmCol = mix(float3(0.94, 0.97, 1.0), uTint.rgb, uParams.w);
+                float3 baseRgb = c.rgb + (1.0 - c.a) * filmCol * filmA;
+                float baseA = clamp(c.a + (1.0 - c.a) * filmA, 0.0, 1.0);
+
+                // Apple QuartzCore color-preserving highlight lobes
+                float hSpread = mix(1.39626, 1.5708, clamp((shortSide - 96.0) / 96.0, 0.0, 1.0));
+                float cosHard = cos(hSpread);
+                float cosSoft = cos(hSpread * 0.65);
+                float light = shine(lobe(depth, 1.0, cosHard, -normal.y, true, invD), 0.5)
+                    + shine(lobe(depth, 8.0, cosSoft, -normal.y, false, invD), 0.5) * 0.15
+                    + shine(lobe(depth, 1.0, cosHard, normal.y, true, invD), 0.5)
+                    + shine(lobe(depth, 8.0, cosSoft, normal.y, false, invD), 0.5) * 0.15;
+                light = clamp(light * lift, 0.0, 0.85);
+                float luma = dot(baseRgb, LUMA);
+                float3 vivid = 1.1765 * (baseRgb - luma) + 0.9118 * luma + 0.16 * baseA;
+                baseRgb = mix(baseRgb, clamp(vivid, 0.0, 1.0), light);
+
+                // Subtle rim defining top-left & bottom-right glass curvature
+                float key = max(0.0, dot(normal, float2(-0.707, -0.707)));
+                float fill = max(0.0, dot(normal, float2(0.707, 0.707)));
+                float rimLine = (1.0 - smoothstep(0.0, 1.15, depth)) * (0.14 + 0.55 * key + 0.38 * fill) * lift;
+                baseRgb = mix(baseRgb, float3(1.0), clamp(rimLine * 0.62, 0.0, 0.62));
+                baseA = clamp(baseA + rimLine * 0.5 * (1.0 - baseA), 0.0, 1.0);
+
+                // Finger glow
+                if (uTouch.z + uTouch.w > 0.004) {
+                    float gl = dot(baseRgb, LUMA);
+                    baseRgb = mix(baseRgb, float3(gl + 1.2 * (baseRgb - gl) + 0.04), clamp(uTouch.w * 0.25 * lift, 0.0, 0.28));
+                    float gd = length(point - uTouch.xy) / max(1.0, max(halfPx.x, halfPx.y) * 1.4);
+                    float gWeight = uTouch.z * 0.22 * exp(-1.2 * gd * gd) * lift;
+                    baseRgb = mix(baseRgb, float3(1.0), clamp(gWeight, 0.0, 0.35));
+                    baseA = clamp(baseA + gWeight * (1.0 - baseA), 0.0, 1.0);
+                }
+
+                return half4(clamp(baseRgb, 0.0, 1.0) * mask, clamp(baseA, 0.0, 1.0) * mask);
             }
             """;
 
@@ -904,6 +1734,8 @@ final class LiquidGlass {
         private final SpringMath.State slideX;
         private final SpringMath.State lensW;
         private final SpringMath.State lift;
+        private final FlexState flex = new FlexState();
+        private final DriftState drift = new DriftState();
         private float slideK = LensMath.REST_SLIDE_K;
         private float slideC = LensMath.REST_SLIDE_C;
         private float liftK = LensMath.REST_LIFT_K;
@@ -918,6 +1750,7 @@ final class LiquidGlass {
         private float touchLocalX = 0f;
         private float touchLocalY = 0f;
         private float lastRawX = 0f;
+        private float lastOverScrollPx = 0f;
 
         private float[] centers = new float[0];
         private float[] widths = new float[0];
@@ -937,6 +1770,7 @@ final class LiquidGlass {
         private Bitmap childSnapshot;
         private Canvas snapshotCanvas;
         private BitmapShader snapshotShader;
+        private BitmapShader lensBackdropShader;
         private View backdropContent;
         private View backdropViewport;
         private int backdropColor;
@@ -1026,6 +1860,9 @@ final class LiquidGlass {
         }
 
         void setBackdropSource(View content, View viewport, int color) {
+            if (backdropViewport != null && backdropViewport != viewport) {
+                LiquidGlass.unbindLiveBackdrop(backdropViewport);
+            }
             if (backdropContent != content || backdropViewport != viewport || backdropColor != color) {
                 backdropCaptured = false;
                 backdropVisible = false;
@@ -1035,6 +1872,15 @@ final class LiquidGlass {
             backdropViewport = viewport;
             backdropColor = color;
             backdropPaint.setAlpha(88);
+            if (viewport != null && content != null) {
+                LiquidGlass.bindLiveBackdrop(viewport, content, color, this::isAnimating);
+            } else if (viewport != null) {
+                LiquidGlass.unbindLiveBackdrop(viewport);
+            }
+        }
+
+        boolean isAnimating() {
+            return gestureActive || scheduled;
         }
 
         void setOnSelect(OnSelectListener listener) { this.onSelect = listener; }
@@ -1045,6 +1891,17 @@ final class LiquidGlass {
             this.restingWellColor = fillColor;
             this.tonalSelection = true;
             this.restingInsetY = verticalInsetDp * density;
+            invalidate();
+        }
+
+        void setRestingWellColor(int fillColor) {
+            this.restingWellColor = fillColor;
+            this.tonalSelection = false;
+            invalidate();
+        }
+
+        void setRestingInsetY(float dp) {
+            this.restingInsetY = dp * density;
             invalidate();
         }
 
@@ -1146,9 +2003,13 @@ final class LiquidGlass {
             }
             slideX.velocity = lensW.velocity = 0f;
             lift.value = lift.target = lift.velocity = 0f;
-            updateBackgroundTouch(0f, 0f, 0f);
+            flex.reset();
+            drift.reset();
+            applyFlexTransform();
+            updateBackgroundGlow();
             releaseSnapshot();
             backdropPixels = null;
+            lensBackdropShader = null;
             backdropCaptured = false;
             backdropVisible = false;
             super.onDetachedFromWindow();
@@ -1286,6 +2147,7 @@ final class LiquidGlass {
                     dragging = false;
                     downRawX = rawX;
                     lastRawX = rawX;
+                    lastOverScrollPx = 0f;
                     downLocalX = localX;
                     touchLocalX = localX;
                     touchLocalY = localY;
@@ -1315,7 +2177,17 @@ final class LiquidGlass {
                     // Date taps move the resting selection. Refraction is reserved for dragging.
                     lift.target = kind == Kind.DATE_RAIL ? 0f : 1f;
                     setHoverIndex(pressedIndex, false);
-                    updateBackgroundTouch(localX, localY, 1f);
+                    View target = flexTarget();
+                    float tx = localX + target.getScrollX() - (target == this ? 0f : getLeft());
+                    float ty = localY + target.getScrollY() - (target == this ? 0f : getTop());
+                    if (target != this) {
+                        getLocationInWindow(lensLocation);
+                        target.getLocationInWindow(viewportLocation);
+                        tx = localX + (lensLocation[0] - viewportLocation[0]);
+                        ty = localY + (lensLocation[1] - viewportLocation[1]);
+                    }
+                    flex.press(tx, ty, target.getWidth(), target.getHeight(), density);
+                    updateBackgroundGlow();
                     startFrames();
                     return true;
                 }
@@ -1329,9 +2201,27 @@ final class LiquidGlass {
                     }
                     touchLocalX = localX;
                     touchLocalY = localY;
-                    if (dragging) updateDraggedLens();
+                    if (dragging) {
+                        updateDraggedLens();
+                    } else if (centers.length > 0 && Math.abs(dxRaw) > 4f * density) {
+                        if ((pressedIndex == 0 && dxRaw < 0f) || (pressedIndex == centers.length - 1 && dxRaw > 0f)) {
+                            lastOverScrollPx = dxRaw;
+                        } else {
+                            lastOverScrollPx = 0f;
+                        }
+                    }
                     lastRawX = rawX;
-                    updateBackgroundTouch(localX, localY, 1f);
+                    View target = flexTarget();
+                    float tx = localX;
+                    float ty = localY;
+                    if (target != this) {
+                        getLocationInWindow(lensLocation);
+                        target.getLocationInWindow(viewportLocation);
+                        tx = localX + (lensLocation[0] - viewportLocation[0]);
+                        ty = localY + (lensLocation[1] - viewportLocation[1]);
+                    }
+                    flex.move(tx, ty, lastOverScrollPx / density);
+                    updateBackgroundGlow();
                     startFrames();
                     return true;
                 }
@@ -1342,6 +2232,7 @@ final class LiquidGlass {
                     boolean wasDragging = dragging;
                     gestureActive = false;
                     dragging = false;
+                    lastOverScrollPx = 0f;
 
                     float finalCenter = wasDragging
                         ? LensMath.clampCenter(anchorCenterX + (localX - downLocalX), centers[0], centers[centers.length - 1], 0f)
@@ -1361,7 +2252,8 @@ final class LiquidGlass {
                     lensW.target = widths[snapIdx];
                     lift.target = 0f;
                     setHoverIndex(snapIdx, false);
-                    updateBackgroundTouch(localX, localY, 0f);
+                    flex.release();
+                    updateBackgroundGlow();
                     startFrames();
 
                     if (commit) {
@@ -1387,8 +2279,20 @@ final class LiquidGlass {
         }
 
         private void updateDraggedLens() {
-            float center = LensMath.clampCenter(anchorCenterX + touchLocalX - downLocalX,
-                centers[0], centers[centers.length - 1], 10f * density);
+            float rawCenter = anchorCenterX + touchLocalX - downLocalX;
+            float minC = centers[0];
+            float maxC = centers[centers.length - 1];
+            float rawOver = rawCenter < minC ? rawCenter - minC : (rawCenter > maxC ? rawCenter - maxC : 0f);
+            if (getParent() instanceof HorizontalScrollView scroller) {
+                int viewportW = scroller.getWidth() - scroller.getPaddingLeft() - scroller.getPaddingRight();
+                int maxScroll = Math.max(0, getWidth() - viewportW);
+                boolean atEnd = (rawOver < 0f && scroller.getScrollX() <= 0)
+                    || (rawOver > 0f && scroller.getScrollX() >= maxScroll);
+                lastOverScrollPx = atEnd ? rawOver : 0f;
+            } else {
+                lastOverScrollPx = rawOver;
+            }
+            float center = LensMath.clampCenter(rawCenter, minC, maxC, 10f * density);
             slideX.target = center;
             lensW.target = LensMath.interpolateWidth(center, centers, widths);
             setHoverIndex(LensMath.nearestIndex(center, centers), true);
@@ -1413,10 +2317,23 @@ final class LiquidGlass {
             return true;
         }
 
-        private void updateBackgroundTouch(float x, float y, float active) {
-            Drawable bg = getBackground();
-            if (bg instanceof GlassDrawable gd) {
-                gd.setTouchLight(x, y, active);
+        private View flexTarget() {
+            return backdropViewport != null ? backdropViewport : this;
+        }
+
+        private void applyFlexTransform() {
+            View target = flexTarget();
+            target.setScaleX(flex.scaleX.value);
+            target.setScaleY(flex.scaleY.value);
+            target.setTranslationX(flex.tx.value);
+            target.setTranslationY(flex.ty.value);
+        }
+
+        private void updateBackgroundGlow() {
+            View target = flexTarget();
+            GlassDrawable gd = findGlass(target);
+            if (gd != null) {
+                gd.setFingerGlow(flex.glowXpx(), flex.glowYpx(), flex.glowAmount(), flex.glowFill(), flex.glowRadiusPx());
             }
         }
 
@@ -1427,6 +2344,10 @@ final class LiquidGlass {
                 lensW.value = lensW.target;
                 lensW.velocity = 0f;
                 lift.value = lift.target = lift.velocity = 0f;
+                flex.reset();
+                drift.reset();
+                applyFlexTransform();
+                updateBackgroundGlow();
                 invalidate();
                 if (!gestureActive && pendingDateIndex >= 0) post(dispatchSettledDate);
                 return;
@@ -1448,12 +2369,19 @@ final class LiquidGlass {
             SpringMath.advance(slideX, dt, slideK, slideC);
             SpringMath.advance(lensW, dt, LensMath.WIDTH_K, LensMath.WIDTH_C);
             SpringMath.advance(lift, dt, liftK, liftC);
+            boolean flexing = flex.step(dt);
+            float h = Math.max(1f, getHeight() - getPaddingTop() - getPaddingBottom());
+            float cy = getPaddingTop() + h * 0.5f;
+            drift.follow(slideX.value / density, cy / density, lensW.value / density, h / density, gestureActive, dt);
+            boolean drifting = drift.step(dt);
+            applyFlexTransform();
+            updateBackgroundGlow();
 
             // Auto-scroll smoothly while holding finger near HorizontalScrollView edge
             boolean autoScrolling = gestureActive && dragging && autoScrollParentIfNeeded(dt);
 
             invalidate();
-            if (!isLensSettled() || autoScrolling) {
+            if (!isLensSettled() || flexing || drifting || autoScrolling) {
                 scheduled = true;
                 Choreographer.getInstance().postFrameCallback(this);
             } else if (!gestureActive && pendingDateIndex >= 0) {
@@ -1468,10 +2396,13 @@ final class LiquidGlass {
         private void computeLensRect(RectF out, float liftVal) {
             float h = Math.max(1f, getHeight() - getPaddingTop() - getPaddingBottom());
             float cy = getPaddingTop() + h * 0.5f;
-            float velStretch = Math.min(12f * density, Math.abs(slideX.velocity) * 0.0045f) * liftVal;
-            float w = Math.max(24f * density, lensW.value) + growXDp * density * liftVal + velStretch;
-            float lh = h + growYDp * density * liftVal;
-            out.set(slideX.value - w * 0.5f, cy - lh * 0.5f, slideX.value + w * 0.5f, cy + lh * 0.5f);
+            float dSx = HqSpring.clamp(1f + (drift.scaleX.value - 1f) * liftVal, 0.85f, 1.15f);
+            float dSy = HqSpring.clamp(1f + (drift.scaleY.value - 1f) * liftVal, 0.85f, 1.15f);
+            float w = (Math.max(24f * density, lensW.value) + growXDp * density * liftVal) * dSx;
+            float lh = (h + growYDp * density * liftVal) * dSy;
+            float cx = slideX.value + drift.dx.value * density * liftVal;
+            float shiftY = cy + drift.dy.value * density * liftVal;
+            out.set(cx - w * 0.5f, shiftY - lh * 0.5f, cx + w * 0.5f, shiftY + lh * 0.5f);
         }
 
         @Override
@@ -1480,14 +2411,6 @@ final class LiquidGlass {
             if (!initialized || selectedIndex < 0 || getChildCount() == 0) return;
 
             float liftVal = Math.max(0f, Math.min(1f, lift.value));
-            if (kind == Kind.DATE_RAIL) {
-                // One capsule follows the finger and settles back under the same date labels.
-                computeLensRect(wellRect, liftVal);
-                float radius = Math.min(cornerRadiusDp * density, wellRect.width() * 0.5f);
-                wellPaint.setColor(restingWellColor);
-                canvas.drawRoundRect(wellRect, radius, radius, wellPaint);
-                return;
-            }
             // Resting selection well behind items (fades smoothly into top-layer clear lens as lift -> UNDER_THRESHOLD)
             float restAlpha = Math.max(0f, Math.min(1f, 1f - liftVal / LensMath.UNDER_THRESHOLD));
             if (restAlpha > 0.01f) {
@@ -1504,17 +2427,21 @@ final class LiquidGlass {
                     wellRect.left, wellRect.top, wellRect.left, wellRect.bottom,
                     new int[]{
                         Color.argb(Math.round(Color.alpha(rimBase) * restAlpha), 255, 255, 255),
-                        Color.argb(Math.round(Color.alpha(rimBase) * 0.16f * restAlpha), 255, 255, 255),
-                        Color.argb(Math.round(Color.alpha(rimBase) * 0.65f * restAlpha), 255, 255, 255)
+                        Color.argb(Math.round(Color.alpha(rimBase) * 0.42f * restAlpha), 255, 255, 255),
+                        Color.argb(Math.round(Color.alpha(rimBase) * 0.72f * restAlpha), 255, 255, 255)
                     },
                     new float[]{0f, 0.5f, 1f},
                     Shader.TileMode.CLAMP));
-                canvas.drawRoundRect(wellRect, r, r, wellRimPaint);
+                float strokeInset = wellRimPaint.getStrokeWidth() * 0.5f;
+                wellRect.inset(strokeInset, strokeInset);
+                float rimR = Math.max(0f, r - strokeInset);
+                canvas.drawRoundRect(wellRect, rimR, rimR, wellRimPaint);
             }
         }
 
         private void captureBackdrop() {
             // Capture only the strip covered by the dock. Keep it fixed in window coordinates as the tabs scroll.
+            if (capturingBackdrop) return;
             backdropCaptured = true;
             backdropVisible = false;
             if (backdropContent == null || !backdropContent.isAttachedToWindow()) return;
@@ -1523,6 +2450,7 @@ final class LiquidGlass {
             if (width == 0 || height == 0) return;
             if (backdropPixels == null || backdropPixels.getWidth() != width || backdropPixels.getHeight() != height) {
                 backdropPixels = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                lensBackdropShader = new BitmapShader(backdropPixels, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             }
             backdropPixels.eraseColor(backdropColor);
             backdropViewport.getLocationInWindow(viewportLocation);
@@ -1531,11 +2459,15 @@ final class LiquidGlass {
             capture.translate(contentLocation[0] - viewportLocation[0], contentLocation[1] - viewportLocation[1]);
             capture.clipRect(0, 0, backdropContent.getWidth(), backdropContent.getHeight());
             capture.translate(-backdropContent.getScrollX(), -backdropContent.getScrollY());
+            capturingBackdrop = true;
             try {
                 backdropContent.draw(capture);
                 backdropVisible = true;
+                lensBackdropShader = new BitmapShader(backdropPixels, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             } catch (RuntimeException ignored) {
                 // Some drawable types cannot be drawn into a software bitmap. Keep the icon lens in that case.
+            } finally {
+                capturingBackdrop = false;
             }
         }
 
@@ -1552,29 +2484,22 @@ final class LiquidGlass {
             }
             if (!backdropCaptured && backdropViewport != null) {
                 captureBackdrop();
-                snapshotDirty = true;
             }
             if (backdropVisible) {
                 getLocationInWindow(lensLocation);
-                int left = viewportLocation[0] - lensLocation[0];
-                int top = viewportLocation[1] - lensLocation[1];
-                snapshotDirty |= snapshotBackdropLeft != left || snapshotBackdropTop != top;
-                snapshotBackdropLeft = left;
-                snapshotBackdropTop = top;
+                snapshotBackdropLeft = viewportLocation[0] - lensLocation[0];
+                snapshotBackdropTop = viewportLocation[1] - lensLocation[1];
             }
             if (snapshotDirty) {
                 snapshotDirty = false;
                 childSnapshot.eraseColor(Color.TRANSPARENT);
-                if (backdropVisible) {
-                    snapshotCanvas.drawBitmap(backdropPixels, snapshotBackdropLeft, snapshotBackdropTop, backdropPaint);
-                }
                 super.dispatchDraw(snapshotCanvas);
             }
         }
 
         @Override
         protected void dispatchDraw(Canvas canvas) {
-            if (kind == Kind.DATE_RAIL || !initialized || selectedIndex < 0 || getChildCount() == 0) {
+            if (!initialized || selectedIndex < 0 || getChildCount() == 0) {
                 super.dispatchDraw(canvas);
                 return;
             }
@@ -1587,22 +2512,20 @@ final class LiquidGlass {
             }
 
             // Lifted clear Liquid Glass lens ("顶层透明罩子"):
-            // 1) Capture children into lightweight bitmap for optical refraction & RGB dispersion
             ensureChildSnapshot();
 
-            // 2) Compute expanded lens capsule (protrudes above & below bar edges just like glisse!)
             computeLensRect(lensRect, liftVal);
             float r = Math.min(cornerRadiusDp * density, Math.min(lensRect.width(), lensRect.height()) * 0.5f);
             lensPath.reset();
             lensPath.addRoundRect(lensRect, r, r, Path.Direction.CW);
 
-            // 3) Draw children OUTSIDE the lens capsule so there is zero double-vision under the refracted glass
+            // Draw children OUTSIDE the lens capsule so there is zero double-vision under the refracted glass
             canvas.save();
             canvas.clipOutPath(lensPath);
             super.dispatchDraw(canvas);
             canvas.restore();
 
-            // 4) Soft floating drop shadow underneath the lifted glass droplet
+            // Soft floating drop shadow underneath the lifted glass droplet
             shadowPaint.setColor(Color.argb(Math.round((dark ? 30 : 20) * liftVal), 0, 0, 0));
             shadowPaint.setShadowLayer(
                 11f * density * liftVal,
@@ -1611,7 +2534,6 @@ final class LiquidGlass {
                 Color.argb(Math.round((dark ? 88 : 58) * liftVal), 0, 0, 0));
             canvas.drawRoundRect(lensRect, r, r, shadowPaint);
 
-            // 5) Draw top-layer transparent refracting optical glass droplet
             if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated() && snapshotShader != null
                 && !lensShaderUnavailable) {
                 drawAgslLens(canvas, lensRect, r, liftVal);
@@ -1624,14 +2546,20 @@ final class LiquidGlass {
             if (Build.VERSION.SDK_INT < 33) return;
             try {
                 if (runtimeShader == null) {
-                    runtimeShader = new RuntimeShader(LENS_REFRACT_AGSL);
+                    runtimeShader = new RuntimeShader(HQ_LENS_AGSL);
                 }
                 RuntimeShader sh = (RuntimeShader) runtimeShader;
                 sh.setInputShader("uContent", snapshotShader);
+                boolean hasBd = backdropVisible && lensBackdropShader != null && backdropPixels != null;
+                sh.setInputShader("uBackdrop", hasBd ? lensBackdropShader : snapshotShader);
                 sh.setFloatUniform("uLensRect", rect.left, rect.top, rect.right, rect.bottom);
-                sh.setFloatUniform("uParams", radius, density, liftVal, dark ? 1f : 0f);
+                sh.setFloatUniform("uBackdropSize",
+                    hasBd ? backdropPixels.getWidth() : getWidth(),
+                    hasBd ? backdropPixels.getHeight() : getHeight());
+                sh.setFloatUniform("uBackdropOffset", snapshotBackdropLeft, snapshotBackdropTop, hasBd ? 1f : 0f, dark ? 1f : 0f);
                 float tintStrength = tonalSelection && Color.alpha(restingWellColor) > 0 ? 0.2f : 0f;
-                sh.setFloatUniform("uTouch", touchLocalX, touchLocalY, gestureActive ? 1f : liftVal, tintStrength);
+                sh.setFloatUniform("uParams", radius, density, liftVal, tintStrength);
+                sh.setFloatUniform("uTouch", touchLocalX, touchLocalY, flex.glowAmount(), flex.glowFill());
                 int t = restingWellColor;
                 sh.setFloatUniform("uTint", Color.red(t) / 255f, Color.green(t) / 255f, Color.blue(t) / 255f, Color.alpha(t) / 255f);
                 lensPaint.setShader(sh);
@@ -1690,6 +2618,282 @@ final class LiquidGlass {
                 new float[]{0f, 0.5f, 1f},
                 Shader.TileMode.CLAMP));
             canvas.drawRoundRect(rect, radius, radius, fallbackRimPaint);
+        }
+    }
+
+    static void bindLiveBackdrop(View viewport, View content, int backdropColor, BooleanSupplier isAnimating) {
+        if (Build.VERSION.SDK_INT < 33 || viewport == null || content == null) return;
+        Object existing = viewport.getTag(R.id.brand_s_backdrop_tag);
+        LiveBackdrop controller;
+        if (existing instanceof LiveBackdrop lb) {
+            controller = lb;
+        } else {
+            controller = new LiveBackdrop(viewport);
+            viewport.setTag(R.id.brand_s_backdrop_tag, controller);
+        }
+        controller.bind(content, backdropColor, isAnimating);
+    }
+
+    static void unbindLiveBackdrop(View viewport) {
+        if (viewport == null) return;
+        Object existing = viewport.getTag(R.id.brand_s_backdrop_tag);
+        if (existing instanceof LiveBackdrop lb) {
+            lb.unbind();
+        }
+    }
+
+    private static final class LiveBackdrop implements View.OnAttachStateChangeListener,
+        View.OnLayoutChangeListener, ViewTreeObserver.OnScrollChangedListener, ViewTreeObserver.OnPreDrawListener {
+        private final View viewport;
+        private final float density;
+        private final int[] viewportLoc = new int[2];
+        private final int[] contentLoc = new int[2];
+        private final Runnable contentObserver = this::scheduleRefresh;
+
+        private View content;
+        private int backdropColor;
+        private BooleanSupplier isAnimating;
+        private GlassDrawable lastGlass;
+        private ViewTreeObserver observedTree;
+        private Bitmap backdropBitmap;
+        private Canvas captureCanvas;
+
+        private boolean dirty = true;
+        private boolean selfInvalidated = false;
+        private long lastCaptureMs = 0L;
+        private int lastVpX, lastVpY, lastCtX, lastCtY, lastScrollX, lastScrollY, lastW, lastH;
+        private int lastListFirst = -1, lastListTop = Integer.MIN_VALUE, lastListCount = -1;
+
+        LiveBackdrop(View viewport) {
+            this.viewport = viewport;
+            this.density = Math.max(1f, viewport.getResources().getDisplayMetrics().density);
+            viewport.addOnAttachStateChangeListener(this);
+            viewport.addOnLayoutChangeListener(this);
+        }
+
+        void bind(View nextContent, int color, BooleanSupplier animating) {
+            if (content != nextContent) {
+                detachContent();
+                content = nextContent;
+                if (content != null) {
+                    content.addOnLayoutChangeListener(this);
+                    if (content instanceof ScoreList sl) {
+                        sl.addBackdropObserver(contentObserver);
+                    }
+                }
+            }
+            backdropColor = color;
+            isAnimating = animating;
+            lastGlass = findGlass(viewport);
+            dirty = true;
+            lastCaptureMs = 0L;
+            if (viewport.isAttachedToWindow()) {
+                attachTreeObserver();
+                viewport.invalidate();
+            }
+        }
+
+        private void detachContent() {
+            if (content == null) return;
+            content.removeOnLayoutChangeListener(this);
+            if (content instanceof ScoreList sl) {
+                sl.removeBackdropObserver(contentObserver);
+            }
+            content = null;
+        }
+
+        private void attachTreeObserver() {
+            ViewTreeObserver vto = viewport.getViewTreeObserver();
+            if (!vto.isAlive()) return;
+            if (observedTree == vto) return;
+            detachTreeObserver();
+            observedTree = vto;
+            vto.addOnScrollChangedListener(this);
+            vto.addOnPreDrawListener(this);
+        }
+
+        private void detachTreeObserver() {
+            if (observedTree != null) {
+                if (observedTree.isAlive()) {
+                    observedTree.removeOnScrollChangedListener(this);
+                    observedTree.removeOnPreDrawListener(this);
+                }
+                observedTree = null;
+            }
+        }
+
+        private void releaseBitmap(GlassDrawable targetGlass) {
+            if (targetGlass != null) targetGlass.setBackdropShader(null, 0, 0, 0);
+            if (lastGlass != null && lastGlass != targetGlass) lastGlass.setBackdropShader(null, 0, 0, 0);
+            if (backdropBitmap != null) {
+                backdropBitmap.recycle();
+                backdropBitmap = null;
+            }
+            captureCanvas = null;
+        }
+
+        void unbind() {
+            detachTreeObserver();
+            detachContent();
+            viewport.removeOnLayoutChangeListener(this);
+            viewport.removeOnAttachStateChangeListener(this);
+            releaseBitmap(findGlass(viewport));
+            lastGlass = null;
+            viewport.setTag(R.id.brand_s_backdrop_tag, null);
+        }
+
+        private void scheduleRefresh() {
+            if (!viewport.isShown()) return;
+            dirty = true;
+            viewport.invalidate();
+        }
+
+        @Override
+        public void onViewAttachedToWindow(View v) {
+            attachTreeObserver();
+            dirty = true;
+            lastCaptureMs = 0L;
+            viewport.invalidate();
+        }
+
+        @Override
+        public void onViewDetachedFromWindow(View v) {
+            detachTreeObserver();
+            releaseBitmap(findGlass(viewport));
+        }
+
+        @Override
+        public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                   int oldLeft, int oldTop, int oldRight, int oldBottom) {
+            scheduleRefresh();
+        }
+
+        @Override
+        public void onScrollChanged() {
+            scheduleRefresh();
+        }
+
+        @Override
+        public boolean onPreDraw() {
+            if (capturingBackdrop || content == null || !viewport.isAttachedToWindow()
+                || !content.isAttachedToWindow() || !viewport.isShown() || !content.isShown()) {
+                return true;
+            }
+            GlassDrawable currentGlass = findGlass(viewport);
+            if (currentGlass == null) return true;
+            if (lastGlass != currentGlass) {
+                if (lastGlass != null) lastGlass.setBackdropShader(null, 0, 0, 0);
+                lastGlass = currentGlass;
+                dirty = true;
+            }
+
+            int w = viewport.getWidth();
+            int h = viewport.getHeight();
+            if (w <= 0 || h <= 0) return true;
+
+            viewport.getLocationInWindow(viewportLoc);
+            content.getLocationInWindow(contentLoc);
+            int sx = content.getScrollX();
+            int sy = content.getScrollY();
+            int listFirst = -1;
+            int listTop = Integer.MIN_VALUE;
+            int listCount = -1;
+            if (content instanceof AbsListView lv) {
+                listFirst = lv.getFirstVisiblePosition();
+                listCount = lv.getChildCount();
+                View firstChild = listCount > 0 ? lv.getChildAt(0) : null;
+                listTop = firstChild != null ? firstChild.getTop() : Integer.MIN_VALUE;
+            }
+
+            boolean geomChanged = backdropBitmap == null
+                || viewportLoc[0] != lastVpX || viewportLoc[1] != lastVpY
+                || contentLoc[0] != lastCtX || contentLoc[1] != lastCtY
+                || sx != lastScrollX || sy != lastScrollY
+                || w != lastW || h != lastH
+                || listFirst != lastListFirst || listTop != lastListTop || listCount != lastListCount;
+
+            boolean animating = isAnimating != null && isAnimating.getAsBoolean();
+            long nowMs = SystemClock.uptimeMillis();
+            boolean asyncCatchup = !selfInvalidated && !animating && (nowMs - lastCaptureMs >= 120L);
+            boolean wasSelf = selfInvalidated;
+            selfInvalidated = false;
+
+            if (dirty || geomChanged || asyncCatchup) {
+                captureNow(currentGlass, w, h, sx, sy);
+                dirty = false;
+                lastVpX = viewportLoc[0];
+                lastVpY = viewportLoc[1];
+                lastCtX = contentLoc[0];
+                lastCtY = contentLoc[1];
+                lastScrollX = sx;
+                lastScrollY = sy;
+                lastW = w;
+                lastH = h;
+                lastListFirst = listFirst;
+                lastListTop = listTop;
+                lastListCount = listCount;
+                lastCaptureMs = nowMs;
+                if (!wasSelf) {
+                    selfInvalidated = true;
+                }
+            }
+            return true;
+        }
+
+        private void captureNow(GlassDrawable targetGlass, int w, int h, int scrollX, int scrollY) {
+            int padPx = BackdropMath.outsetPx(density);
+            int capW = w + 2 * padPx;
+            int capH = h + 2 * padPx;
+            float scale = BackdropMath.captureScale(density);
+            int bmpW = BackdropMath.scaledDimension(capW, scale);
+            int bmpH = BackdropMath.scaledDimension(capH, scale);
+            if (backdropBitmap == null || backdropBitmap.getWidth() != bmpW || backdropPixelsReusable(bmpW, bmpH)) {
+                if (backdropBitmap != null) backdropBitmap.recycle();
+                backdropBitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888);
+                captureCanvas = new Canvas(backdropBitmap);
+            }
+            float scaleX = (float) bmpW / capW;
+            float scaleY = (float) bmpH / capH;
+
+            capturingBackdrop = true;
+            try {
+                View root = viewport.getRootView();
+                if (root != null && root.getBackground() instanceof BackdropDrawable rootBackdrop) {
+                    try {
+                        backdropBitmap.eraseColor(backdropColor);
+                        captureCanvas.save();
+                        captureCanvas.scale(scaleX, scaleY);
+                        captureCanvas.translate(padPx - viewportLoc[0], padPx - viewportLoc[1]);
+                        rootBackdrop.draw(captureCanvas);
+                        captureCanvas.restore();
+                    } catch (RuntimeException ignored) {
+                        backdropBitmap.eraseColor(backdropColor);
+                    }
+                } else {
+                    backdropBitmap.eraseColor(backdropColor);
+                }
+
+                captureCanvas.save();
+                captureCanvas.scale(scaleX, scaleY);
+                captureCanvas.translate(padPx + contentLoc[0] - viewportLoc[0], padPx + contentLoc[1] - viewportLoc[1]);
+                captureCanvas.clipRect(0, 0, content.getWidth(), content.getHeight());
+                captureCanvas.translate(-scrollX, -scrollY);
+                content.draw(captureCanvas);
+                captureCanvas.restore();
+
+                BitmapShader shader = new BitmapShader(backdropBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                targetGlass.setBackdropShader(shader, bmpW, bmpH, padPx);
+            } catch (RuntimeException error) {
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.w("MyScoreGlass", "Skipping live backdrop capture", error);
+                }
+            } finally {
+                capturingBackdrop = false;
+            }
+        }
+
+        private boolean backdropPixelsReusable(int bmpW, int bmpH) {
+            return backdropBitmap.getHeight() != bmpH;
         }
     }
 }

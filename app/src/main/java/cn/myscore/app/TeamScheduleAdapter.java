@@ -106,6 +106,8 @@ final class TeamScheduleAdapter extends BaseAdapter {
             root = ui.column();
             root.setPadding(0, 0, 0, ui.dp(10));
             card = ui.column();
+            card.setClipChildren(false);
+            card.setClipToPadding(false);
             card.setPadding(ui.dp(16), ui.dp(13), ui.dp(16), ui.dp(12));
             ui.clickableDrawable(card, ui.panel(), Ui.CARD_RADIUS);
             card.setFocusable(true);
@@ -168,6 +170,8 @@ final class TeamScheduleAdapter extends BaseAdapter {
             card.addView(footDivider, fdp);
 
             footer = ui.row();
+            footer.setClipChildren(false);
+            footer.setClipToPadding(false);
             Ui.Icon clockIcon = new Ui.Icon(ui.c, "clock", ui.dim);
             LinearLayout.LayoutParams cip = new LinearLayout.LayoutParams(ui.dp(14), ui.dp(14));
             cip.setMarginEnd(ui.dp(6));
@@ -190,8 +194,11 @@ final class TeamScheduleAdapter extends BaseAdapter {
             remindWrap = new FrameLayout(ui.c);
             remindWrap.setMinimumHeight(ui.dp(48));
             remindWrap.setFocusable(true);
+            remindWrap.setClipChildren(false);
+            remindWrap.setClipToPadding(false);
             remindWrap.addView(remindPill, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-            ui.clickable(remindWrap, android.graphics.Color.TRANSPARENT, Ui.PILL_RADIUS);
+            remindWrap.setBackground(null);
+            LiquidGlass.attachJellyPress(remindWrap, remindPill);
             remindWrap.setOnClickListener(v -> { if (row != null) host.toggleSubscription(row.match); });
             footer.addView(remindWrap);
             card.addView(footer);
@@ -265,12 +272,22 @@ final class TeamScheduleAdapter extends BaseAdapter {
             remindWrap.setVisibility(showRemind ? View.VISIBLE : View.GONE);
             remindWrap.setEnabled(!host.isBusy());
             remindPill.setAlpha(host.isBusy() ? 0.5f : 1f);
-            remindIcon.set(subscribed ? "bell-check" : "bell", subscribed ? ui.primary : ui.text);
-            text(remindLabel, subscribed ? "Saved" : "Remind");
-            remindLabel.setTextColor(subscribed ? ui.primary : ui.text);
+            int ink = subscribed ? ui.onAction : ui.text;
+            String prevKey = remindWrap.getTag() instanceof String s ? s : null;
+            String nextKey = value.match.id + ":" + (subscribed ? "1" : "0");
+            boolean stateChanged = prevKey != null && prevKey.startsWith(value.match.id + ":") && !prevKey.equals(nextKey);
+            remindWrap.setTag(showRemind ? nextKey : null);
+            if (stateChanged) {
+                remindIcon.setAnimated(subscribed ? "bell-check" : "bell", ink, subscribed);
+                Ui.swapText(remindLabel, subscribed ? "Saved" : "Remind");
+            } else {
+                remindIcon.set(subscribed ? "bell-check" : "bell", ink);
+                text(remindLabel, subscribed ? "Saved" : "Remind");
+            }
+            remindLabel.setTextColor(ink);
             remindPill.setBackground(subscribed
-                ? ui.outlined(ui.primarySoft, Ui.alpha(ui.primary, 100), Ui.PILL_RADIUS)
-                : ui.outlined(ui.tonal, ui.border, Ui.PILL_RADIUS));
+                ? ui.glassTinted(ui.action, Ui.PILL_RADIUS)
+                : ui.glassField(Ui.PILL_RADIUS));
             remindWrap.setContentDescription((subscribed ? "Remove match alert for " : "Set match alert for ") + value.displayOpponent());
 
             Logos.bind(crest, value.home ? value.match.awayLogo : value.match.homeLogo, value.opponent);

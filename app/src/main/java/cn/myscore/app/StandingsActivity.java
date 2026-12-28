@@ -35,6 +35,7 @@ public final class StandingsActivity extends Activity {
         page = new StandingsPage(this, ui, initial, saved);
         FrameLayout root = new FrameLayout(this);
         root.setClipChildren(false);
+        root.setClipToPadding(false);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());

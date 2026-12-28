@@ -284,14 +284,53 @@ final class Ui {
     int pageInset() { return dp(Math.max(0, (c.getResources().getConfiguration().screenWidthDp - 640) / 2f)); }
 
     static void revealPage(View content) {
+        revealHorizontal(content, 0);
+    }
+
+    static void revealHorizontal(View content, int direction) {
+        if (content == null) return;
         content.animate().cancel();
         if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
             content.setAlpha(1f);
+            content.setTranslationX(0f);
+            content.setTranslationY(0f);
             return;
         }
-        content.setAlpha(0.72f);
-        content.animate().alpha(1f).setDuration(170)
-            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        float d = content.getResources().getDisplayMetrics().density;
+        if (direction != 0) {
+            content.setAlpha(0.25f);
+            content.setTranslationX(direction * 18f * d);
+            content.setTranslationY(0f);
+            content.animate().alpha(1f).translationX(0f).setDuration(220)
+                .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                .start();
+        } else {
+            content.setAlpha(0.38f);
+            content.setTranslationX(0f);
+            content.setTranslationY(8f * d);
+            content.animate().alpha(1f).translationY(0f).setDuration(210)
+                .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                .start();
+        }
+    }
+
+    static void swapText(TextView view, String next) {
+        if (view == null) return;
+        CharSequence display = EnglishDisplay.text(next);
+        if (display.toString().contentEquals(view.getText())) return;
+        view.animate().cancel();
+        view.setText(display);
+        if (!view.isLaidOut() || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            view.setAlpha(1f);
+            view.setTranslationY(0f);
+            return;
+        }
+        float dy = 4f * view.getResources().getDisplayMetrics().density;
+        view.setAlpha(0.15f);
+        view.setTranslationY(dy);
+        view.animate().alpha(1f).translationY(0f).setDuration(220)
+            .setInterpolator(new android.view.animation.PathInterpolator(0.23f, 1f, 0.32f, 1f))
+            .start();
     }
 
     LinearLayout column() { LinearLayout v = new LinearLayout(c); v.setOrientation(LinearLayout.VERTICAL); return v; }
@@ -630,13 +669,16 @@ final class Ui {
         return bar;
     }
 
-    /** Seven-day rail with a single blue selection surface from drag through rest. */
+    /** Seven-day rail styled with Glass-HQ Liquid Glass capsule and draggable clear lens. */
     LiquidGlass.LensBar dateRailTrack() {
         LiquidGlass.LensBar bar = new LiquidGlass.LensBar(c, dark, LiquidGlass.LensBar.Kind.DATE_RAIL, scheduleAccent, scheduleMuted);
         bar.setPadding(dp(4), dp(4), dp(4), dp(4));
-        bar.setCornerRadiusDp(15f);
-        bar.setBackground(shape(scheduleSurface, 18));
-        bar.setTonalSelection(scheduleSelection, 0);
+        bar.setCornerRadiusDp(12f);
+        bar.setRestingInsetY(0.5f);
+        bar.setBackground(new LiquidGlass.GlassDrawable(
+            density(), dark, segmentTrackFill, Color.TRANSPARENT, glassEdge, fieldRimShine * 0.78f,
+            LiquidGlass.RimStyle.ALONG, dp(16)));
+        bar.setRestingWellColor(dark ? Color.argb(66, 154, 204, 255) : Color.argb(232, 255, 255, 255));
         return bar;
     }
 
@@ -1078,6 +1120,12 @@ final class Ui {
         private final Path refreshArrow = new Path(), playPath = new Path();
         private Drawable glyph;
         private Path appPath;
+        private Path basePath;
+        private Path accentPath;
+        private final Path partialAccent = new Path();
+        private final android.graphics.PathMeasure measure = new android.graphics.PathMeasure();
+        private float accentProgress = 1f;
+        private android.animation.ValueAnimator strokeAnimator;
 
         Icon(Context c, String kind, int color) {
             super(c);
@@ -1096,17 +1144,78 @@ final class Ui {
 
         private void loadGlyph() {
             appPath = AppIcons.path(kind);
+            accentPath = AppIcons.accentPath(kind);
+            basePath = accentPath != null ? AppIcons.basePath(kind) : appPath;
             int resource = kind.equals("mark") ? R.drawable.brand_s : 0;
             glyph = resource == 0 ? null : getContext().getDrawable(resource).mutate();
         }
 
         void set(String kind, int color) {
             if (kind.equals(this.kind) && color == this.color) return;
+            cancelStroke();
             boolean changed = !kind.equals(this.kind);
             this.kind = kind;
             this.color = color;
             if (changed) loadGlyph();
+            accentProgress = 1f;
             invalidate();
+        }
+
+        void setAnimated(String kind, int color, boolean drawStroke) {
+            if (kind.equals(this.kind) && color == this.color) return;
+            cancelStroke();
+            animate().cancel();
+            boolean changed = !kind.equals(this.kind);
+            this.kind = kind;
+            this.color = color;
+            if (changed) loadGlyph();
+            if (!isLaidOut() || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                accentProgress = 1f;
+                setAlpha(1f);
+                setTranslationY(0f);
+                setScaleX(1f);
+                setScaleY(1f);
+                invalidate();
+                return;
+            }
+            if (drawStroke && accentPath != null) {
+                accentProgress = 0f;
+                invalidate();
+                strokeAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f);
+                strokeAnimator.setDuration(360);
+                strokeAnimator.setInterpolator(new android.view.animation.PathInterpolator(0.65f, 0f, 0.35f, 1f));
+                strokeAnimator.addUpdateListener(anim -> {
+                    accentProgress = (float) anim.getAnimatedValue();
+                    invalidate();
+                });
+                strokeAnimator.start();
+                setScaleX(0.88f);
+                setScaleY(0.88f);
+                animate().scaleX(1f).scaleY(1f).setDuration(240)
+                    .setInterpolator(new android.view.animation.OvershootInterpolator(1.2f)).start();
+            } else {
+                accentProgress = 1f;
+                invalidate();
+                float dy = 3f * getResources().getDisplayMetrics().density;
+                setAlpha(0.2f);
+                setTranslationY(dy);
+                animate().alpha(1f).translationY(0f).setDuration(200)
+                    .setInterpolator(new android.view.animation.PathInterpolator(0.23f, 1f, 0.32f, 1f)).start();
+            }
+        }
+
+        private void cancelStroke() {
+            if (strokeAnimator != null) {
+                strokeAnimator.cancel();
+                strokeAnimator = null;
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            cancelStroke();
+            animate().cancel();
+            accentProgress = 1f;
+            super.onDetachedFromWindow();
         }
 
         int color() { return color; }
@@ -1130,7 +1239,16 @@ final class Ui {
             p.setStrokeWidth(1.85f);
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeJoin(Paint.Join.ROUND);
-            if (appPath != null) { canvas.drawPath(appPath, p); }
+            if (accentPath != null && basePath != null && accentProgress < 1f) {
+                canvas.drawPath(basePath, p);
+                measure.setPath(accentPath, false);
+                partialAccent.reset();
+                float len = measure.getLength();
+                if (len > 0f && accentProgress > 0f) {
+                    measure.getSegment(0f, len * accentProgress, partialAccent, true);
+                    canvas.drawPath(partialAccent, p);
+                }
+            } else if (appPath != null) { canvas.drawPath(appPath, p); }
             else if (kind.equals("back")) { canvas.drawLine(19f, 12f, 5f, 12f, p); canvas.drawLine(5f, 12f, 11.5f, 5.5f, p); canvas.drawLine(5f, 12f, 11.5f, 18.5f, p); }
             else if (kind.equals("check")) { canvas.drawLine(5.5f, 12.5f, 10f, 17f, p); canvas.drawLine(10f, 17f, 18.5f, 7.5f, p); }
             else if (kind.equals("play")) { p.setStyle(Paint.Style.FILL_AND_STROKE); canvas.drawPath(playPath, p); }

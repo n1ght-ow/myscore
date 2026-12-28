@@ -234,16 +234,29 @@ final class ScoreAdapter extends BaseAdapter {
 
         if (canSubscribe) {
             remindWrap.setVisibility(View.VISIBLE);
-            int ink = subscribed ? ui.scheduleAccent : ui.scheduleMuted;
-            remindIcon.set(subscribed ? "bell-check" : "bell", ink);
-            text(remindLabel, subscribed ? "Saved" : "Remind");
+            int ink = subscribed ? ui.onAction : ui.text;
+            String prevKey = remindWrap.getTag() instanceof String s ? s : null;
+            String nextKey = m.id + ":" + (subscribed ? "1" : "0");
+            boolean sameMatch = prevKey != null && prevKey.startsWith(m.id + ":");
+            boolean stateChanged = sameMatch && !prevKey.equals(nextKey);
+            remindWrap.setTag(nextKey);
+            if (stateChanged) {
+                remindIcon.setAnimated(subscribed ? "bell-check" : "bell", ink, subscribed);
+                Ui.swapText(remindLabel, subscribed ? "Saved" : "Remind");
+            } else {
+                remindIcon.set(subscribed ? "bell-check" : "bell", ink);
+                text(remindLabel, subscribed ? "Saved" : "Remind");
+            }
             remindLabel.setTextColor(ink);
-            remindBtn.setBackground(subscribed ? ui.shape(ui.scheduleSelection, Ui.PILL_RADIUS) : null);
+            remindBtn.setBackground(subscribed
+                ? ui.glassTinted(ui.action, Ui.PILL_RADIUS)
+                : ui.glassField(Ui.PILL_RADIUS));
             remindWrap.setSelected(subscribed);
             String title = EnglishDisplay.text(m.displayTitle());
             remindWrap.setContentDescription(subscribed ? "Remove alert for " + title : "Set alert for " + title);
             remindWrap.setOnClickListener(v -> host.toggleSubscription(m));
         } else {
+            remindWrap.setTag(null);
             remindWrap.setVisibility(View.GONE);
         }
 
@@ -341,6 +354,8 @@ final class ScoreAdapter extends BaseAdapter {
             root.setPadding(0, 0, 0, ui.dp(8));
 
             card = ui.column();
+            card.setClipChildren(false);
+            card.setClipToPadding(false);
             card.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(8));
             ui.clickableDrawable(card, ui.scheduleCard(false, false), Ui.CARD_RADIUS);
             card.setFocusable(true);
@@ -411,6 +426,8 @@ final class ScoreAdapter extends BaseAdapter {
 
             // Action bar (Watch / Remind pills — hidden when neither applies)
             actionBar = ui.row();
+            actionBar.setClipChildren(false);
+            actionBar.setClipToPadding(false);
             actionBar.setPadding(0, ui.dp(4), 0, 0);
             watchBtn = ui.row();
             watchBtn.setPadding(0, ui.dp(4), ui.dp(8), ui.dp(4));
@@ -439,8 +456,11 @@ final class ScoreAdapter extends BaseAdapter {
             remindWrap = new FrameLayout(ui.c);
             remindWrap.setMinimumHeight(ui.dp(48));
             remindWrap.setFocusable(true);
+            remindWrap.setClipChildren(false);
+            remindWrap.setClipToPadding(false);
             remindWrap.addView(remindBtn, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-            ui.clickable(remindWrap, Color.TRANSPARENT, Ui.PILL_RADIUS);
+            remindWrap.setBackground(null);
+            LiquidGlass.attachJellyPress(remindWrap, remindBtn);
             actionBar.addView(remindWrap, new LinearLayout.LayoutParams(-2, -2));
             card.addView(actionBar);
 
@@ -541,6 +561,8 @@ final class ScoreAdapter extends BaseAdapter {
             root = ui.column();
             root.setPadding(0, 0, 0, ui.dp(10));
             card = ui.column();
+            card.setClipChildren(false);
+            card.setClipToPadding(false);
             card.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
             ui.clickableDrawable(card, ui.scheduleCard(false, false), Ui.CARD_RADIUS);
             card.setFocusable(true);
@@ -596,6 +618,8 @@ final class ScoreAdapter extends BaseAdapter {
             card.addView(podiumBox);
 
             actionBar = ui.row();
+            actionBar.setClipChildren(false);
+            actionBar.setClipToPadding(false);
             actionBar.setPadding(0, ui.dp(10), 0, 0);
             watchBtn = ui.row();
             watchBtn.setVisibility(View.GONE);
@@ -618,8 +642,11 @@ final class ScoreAdapter extends BaseAdapter {
             remindWrap = new FrameLayout(ui.c);
             remindWrap.setMinimumHeight(ui.dp(48));
             remindWrap.setFocusable(true);
+            remindWrap.setClipChildren(false);
+            remindWrap.setClipToPadding(false);
             remindWrap.addView(remindBtn, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-            ui.clickable(remindWrap, Color.TRANSPARENT, Ui.PILL_RADIUS);
+            remindWrap.setBackground(null);
+            LiquidGlass.attachJellyPress(remindWrap, remindBtn);
             actionBar.addView(remindWrap);
             card.addView(actionBar);
 

@@ -2,6 +2,7 @@ import { findCompetition, normalizeState } from './competitions.js';
 
 const USER_AGENT = 'MyScore-CloudWorker/1.0';
 const FETCH_TIMEOUT_MS = 8_000;
+const FETCH_CONCURRENCY = 5;
 
 function text(obj, key, fallback = '') {
   if (!obj || obj[key] === null || obj[key] === undefined) return fallback;
@@ -45,8 +46,28 @@ function parseSecondsMs(value) {
   return Number.isFinite(num) && num > 0 ? Math.trunc(num * 1000) : 0;
 }
 
-function formatUtcYmd(ms) {
-  const d = new Date(ms);
+const ET_FORMATTER = (() => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+  } catch {
+    return null;
+  }
+})();
+
+function formatEasternYmd(ms) {
+  if (ET_FORMATTER) {
+    try {
+      return ET_FORMATTER.format(new Date(ms)).replaceAll('-', '');
+    } catch {
+      // Fallback below.
+    }
+  }
+  const d = new Date(ms - 5 * 3600_000);
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
@@ -55,7 +76,7 @@ function formatUtcYmd(ms) {
 
 export function formatEspnDate(startMs, isF1 = false) {
   if (isF1) return String(new Date(startMs).getUTCFullYear());
-  return formatUtcYmd(startMs);
+  return formatEasternYmd(startMs);
 }
 
 export function parseMatchId(matchId) {
@@ -304,6 +325,31 @@ async function fetchJson(url, fetchImpl) {
   return res.json();
 }
 
+export async function mapWithConcurrency(items, limit, fn) {
+  const list = Array.from(items);
+  if (list.length === 0) return [];
+  const results = new Array(list.length);
+  let nextIdx = 0;
+  const workerCount = Math.max(1, Math.min(limit, list.length));
+  const workers = [];
+  for (let w = 0; w < workerCount; w++) {
+    workers.push(
+      (async () => {
+        while (nextIdx < list.length) {
+          const i = nextIdx++;
+          try {
+            results[i] = { status: 'fulfilled', value: await fn(list[i], i) };
+          } catch (reason) {
+            results[i] = { status: 'rejected', reason };
+          }
+        }
+      })(),
+    );
+  }
+  await Promise.allSettled(workers);
+  return results;
+}
+
 export async function fetchMatchesBatch(subs, fetchImpl = fetch) {
   const results = new Map();
   const espnGroups = new Map();
@@ -335,7 +381,7 @@ export async function fetchMatchesBatch(subs, fetchImpl = fetch) {
     }
   }
 
-  for (const group of espnGroups.values()) {
+  await mapWithConcurrency(espnGroups.values(), FETCH_CONCURRENCY, async (group) => {
     const url = `https://site.api.espn.com/apis/site/v2/sports/${group.competition.path}/scoreboard?dates=${group.dateParam}&limit=200`;
     try {
       const root = await fetchJson(url, fetchImpl);
@@ -360,9 +406,9 @@ export async function fetchMatchesBatch(subs, fetchImpl = fetch) {
         }
       }
     }
-  }
+  });
 
-  for (const item of espnNoDate) {
+  await mapWithConcurrency(espnNoDate, FETCH_CONCURRENCY, async (item) => {
     if (item.parsed.league === 'f1') {
       const year = new Date().getUTCFullYear();
       const url = `https://site.api.espn.com/apis/site/v2/sports/racing/f1/scoreboard?dates=${year}&limit=200`;
@@ -376,7 +422,7 @@ export async function fetchMatchesBatch(subs, fetchImpl = fetch) {
       } catch (err) {
         results.set(item.sub.match_id, { ok: false, error: err?.message || 'F1 fetch failed' });
       }
-      continue;
+      return;
     }
 
     const url = `https://site.api.espn.com/apis/site/v2/sports/${item.parsed.competition.path}/summary?event=${item.parsed.eventId}`;
@@ -384,7 +430,7 @@ export async function fetchMatchesBatch(subs, fetchImpl = fetch) {
       const root = await fetchJson(url, fetchImpl);
       if (!root?.header) {
         results.set(item.sub.match_id, { ok: false, error: 'ESPN summary missing header' });
-        continue;
+        return;
       }
       const hit = parseEspnEvents({ events: [root.header] }, item.parsed.competition).find(
         (m) => m.id === item.sub.match_id,
@@ -396,9 +442,9 @@ export async function fetchMatchesBatch(subs, fetchImpl = fetch) {
     } catch (err) {
       results.set(item.sub.match_id, { ok: false, error: err?.message || 'ESPN summary failed' });
     }
-  }
+  });
 
-  for (const item of fiveSubs) {
+  await mapWithConcurrency(fiveSubs, FETCH_CONCURRENCY, async (item) => {
     const url = `https://esports-data.5eplaycdn.com/v1/api/csgo/matches/${item.parsed.id}/data`;
     try {
       const root = await fetchJson(url, fetchImpl);
@@ -407,7 +453,68 @@ export async function fetchMatchesBatch(subs, fetchImpl = fetch) {
     } catch (err) {
       results.set(item.sub.match_id, { ok: false, error: err?.message || '5EPlay fetch failed' });
     }
-  }
+  });
 
   return results;
+}
+
+export async function fetchTeamUpcomingMatches(team, nowMs = Date.now(), fetchImpl = fetch) {
+  const league = String(team?.league || '').trim();
+  const teamId = String(team?.team_id ?? team?.teamId ?? '').trim();
+  const horizonMs = nowMs + 48 * 3600_000;
+  const windowFloorMs = nowMs - 15 * 60_000;
+
+  if (league === 'cs2') {
+    if (!/^[a-zA-Z0-9_]+$/.test(teamId)) return [];
+    const url = `https://esports-data.5eplaycdn.com/v1/api/csgo/team/matches_v1/${teamId}?page=1&limit=30&status=future`;
+    const root = await fetchJson(url, fetchImpl);
+    const list = Array.isArray(root?.data?.matches)
+      ? root.data.matches
+      : Array.isArray(root?.data?.list)
+      ? root.data.list
+      : [];
+    const out = [];
+    for (const item of list) {
+      const mc = item?.mc_info || item || {};
+      const id = text(mc, 'id');
+      if (!/^csgo_mc_[0-9]+$/.test(id)) continue;
+      const startMs = parseSecondsMs(mc.ts) || parseSecondsMs(mc.plan_ts);
+      if (startMs <= 0 || startMs < windowFloorMs || startMs > horizonMs) continue;
+      const home = text(mc.t1_info, 'disp_name', 'TBD');
+      const away = text(mc.t2_info, 'disp_name', 'TBD');
+      const eventName = text(item?.tt_info || mc.tt_info, 'disp_name');
+      out.push({
+        matchId: `five:cs2:${id}`,
+        league: 'cs2',
+        sportGroup: 'CS2',
+        source: '5EPlay',
+        title: '',
+        home,
+        away,
+        eventName,
+        startMs,
+      });
+    }
+    return out;
+  }
+
+  const comp = findCompetition(league);
+  if (!comp || !comp.path || !/^[0-9]+$/.test(teamId)) return [];
+  const url = `https://site.api.espn.com/apis/site/v2/sports/${comp.path}/teams/${teamId}/schedule?fixture=true`;
+  const root = await fetchJson(url, fetchImpl);
+  const events = Array.isArray(root?.events) ? root.events : [];
+  const parsed = parseEspnEvents({ events }, comp);
+  return parsed
+    .filter((m) => (m.state === 'scheduled' || m.state === 'live') && m.startMs >= windowFloorMs && m.startMs <= horizonMs)
+    .map((m) => ({
+      matchId: m.id,
+      league: m.league,
+      sportGroup: m.group,
+      source: 'ESPN',
+      title: m.title,
+      home: m.home,
+      away: m.away,
+      eventName: m.event,
+      startMs: m.startMs,
+    }));
 }

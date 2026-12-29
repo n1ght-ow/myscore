@@ -337,6 +337,56 @@ extends Activity {
         this.styleRemindPill(this.headerRemindBtn, this.headerRemindIcon, this.headerRemindLabel);
     }
 
+    private FrameLayout buildSharePill() {
+        FrameLayout btn = new FrameLayout(this);
+        FrameLayout circle = new FrameLayout(this);
+        circle.setBackground(this.ui.glassField(Ui.PILL_RADIUS));
+        circle.addView(new Ui.Icon(this, "share", this.ui.text), new FrameLayout.LayoutParams(this.ui.dp(16), this.ui.dp(16), Gravity.CENTER));
+        btn.addView(circle, new FrameLayout.LayoutParams(this.ui.dp(38), this.ui.dp(38), Gravity.CENTER));
+        this.ui.clickable(btn, android.graphics.Color.TRANSPARENT, Ui.PILL_RADIUS);
+        btn.setFocusable(true);
+        btn.setContentDescription("Share match summary");
+        btn.setTooltipText("Share match summary");
+        btn.setOnClickListener(v -> this.shareSummary());
+        return btn;
+    }
+
+    private void shareSummary() {
+        if (this.match == null) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append(EnglishDisplay.text(MatchLabel.of(this.match)));
+        String stateLabel = this.match.status.isBlank() ? Rules.stateLabel(this.match.state) : this.match.status;
+        if (!stateLabel.isBlank()) sb.append(" · ").append(EnglishDisplay.text(stateLabel));
+        sb.append("\n");
+        if ("F1".equals(this.match.group)) {
+            sb.append(EnglishDisplay.text(this.match.displayTitle()));
+        } else if (this.match.hasScore()) {
+            sb.append(EnglishDisplay.text(this.match.home))
+              .append(" ").append(this.match.displayScore(true))
+              .append("–").append(this.match.displayScore(false))
+              .append(" ").append(EnglishDisplay.text(this.match.away));
+        } else {
+            sb.append(EnglishDisplay.text(this.match.home)).append(" vs ").append(EnglishDisplay.text(this.match.away));
+        }
+        if (this.match.timeConfirmed && this.match.start > 0) {
+            sb.append("\n").append(DetailActivity.time(this.match.start, "MMM d, HH:mm")).append(" (Beijing Time)");
+        }
+        if (!this.match.results.isEmpty()) {
+            sb.append("\n");
+            for (int i = 0; i < Math.min(6, this.match.results.size()); i++) {
+                sb.append("\n").append(EnglishDisplay.text(this.match.results.get(i)));
+            }
+        }
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_TEXT, sb.toString().trim());
+        try {
+            this.startActivity(Intent.createChooser(send, "Share match summary"));
+        } catch (ActivityNotFoundException ignored) {
+            android.widget.Toast.makeText(this, "No share app available", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private FrameLayout buildCompetitionPill() {
         boolean tournament = "cs2".equals(this.match.league) && this.match.eventId.matches("csgo_tt_[0-9]+");
         if (tournament && this.match.eventId.equals(this.getIntent().getStringExtra(EXTRA_PARENT_TOURNAMENT))) return null;
@@ -689,15 +739,17 @@ extends Activity {
         this.styleRemindPill(this.headerRemindBtn, this.headerRemindIcon, this.headerRemindLabel);
         FrameLayout compPill = this.buildCompetitionPill();
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, -2, 1f);
-        if (compPill != null) rp.setMarginEnd(this.ui.dp(8));
+        if (hasRemind) rp.setMarginEnd(this.ui.dp(8));
         quick.addView(this.headerRemindWrap, rp);
         if (compPill != null) {
-            quick.addView(compPill, new LinearLayout.LayoutParams(0, -2, 1f));
+            LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(0, -2, 1f);
+            cpLp.setMarginEnd(this.ui.dp(8));
+            quick.addView(compPill, cpLp);
         }
-        if (hasRemind || compPill != null) {
-            this.ui.gap(card, 10);
-            card.addView(quick);
-        }
+        FrameLayout sharePill = this.buildSharePill();
+        quick.addView(sharePill, new LinearLayout.LayoutParams(this.ui.dp(48), this.ui.dp(48)));
+        this.ui.gap(card, 10);
+        card.addView(quick);
 
         WatchLinks.Link watch = this.watches.link(this.match);
         this.headerWatchGap = new View((Context)this);

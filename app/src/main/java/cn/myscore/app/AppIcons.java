@@ -94,6 +94,27 @@ final class AppIcons {
                 p.moveTo(9f,9f);p.lineTo(14.5f,9f);p.lineTo(14.5f,15.5f);p.lineTo(20f,15.5f);
                 p.moveTo(4f,18f);p.lineTo(14.5f,18f);p.lineTo(14.5f,15.5f);
             }
+            case "share" -> {
+                p.addCircle(17.5f,5.5f,2.3f,Path.Direction.CW);
+                p.addCircle(6.5f,12f,2.3f,Path.Direction.CW);
+                p.addCircle(17.5f,18.5f,2.3f,Path.Direction.CW);
+                p.moveTo(8.5f,10.8f);p.lineTo(15.5f,6.7f);
+                p.moveTo(8.5f,13.2f);p.lineTo(15.5f,17.3f);
+            }
+            case "heart" -> {
+                p.moveTo(12f,19.6f);
+                p.cubicTo(6f,15.6f,3.5f,12.2f,3.5f,8.8f);
+                p.cubicTo(3.5f,6.2f,5.5f,4.5f,8f,4.5f);
+                p.cubicTo(9.8f,4.5f,11.2f,5.5f,12f,6.9f);
+                p.cubicTo(12.8f,5.5f,14.2f,4.5f,16f,4.5f);
+                p.cubicTo(18.5f,4.5f,20.5f,6.2f,20.5f,8.8f);
+                p.cubicTo(20.5f,12.2f,18f,15.6f,12f,19.6f);
+                p.close();
+            }
+            case "activity" -> {
+                p.moveTo(3f,12f);p.lineTo(7f,12f);p.lineTo(9.5f,5.5f);
+                p.lineTo(14.5f,18.5f);p.lineTo(17f,12f);p.lineTo(21f,12f);
+            }
             default -> {return null;}
         }
         return p;

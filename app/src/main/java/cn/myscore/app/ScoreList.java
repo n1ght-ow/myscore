@@ -14,7 +14,12 @@ import android.widget.ListView;
  */
 final class ScoreList extends ListView {
     interface OnScrollPixels { void onScroll(int deltaPixels); }
+    interface OnHorizontalSwipe { void onSwipe(int direction); }
     private OnScrollPixels listener;
+    private OnHorizontalSwipe swipeListener;
+    private float downX, downY;
+    private boolean swipeEligible;
+    private final float swipeThresholdPx;
     private final java.util.List<Runnable> backdropObservers=new java.util.ArrayList<>();
     private final ScrollTracker scrollTracker=new ScrollTracker();
     private boolean fingerDown;
@@ -23,6 +28,7 @@ final class ScoreList extends ListView {
 
     ScoreList(Context context) {
         super(context);
+        swipeThresholdPx = 72f * context.getResources().getDisplayMetrics().density;
         setDivider(null);
         setDividerHeight(0);
         setSelector(new ColorDrawable(Color.TRANSPARENT));
@@ -49,8 +55,27 @@ final class ScoreList extends ListView {
     boolean isInteracting(){return fingerDown||scrollState!=AbsListView.OnScrollListener.SCROLL_STATE_IDLE;}
     @Override public boolean dispatchTouchEvent(MotionEvent event){
         int action=event.getActionMasked();
-        if(action==MotionEvent.ACTION_DOWN)fingerDown=true;
-        else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)fingerDown=false;
+        if(action==MotionEvent.ACTION_DOWN){
+            fingerDown=true;
+            downX=event.getRawX();
+            downY=event.getRawY();
+            swipeEligible=swipeListener!=null && pointToPosition(Math.round(event.getX()),Math.round(event.getY()))>=getHeaderViewsCount();
+        } else if(action==MotionEvent.ACTION_UP){
+            fingerDown=false;
+            if(swipeEligible && swipeListener!=null){
+                float dx=event.getRawX()-downX;
+                float dy=event.getRawY()-downY;
+                if(Math.abs(dx)>swipeThresholdPx && Math.abs(dx)>Math.abs(dy)*2.2f){
+                    swipeListener.onSwipe(dx<0 ? 1 : -1);
+                    swipeEligible=false;
+                    return true;
+                }
+            }
+            swipeEligible=false;
+        } else if(action==MotionEvent.ACTION_CANCEL){
+            fingerDown=false;
+            swipeEligible=false;
+        }
         return super.dispatchTouchEvent(event);
     }
     @Override protected void onDetachedFromWindow(){fingerDown=false;scrollState=AbsListView.OnScrollListener.SCROLL_STATE_IDLE;super.onDetachedFromWindow();}
@@ -69,6 +94,7 @@ final class ScoreList extends ListView {
     }
 
     void setOnScrollPixels(OnScrollPixels listener){this.listener=listener;}
+    void setOnHorizontalSwipe(OnHorizontalSwipe listener){this.swipeListener=listener;}
     void addBackdropObserver(Runnable observer){
         if(observer!=null&&!backdropObservers.contains(observer))backdropObservers.add(observer);
     }

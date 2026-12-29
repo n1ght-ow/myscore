@@ -25,3 +25,22 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 
 CREATE INDEX IF NOT EXISTS idx_subscriptions_due
   ON subscriptions (status, next_check_at);
+
+CREATE INDEX IF NOT EXISTS idx_subscriptions_status_updated
+  ON subscriptions (status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS followed_teams (
+  team_key TEXT PRIMARY KEY,
+  league TEXT NOT NULL,
+  sport_group TEXT NOT NULL,
+  team_id TEXT NOT NULL,
+  team_name TEXT NOT NULL,
+  logo TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);

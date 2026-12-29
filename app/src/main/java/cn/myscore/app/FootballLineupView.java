@@ -108,6 +108,16 @@ final class FootballLineupView {
                         this.turf.setColor((s & 1) == 0 ? grassA : grassB);
                         canvas.drawRect(0f, s * stripeH, w, (s + 1) * stripeH + 1f, this.turf);
                     }
+                    // Subtle stadium floodlight radial glow + edge vignette for natural depth.
+                    this.turf.setShader(new android.graphics.RadialGradient(
+                        w * 0.5f, h * 0.42f, Math.max(1f, Math.max(w, h) * 0.68f),
+                        new int[]{Color.argb(FootballLineupView.this.ui.dark ? 28 : 34, 255, 255, 255),
+                            Color.TRANSPARENT,
+                            Color.argb(FootballLineupView.this.ui.dark ? 62 : 38, 0, 0, 0)},
+                        new float[]{0f, 0.55f, 1f},
+                        android.graphics.Shader.TileMode.CLAMP));
+                    canvas.drawRect(0f, 0f, w, h, this.turf);
+                    this.turf.setShader(null);
                     this.ink.setColor(Color.WHITE);
                     this.ink.setAlpha(68);
                     this.ink.setStyle(Paint.Style.STROKE);

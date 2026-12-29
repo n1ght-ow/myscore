@@ -46,6 +46,10 @@ public final class TeamActivity extends Activity {
     private View filterStrip;
     private LinearLayout formStrip;
     private String filter="upcoming";
+    private FrameLayout followWrap;
+    private LinearLayout followPill;
+    private Ui.Icon followIcon;
+    private TextView followLabel;
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener cloudListener=(preferences,key)->{
         handler.removeCallbacks(this.renderSoon);handler.postDelayed(this.renderSoon,32);
     };
@@ -55,7 +59,7 @@ public final class TeamActivity extends Activity {
     private TeamRepository.Result renderedForm;
     private boolean busy,active;
     private boolean pendingForce;
-    private final Runnable renderSoon=()->{if(!isDestroyed()&&!isFinishing()){render();refreshSubscriptionViews();}};
+    private final Runnable renderSoon=()->{if(!isDestroyed()&&!isFinishing()){render();refreshSubscriptionViews();updateFollowPill();}};
     private int pendingPosition=-1;
     private final Runnable tick=()->load(false);
     private AutoCloseable networkWatch=()->{};
@@ -141,6 +145,14 @@ public final class TeamActivity extends Activity {
         }
         hero.addView(topRow);
 
+        followWrap=buildFollowPill();
+        if(followWrap!=null){
+            LinearLayout.LayoutParams fwLp=new LinearLayout.LayoutParams(-2,-2);
+            fwLp.topMargin=ui.dp(10);
+            hero.addView(followWrap,fwLp);
+            updateFollowPill();
+        }
+
         // Real W/D/L Form & Record Snapshot strip (populated once schedule loads)
         formStrip=ui.column();
         formStrip.setVisibility(View.GONE);
@@ -206,6 +218,76 @@ public final class TeamActivity extends Activity {
         });
         pullRefresh=new PullRefreshLayout(ui,list,"Refresh schedule",()->load(true));
         root.addView(pullRefresh,new LinearLayout.LayoutParams(-1,0,1));
+    }
+
+    private FrameLayout buildFollowPill() {
+        if (team == null || !team.usable()) return null;
+        followPill = ui.row();
+        followPill.setGravity(Gravity.CENTER);
+        followPill.setMinimumHeight(ui.dp(34));
+        followPill.setPadding(ui.dp(12), ui.dp(6), ui.dp(13), ui.dp(6));
+        followIcon = new Ui.Icon(this, "heart", ui.text);
+        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(ui.dp(14), ui.dp(14));
+        ip.setMarginEnd(ui.dp(6));
+        followPill.addView(followIcon, ip);
+        followLabel = Ui.singleLine(ui.text("Follow", 12, ui.text, true));
+        followPill.addView(followLabel);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setMinimumHeight(ui.dp(48));
+        wrap.addView(followPill, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
+        ui.clickable(wrap, android.graphics.Color.TRANSPARENT, Ui.PILL_RADIUS);
+        wrap.setFocusable(true);
+        wrap.setOnClickListener(v -> toggleFollowTeam());
+        return wrap;
+    }
+
+    private void updateFollowPill() {
+        if (followPill == null || followIcon == null || followLabel == null) return;
+        boolean followed = CloudPushSync.isEnabled(this) && CloudPushSync.isTeamFollowed(this, team);
+        int ink = followed ? ui.onAction : ui.text;
+        followIcon.set("heart", ink);
+        followLabel.setText(followed ? "Following · Auto-track" : "Follow team");
+        followLabel.setTextColor(ink);
+        followPill.setBackground(followed ? ui.glassTinted(ui.primary, Ui.PILL_RADIUS) : ui.glassField(Ui.PILL_RADIUS));
+        if (followWrap != null) {
+            followWrap.setContentDescription(followed ? "Unfollow " + team.name : "Follow " + team.name + " to auto-track upcoming matches");
+        }
+    }
+
+    private void toggleFollowTeam() {
+        if (team == null || !team.usable()) return;
+        if (!CloudPushSync.isEnabled(this)) {
+            Sheet.cloudPushConfig(
+                this,
+                CloudPushSync.endpoint(this),
+                CloudPushSync.token(this),
+                (endpoint, token) -> {
+                    CloudPushSync.configure(this, endpoint, token);
+                    CloudPushSync.followTeamAsync(this, team, msg -> {
+                        if (isDestroyed() || isFinishing()) return;
+                        updateFollowPill();
+                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show();
+                    });
+                }
+            );
+            return;
+        }
+        if (CloudPushSync.isTeamFollowed(this, team)) {
+            String key = team.league + ":" + team.id;
+            Sheet.confirm(this, "Unfollow team", "Stop auto-tracking upcoming matches for \"" + team.name + "\"?", "Unfollow", () -> {
+                CloudPushSync.unfollowTeamAsync(this, key, ok -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    updateFollowPill();
+                    android.widget.Toast.makeText(this, ok ? "Unfollowed " + team.name : "Unfollow failed", android.widget.Toast.LENGTH_SHORT).show();
+                });
+            });
+            return;
+        }
+        CloudPushSync.followTeamAsync(this, team, msg -> {
+            if (isDestroyed() || isFinishing()) return;
+            updateFollowPill();
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show();
+        });
     }
 
     private FrameLayout buildStandingsPill(int accent) {

@@ -226,4 +226,75 @@ public class CloudPushSyncTest {
         assertEquals("live", cs2.state);
         assertEquals("Spirit", cs2.home);
     }
+
+    @Test public void syncAdvancesLocalVersionAndRetriesStaleCancel() throws Exception {
+        MemoryStore store = new MemoryStore();
+        CloudPushSync.configure(store, "https://worker.example.workers.dev", "tok-ver");
+
+        CloudPushSync.Transport pullHighVersion = new CloudPushSync.Transport() {
+            @Override public String postJson(String url, String body, String token) {
+                return "{\"ok\":true}";
+            }
+            @Override public String getJson(String url, String token) {
+                return "{\"ok\":true,\"maxVersion\":50,\"subscriptions\":["
+                    + "{\"match_id\":\"espn:epl:5001:5001\",\"league\":\"epl\",\"sport_group\":\"足球\",\"source\":\"ESPN\",\"home\":\"Arsenal\",\"away\":\"Spurs\",\"start_ms\":1800000000000,\"version\":50,\"status\":\"tracking\",\"last_state\":\"scheduled\"}"
+                    + "]}";
+            }
+        };
+
+        CloudPushSync.syncAndVerify(store, pullHighVersion, 1_800_000_001_000L);
+        assertTrue(CloudPushSync.unsubscribe(store, "espn:epl:5001:5001"));
+
+        List<String> cancelBodies = new ArrayList<>();
+        CloudPushSync.Transport recordCancel = new CloudPushSync.Transport() {
+            @Override public String postJson(String url, String body, String token) {
+                cancelBodies.add(body);
+                return "{\"ok\":true,\"matchId\":\"espn:epl:5001:5001\",\"action\":\"cancelled\",\"version\":51}";
+            }
+            @Override public String getJson(String url, String token) {
+                return "{\"ok\":true,\"subscriptions\":[]}";
+            }
+        };
+
+        assertTrue(CloudPushSync.flush(store, recordCancel, 1_800_000_002_000L));
+        assertEquals(1, cancelBodies.size());
+        assertEquals(51L, new JSONObject(cancelBodies.get(0)).getLong("version"));
+    }
+
+    @Test public void flushBatchesMultipleCancelsIntoSingleRequest() throws Exception {
+        MemoryStore store = new MemoryStore();
+        CloudPushSync.configure(store, "https://worker.example.workers.dev", "tok-batch");
+        assertTrue(CloudPushSync.unsubscribe(store, "espn:epl:6001:6001"));
+        assertTrue(CloudPushSync.unsubscribe(store, "espn:nba:6002:6002"));
+
+        List<String> calls = new ArrayList<>();
+        CloudPushSync.Transport batchTransport = new CloudPushSync.Transport() {
+            @Override public String postJson(String url, String body, String token) {
+                calls.add(body);
+                return "{\"ok\":true,\"results\":["
+                    + "{\"ok\":true,\"matchId\":\"espn:epl:6001:6001\",\"action\":\"cancelled\",\"version\":1},"
+                    + "{\"ok\":true,\"matchId\":\"espn:nba:6002:6002\",\"action\":\"cancelled\",\"version\":2}"
+                    + "]}";
+            }
+            @Override public String getJson(String url, String token) {
+                return "{\"ok\":true,\"subscriptions\":[]}";
+            }
+        };
+
+        assertTrue(CloudPushSync.flush(store, batchTransport, 1_800_000_003_000L));
+        assertEquals(1, calls.size());
+        JSONObject sent = new JSONObject(calls.get(0));
+        assertEquals(2, sent.getJSONArray("cancels").length());
+        assertEquals(0, CloudPushSync.pendingCount(store));
+    }
+
+    @Test public void alertPreferencesSummaryReflectsFlags() {
+        CloudPushSync.AlertPreferences prefs = new CloudPushSync.AlertPreferences(true, false, true, true, 1, 7);
+        String summary = prefs.summary();
+        assertTrue(summary.contains("Pre-5m"));
+        assertFalse(summary.contains("HT/Maps"));
+        assertTrue(summary.contains("Final"));
+        assertTrue(summary.contains("Spoiler-free"));
+        assertTrue(summary.contains("Quiet 01–07"));
+    }
 }

@@ -447,6 +447,107 @@ final class Sheet {
         show(activity, dialog, content);
     }
 
+    static void alertPreferences(Activity activity, CloudPushSync.AlertPreferences current,
+                                 java.util.function.Consumer<CloudPushSync.AlertPreferences> onSave) {
+        Ui ui = ui(activity);
+        Dialog dialog = base(activity, ui);
+        LinearLayout content = content(activity, ui, dialog, "Alert preferences",
+            "Controls which milestones your Cloudflare Worker delivers. Quiet hours use Beijing Time.");
+
+        CloudPushSync.AlertPreferences basePrefs = current == null ? CloudPushSync.AlertPreferences.defaults() : current;
+        boolean[] flags = { basePrefs.preMatch(), basePrefs.milestones(), basePrefs.finalScore(), basePrefs.spoilerFree() };
+        int[] quiet = { basePrefs.quietStartHour(), basePrefs.quietEndHour() };
+
+        String[] titles = {
+            "Pre-match 5m reminder",
+            "In-play milestones (HT / Q / Maps)",
+            "Final score alert",
+            "Spoiler-free mode"
+        };
+        String[] subtitles = {
+            "Football, NBA, NFL, F1 (CS2 alerts on live start)",
+            "Halftime, NFL quarters & CS2 map finishes",
+            "Deliver result once match ends",
+            "Hide scores and podiums on lockscreen"
+        };
+
+        LinearLayout list = ui.column();
+        for (int i = 0; i < titles.length; i++) {
+            int idx = i;
+            LinearLayout row = ui.row();
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(ui.dp(56));
+            row.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+            ui.clickableDrawable(row, flags[idx] ? ui.glassLensBg(Ui.CONTROL_RADIUS) : ui.glassField(Ui.CONTROL_RADIUS), Ui.CONTROL_RADIUS);
+            row.setFocusable(true);
+
+            LinearLayout copy = ui.column();
+            copy.addView(ui.text(titles[idx], 14, ui.text, true));
+            ui.gap(copy, 2);
+            copy.addView(ui.text(subtitles[idx], 11, ui.muted, false));
+            row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            TextView state = ui.badge(flags[idx] ? "ON" : "OFF",
+                flags[idx] ? ui.primarySoft : ui.tonal,
+                flags[idx] ? ui.primary : ui.muted);
+            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-2, -2);
+            sp.setMarginStart(ui.dp(10));
+            row.addView(state, sp);
+
+            row.setOnClickListener(v -> {
+                flags[idx] = !flags[idx];
+                boolean on = flags[idx];
+                ui.clickableDrawable(row, on ? ui.glassLensBg(Ui.CONTROL_RADIUS) : ui.glassField(Ui.CONTROL_RADIUS), Ui.CONTROL_RADIUS);
+                state.setText(on ? "ON" : "OFF");
+                state.setTextColor(on ? ui.primary : ui.muted);
+                state.setBackground(ui.shape(on ? ui.primarySoft : ui.tonal, Ui.PILL_RADIUS));
+            });
+            list.addView(row);
+            if (i < titles.length - 1) ui.gap(list, 6);
+        }
+        content.addView(list);
+        ui.gap(content, 14);
+
+        content.addView(ui.eyebrow("QUIET HOURS (BJT)", ui.dim));
+        ui.gap(content, 8);
+        int[][] presets = { { -1, -1 }, { 0, 7 }, { 1, 8 }, { 23, 7 } };
+        String[] presetLabels = { "Off", "00–07", "01–08", "23–07" };
+        TextView[] presetViews = new TextView[presets.length];
+        LinearLayout presetRow = ui.row();
+        for (int i = 0; i < presets.length; i++) {
+            int idx = i;
+            boolean selected = quiet[0] == presets[i][0] && quiet[1] == presets[i][1];
+            TextView chip = ui.chip(presetLabels[i], selected, ui.action, ui.onAction, () -> {
+                quiet[0] = presets[idx][0];
+                quiet[1] = presets[idx][1];
+                for (int j = 0; j < presetViews.length; j++) {
+                    ui.styleChip(presetViews[j], j == idx, ui.action, ui.onAction);
+                }
+            });
+            presetViews[i] = chip;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (i > 0) lp.setMarginStart(ui.dp(6));
+            presetRow.addView(chip, lp);
+        }
+        content.addView(presetRow);
+
+        LinearLayout actions = ui.row();
+        actions.setPadding(0, ui.dp(16), 0, 0);
+        TextView cancel = ui.button("Cancel", false, dialog::dismiss);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, -2, 1f);
+        cp.setMarginEnd(ui.dp(10));
+        actions.addView(cancel, cp);
+        TextView save = ui.button("Save", true, () -> {
+            dialog.dismiss();
+            if (onSave != null) {
+                onSave.accept(new CloudPushSync.AlertPreferences(flags[0], flags[1], flags[2], flags[3], quiet[0], quiet[1]));
+            }
+        });
+        actions.addView(save, new LinearLayout.LayoutParams(0, -2, 1f));
+        content.addView(actions);
+        show(activity, dialog, content);
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     static void reorderCompetitions(Activity activity, List<String> currentOrder, Reorder onSave) {
         Ui ui = ui(activity);

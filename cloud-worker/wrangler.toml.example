@@ -9,3 +9,9 @@ crons = ["* * * * *"]
 binding = "DB"
 database_name = "myscore-notify"
 database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+# Optional fallback notification channel (configure as Secrets via `npx wrangler secret put`):
+# FALLBACK_WEBHOOK_URL   (e.g. Bark / PushPlus / Telegram Bot API URL)
+# FALLBACK_WEBHOOK_TYPE  (bark | pushplus | telegram | webhook)
+# FALLBACK_WEBHOOK_TOKEN (optional Bearer token / PushPlus token)
+# TELEGRAM_CHAT_ID       (required when FALLBACK_WEBHOOK_TYPE=telegram)

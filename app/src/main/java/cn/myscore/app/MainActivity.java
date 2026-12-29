@@ -91,6 +91,7 @@ implements ScoreAdapter.Host {
     private Runnable unregisterStandingsBack;
     private Bundle savedStandings;
     private StandingsPage standings;
+    private SettingsPage settingsPage;
     private String standingsSourceGroup;
     private ScrollView scroll;
     private ScoreList scoreList;
@@ -191,10 +192,7 @@ implements ScoreAdapter.Host {
                 this.pendingScorePosition++;
             }
         } else {
-            int requestedTab = this.getIntent().getIntExtra("tab", -1);
-            if (requestedTab == 0 || requestedTab == 1) {
-                this.tab = requestedTab;
-            }
+            this.applyLaunchIntent(this.getIntent(), false);
         }
         this.ui.applyScheduleWindow(this);
         this.root = this.ui.column();
@@ -266,9 +264,25 @@ implements ScoreAdapter.Host {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         this.setIntent(intent);
-        int requestedTab = intent == null ? -1 : intent.getIntExtra("tab", -1);
-        if (requestedTab == 0 || requestedTab == 1) {
-            this.select(requestedTab, this.group, this.dayOffset);
+        this.applyLaunchIntent(intent, true);
+    }
+
+    private void applyLaunchIntent(Intent intent, boolean interactive) {
+        if (intent == null) return;
+        int requestedTab = intent.getIntExtra("tab", -1);
+        String requestedLens = intent.getStringExtra("lens");
+        boolean validLens = ScoreFeedOrganizer.LENS_LIVE.equals(requestedLens)
+            || ScoreFeedOrganizer.LENS_SAVED.equals(requestedLens)
+            || ScoreFeedOrganizer.LENS_ALL.equals(requestedLens);
+        if (validLens) {
+            this.lens = requestedLens;
+            this.renderedScores = "";
+        }
+        if (requestedTab == 0 || requestedTab == 1 || requestedTab == STANDINGS_TAB) {
+            if (interactive) this.select(requestedTab, this.group, this.dayOffset);
+            else this.tab = requestedTab;
+        } else if (interactive && validLens) {
+            this.select(0, this.group, this.dayOffset);
         }
     }
 
@@ -835,6 +849,7 @@ implements ScoreAdapter.Host {
             this.scoreList.setClipToPadding(false);
             this.scoreList.setPadding(this.ui.dp(16), 0, this.ui.dp(16), this.ui.dp(152));
             this.scoreList.setOnScrollPixels(delta -> this.lastScoreScroll = SystemClock.uptimeMillis());
+            this.scoreList.setOnHorizontalSwipe(dir -> this.selectDay(this.from().plusDays(dir)));
             this.scoreContext = this.ui.column();
             this.dateSelectorView = this.dateSelector();
             this.scoreContext.addView(this.dateSelectorView);
@@ -910,6 +925,9 @@ implements ScoreAdapter.Host {
             this.scoreList.resetScrollTracking();
         }
         this.applyPendingScorePosition(all.size());
+        if (this.dayOffset == 0 && !all.isEmpty()) {
+            ScoreWidgetProvider.refreshAll(this);
+        }
         if (BuildConfig.DEBUG) {
             Log.i((String)"MyScorePerf", (String)("score rows rebound=" + rows.size() + " matches=" + all.size() + " relaid=" + relaid + " in " + (SystemClock.uptimeMillis() - started) + "ms"));
         }
@@ -1011,6 +1029,8 @@ implements ScoreAdapter.Host {
         key.append(CloudPushSync.isEnabled(this)).append('|');
         key.append(CloudPushSync.status(this)).append('|');
         key.append(CloudPushSync.subscriptionCount(this)).append('|');
+        key.append(CloudPushSync.cachedPreferences(this).summary()).append('|');
+        key.append(CloudPushSync.followedTeams(this).size()).append('|');
         key.append(Http.epoch()).append('|');
         key.append(this.tab).append('|').append(this.snapshot.failed()).append('|').append(CompetitionOrder.encode(this.competitionOrder));
         for (Repository.Batch batch : this.snapshot.batches) {
@@ -1086,10 +1106,9 @@ implements ScoreAdapter.Host {
 
         this.feedLiveChip = this.ui.row();
         this.feedLiveChip.setPadding(this.ui.dp(10), this.ui.dp(4), this.ui.dp(10), this.ui.dp(4));
-        View dot = new View(this);
-        dot.setBackground(this.ui.shape(this.ui.live, Ui.PILL_RADIUS));
-        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(this.ui.dp(6), this.ui.dp(6));
-        dotParams.setMarginEnd(this.ui.dp(5));
+        Ui.LiveDot dot = new Ui.LiveDot(this, this.ui.live);
+        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(this.ui.dp(10), this.ui.dp(10));
+        dotParams.setMarginEnd(this.ui.dp(3));
         this.feedLiveChip.addView(dot, dotParams);
         this.feedLiveCount = Ui.singleLine(this.ui.text("", 11, this.ui.live, true));
         this.feedLiveChip.addView(this.feedLiveCount);
@@ -1378,192 +1397,41 @@ implements ScoreAdapter.Host {
         return this.subscribed.contains(id);
     }
 
-    private void settings() {
-        // Hero Subscriptions & Alerts Dashboard Card
-        LinearLayout hero = this.ui.column();
-        hero.setBackground(this.ui.heroPanel(this.ui.action));
-        hero.setPadding(this.ui.dp(18), this.ui.dp(16), this.ui.dp(18), this.ui.dp(16));
-        LinearLayout heroTop = this.ui.row();
-        heroTop.addView(this.ui.iconBadge("subscriptions", this.ui.action, this.ui.infoSoft, 40, 20));
-        LinearLayout heroCopy = this.ui.column();
-        LinearLayout.LayoutParams hcp = new LinearLayout.LayoutParams(0, -2, 1f);
-        hcp.setMarginStart(this.ui.dp(12));
-        heroCopy.addView(this.ui.eyebrow("MATCH ALERTS HUB", this.ui.action));
-        boolean cloudEnabled = CloudPushSync.isEnabled(this);
-        heroCopy.addView(this.ui.display(cloudEnabled ? matchCount(CloudPushSync.subscriptionCount(this)) + " tracked" : "Cloud alerts off", 18, this.ui.text));
-        heroCopy.addView(this.ui.text(CloudPushSync.status(this), 12, this.ui.muted, false));
-        heroTop.addView(heroCopy, hcp);
-        hero.addView(heroTop);
-        this.ui.gap(hero, 14);
-        LinearLayout heroBtns = new LinearLayout(this) {
-            @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int gap = ui.dp(8);
-                int column = (MeasureSpec.getSize(widthSpec) - gap * (getChildCount() - 1)) / getChildCount();
-                boolean stack = false;
-                for (int i = 0; i < getChildCount(); i++) {
-                    TextView button = (TextView)getChildAt(i);
-                    float needed = button.getPaint().measureText(button.getText().toString())
-                        + button.getCompoundPaddingLeft() + button.getCompoundPaddingRight();
-                    if (needed > column) { stack = true; break; }
+    private SettingsPage settingsPage() {
+        if (this.settingsPage == null) {
+            this.settingsPage = new SettingsPage(this, this.ui, this.prefs, new SettingsPage.Host() {
+                @Override public boolean snapshotFailed() { return MainActivity.this.snapshot.failed(); }
+                @Override public String groupMode() { return MainActivity.this.groupMode; }
+                @Override public void setGroupMode(String mode) {
+                    MainActivity.this.groupMode = mode;
+                    MainActivity.this.prefs.edit().putString("feed_group_mode", mode).apply();
+                    MainActivity.this.renderedScores = "";
+                    MainActivity.this.renderedSettings = "";
+                    MainActivity.this.render(true);
                 }
-                setOrientation(stack ? VERTICAL : HORIZONTAL);
-                for (int i = 0; i < getChildCount(); i++) {
-                    LinearLayout.LayoutParams params = (LinearLayout.LayoutParams)getChildAt(i).getLayoutParams();
-                    boolean last = i + 1 == getChildCount();
-                    params.width = stack ? -1 : 0;
-                    params.weight = stack ? 0f : 1f;
-                    params.setMarginEnd(stack || last ? 0 : gap);
-                    params.bottomMargin = stack && !last ? gap : 0;
+                @Override public List<String> competitionOrder() { return MainActivity.this.competitionOrder; }
+                @Override public void applyCompetitionOrder(List<String> order) { MainActivity.this.applyCompetitionOrder(order); }
+                @Override public void onSubscriptionsChanged() {
+                    MainActivity.this.refreshSubscribed();
+                    MainActivity.this.renderedScores = "";
+                    MainActivity.this.renderedSettings = "";
+                    MainActivity.this.render(true);
                 }
-                super.onMeasure(widthSpec, heightSpec);
-            }
-        };
-        TextView manageBtn = this.ui.accentButton("Manage", this.ui.action, this.ui.onAction, this::subscribedList);
-        TextView syncBtn = this.ui.accentButton("Sync Now", this.ui.tonal, this.ui.text, this::syncNow);
-        for (TextView button : List.of(manageBtn, syncBtn)) {
-            button.setMinHeight(this.ui.dp(48));
-            heroBtns.addView(button, new LinearLayout.LayoutParams(-2, -2));
-        }
-        hero.addView(heroBtns);
-        this.body.addView(hero);
-
-        this.section("Appearance & feed");
-        LinearLayout appearance = this.ui.column();
-        appearance.setBackground(this.ui.scheduleCard(false, false));
-        LinearLayout appearanceControls = this.ui.column();
-        appearanceControls.setPadding(this.ui.dp(16), this.ui.dp(14), this.ui.dp(16), this.ui.dp(14));
-        appearanceControls.addView(this.ui.text("Theme", 13, this.ui.muted, true));
-        this.ui.gap(appearanceControls, 8);
-        LinearLayout themeTrack = this.ui.segmentedTrack();
-        String currentTheme = this.prefs.getString("theme", "dark");
-        String[] themeVals = new String[]{"dark", "light", "system"};
-        String[] themeLabels = new String[]{"Dark", "Light", "System"};
-        for (int i = 0; i < themeVals.length; i++) {
-            String val = themeVals[i];
-            TextView t = this.ui.tab(themeLabels[i], val.equals(currentTheme), () -> {
-                if (!val.equals(currentTheme)) {
-                    this.prefs.edit().putString("theme", val).apply();
-                    this.recreate();
+                @Override public void onSettingsChanged() {
+                    MainActivity.this.renderedSettings = "";
+                    if (MainActivity.this.tab == 1) MainActivity.this.render(true);
                 }
+                @Override public void showSourceStatus() { MainActivity.this.sourceStatus(); }
+                @Override public void recreateForTheme() { MainActivity.this.recreate(); }
+                @Override public void syncNow() { MainActivity.this.syncNow(); }
+                @Override public void runCloudPushSync() { MainActivity.this.runCloudPushSync(); }
             });
-            themeTrack.addView(t, new LinearLayout.LayoutParams(-2, -2, 1f));
         }
-        appearanceControls.addView(this.ui.scrollableSegments(themeTrack));
-        this.ui.gap(appearanceControls, 14);
-        appearanceControls.addView(this.ui.text("Default score grouping", 13, this.ui.muted, true));
-        this.ui.gap(appearanceControls, 8);
-        LinearLayout groupTrack = this.ui.segmentedTrack();
-        boolean byLeague = ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode);
-        groupTrack.addView(this.ui.tab("By Competition", byLeague, () -> {
-            if (!ScoreFeedOrganizer.GROUP_COMPETITION.equals(this.groupMode)) {
-                this.groupMode = ScoreFeedOrganizer.GROUP_COMPETITION;
-                this.prefs.edit().putString("feed_group_mode", this.groupMode).apply();
-                this.renderedScores = "";
-                this.renderedSettings = "";
-                this.render(true);
-            }
-        }), new LinearLayout.LayoutParams(-2, -2, 1f));
-        groupTrack.addView(this.ui.tab("By Status", !byLeague, () -> {
-            if (!ScoreFeedOrganizer.GROUP_STATUS.equals(this.groupMode)) {
-                this.groupMode = ScoreFeedOrganizer.GROUP_STATUS;
-                this.prefs.edit().putString("feed_group_mode", this.groupMode).apply();
-                this.renderedScores = "";
-                this.renderedSettings = "";
-                this.render(true);
-            }
-        }), new LinearLayout.LayoutParams(-2, -2, 1f));
-        appearanceControls.addView(this.ui.scrollableSegments(groupTrack));
-        appearance.addView(appearanceControls);
-        View appearanceDivider = this.ui.divider();
-        LinearLayout.LayoutParams appearanceDividerLp = new LinearLayout.LayoutParams(-1, this.ui.dp(1.0f));
-        appearanceDividerLp.setMarginStart(this.ui.dp(16.0f));
-        appearanceDividerLp.setMarginEnd(this.ui.dp(16.0f));
-        appearance.addView(appearanceDivider, appearanceDividerLp);
-        this.settingRow(appearance, "reorder", "Competition bar order", CompetitionOrder.summary(this.competitionOrder), this::reorderCompetitions, false);
-        this.body.addView(appearance);
-
-        this.section("Cloud alerts");
-        LinearLayout alerts = this.ui.column();
-        alerts.setBackground(this.ui.scheduleCard(false, false));
-        this.settingRow(alerts, "bell", "Cloud result push", CloudPushSync.status(this), this::manageCloudPush);
-        this.body.addView((View)alerts);
-
-        this.section("Sources & updates");
-        LinearLayout updates = this.ui.column();
-        updates.setBackground(this.ui.scheduleCard(false, false));
-        this.settingRow(updates, "sources", "Data sources & connection", this.snapshot.failed() ? "Some sources need attention" : "All active feeds healthy", this::sourceStatus);
-        this.settingRow(updates, "app-update", "Check for updates", "Version " + BuildConfig.VERSION_NAME, () -> this.startActivity(new Intent((Context)this, UpdateActivity.class)));
-        this.settingRow(updates, "help", "Help & data notes", "Reminders, sync, and feed coverage", this::help);
-        TextView about = this.ui.text("N1ghtScore · Native Android · No ads · Beijing time", 11, this.ui.dim, false);
-        about.setPadding(this.ui.dp(16.0f), this.ui.dp(12.0f), this.ui.dp(16.0f), this.ui.dp(14.0f));
-        updates.addView((View)about);
-        this.body.addView((View)updates);
+        return this.settingsPage;
     }
 
-    private void section(String title) {
-        this.ui.gap(this.body, 18);
-        TextView h = this.ui.eyebrow(title, this.ui.dim);
-        h.setPadding(this.ui.dp(6.0f), 0, 0, this.ui.dp(8.0f));
-        this.body.addView((View)h);
-    }
-
-    private void settingRow(LinearLayout into, String kind, String title, String detail, Runnable action) {
-        this.settingRow(into, kind, title, detail, action, true);
-    }
-
-    private void settingRow(LinearLayout into, String kind, String title, String detail, Runnable action, boolean withDivider) {
-        if (withDivider && into.getChildCount() > 0) {
-            View line = this.ui.divider();
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, this.ui.dp(1.0f));
-            lp.setMarginStart(this.ui.dp(62.0f));
-            lp.setMarginEnd(this.ui.dp(16.0f));
-            into.addView(line, (ViewGroup.LayoutParams)lp);
-        }
-        LinearLayout row = this.ui.row();
-        row.setMinimumHeight(this.ui.dp(58.0f));
-        row.setPadding(this.ui.dp(14.0f), this.ui.dp(10.0f), this.ui.dp(14.0f), this.ui.dp(10.0f));
-        this.ui.clickable((View)row, 0, 14);
-        row.setFocusable(true);
-        int tint = "sources".equals(kind) && this.snapshot.failed() ? this.ui.error
-            : kind.startsWith("calendar") || kind.contains("sub") || "bell".equals(kind) ? this.ui.primary
-            : "app-update".equals(kind) || "reorder".equals(kind) ? this.ui.info : this.ui.text;
-        int fill = "sources".equals(kind) && this.snapshot.failed() ? this.ui.errorSoft
-            : kind.startsWith("calendar") || kind.contains("sub") || "bell".equals(kind) ? this.ui.primarySoft
-            : "app-update".equals(kind) || "reorder".equals(kind) ? this.ui.infoSoft : this.ui.tonal;
-        FrameLayout symbol = this.ui.iconBadge(kind, tint, fill, 36, 18);
-        LinearLayout.LayoutParams symbolParams = new LinearLayout.LayoutParams(this.ui.dp(36.0f), this.ui.dp(36.0f));
-        symbolParams.setMarginEnd(this.ui.dp(12.0f));
-        row.addView((View)symbol, (ViewGroup.LayoutParams)symbolParams);
-        LinearLayout text = this.ui.column();
-        text.addView((View)Ui.singleLine(this.ui.text(title, 14, this.ui.text, true)));
-        if (!detail.isBlank()) {
-            this.ui.gap(text, 2);
-            TextView dt = this.ui.text(detail, 12, this.ui.muted, false);
-            dt.setMaxLines(2);
-            dt.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            text.addView((View)dt);
-        }
-        row.addView((View)text, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(this.ui.dp(16.0f), this.ui.dp(16.0f));
-        ip.setMarginStart(this.ui.dp(10.0f));
-        row.addView((View)new Ui.Icon((Context)this, "chevron", this.ui.dim), (ViewGroup.LayoutParams)ip);
-        row.setOnClickListener(v -> action.run());
-        into.addView((View)row);
-    }
-
-    private void reorderCompetitions() {
-        if (this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        Sheet.reorderCompetitions(this, this.competitionOrder, next -> {
-            CompetitionOrder.save(this.prefs, next);
-            this.applyCompetitionOrder(next);
-            this.renderedSettings = "";
-            if (this.tab == 1) {
-                this.render(true);
-            }
-            Toast.makeText(this, "Competition bar order updated", Toast.LENGTH_SHORT).show();
-        });
+    private void settings() {
+        this.settingsPage().renderInto(this.body);
     }
 
     private void applyCompetitionOrder(List<String> order) {
@@ -1577,81 +1445,13 @@ implements ScoreAdapter.Host {
         }
     }
 
-    private void help() {
-        this.message("Help", "Tap Remind on a match card to subscribe via your personal Cloudflare Worker. Subscriptions sync across all devices connected to the same Worker and require no calendar permission.\n\nAlert schedule: Football, NBA, NFL, and F1 send a reminder 5 minutes before kickoff (automatically rescheduled if delayed). CS2 skips pre-match estimates and alerts when the match actually goes live. Halftime, NFL quarters, CS2 map finishes, and final results are pushed via ServerChan Max even with the app closed.\n\nNetwork: domestic sources prefer a direct physical-interface path; overseas sources choose among proxy, direct, and the app's HTTPS relay, recovering after network or proxy changes.\n\nSports data comes from ESPN. CS2 comes from 5EPlay: top-tier events (Major / S+ / S) and all Team Spirit matches. Completed matches and details are read once and stop polling. Missing values are never replaced with zero.");
-    }
-
     private void syncNow() {
         if (this.isFinishing() || this.isDestroyed()) return;
         if (!CloudPushSync.isEnabled(this)) {
-            this.manageCloudPush();
+            this.settingsPage().manageCloudPush();
             return;
         }
         this.runCloudPushSync();
-    }
-
-    private void manageCloudPush() {
-        if (this.isFinishing() || this.isDestroyed()) {
-            return;
-        }
-        boolean enabled = CloudPushSync.isEnabled(this);
-        boolean configured = CloudPushSync.hasCredentials(this);
-        String lastErr = CloudPushSync.lastError(this);
-        String detail = CloudPushSync.status(this) + (lastErr.isEmpty() ? "" : "\n" + lastErr);
-        List<Sheet.Item> items = new ArrayList<>();
-        List<Runnable> actions = new ArrayList<>();
-        items.add(new Sheet.Item(
-            configured ? "Configure endpoint & token" : "Connect Cloudflare Worker",
-            configured ? CloudPushSync.endpoint(this) : "Set your Worker URL and sync token"
-        ));
-        actions.add(() -> Sheet.cloudPushConfig(
-            this,
-            CloudPushSync.endpoint(this),
-            CloudPushSync.token(this),
-            (endpoint, token) -> {
-                CloudPushSync.configure(this, endpoint, token);
-                this.refreshSubscribed();
-                this.renderedSettings = "";
-                this.render(true);
-                this.runCloudPushSync();
-            }
-        ));
-        if (configured) {
-            items.add(new Sheet.Item(
-                "Sync with cloud now",
-                "Push pending changes and pull active matches"
-            ));
-            actions.add(() -> {
-                if (!enabled) {
-                    CloudPushSync.configure(this, CloudPushSync.endpoint(this), CloudPushSync.token(this));
-                    this.refreshSubscribed();
-                    this.renderedSettings = "";
-                    this.render(true);
-                }
-                this.runCloudPushSync();
-            });
-        }
-        if (enabled) {
-            items.add(new Sheet.Item(
-                "Turn off cloud alerts",
-                "Stop syncing subscriptions (keeps saved credentials)"
-            ));
-            actions.add(() -> Sheet.confirm(
-                this,
-                "Turn off cloud alerts",
-                "Stop syncing subscriptions to your Cloudflare Worker? Saved credentials remain on this device.",
-                "Turn off",
-                () -> {
-                    CloudPushSync.disable(this, false);
-                    this.refreshSubscribed();
-                    this.renderedScores = "";
-                    this.renderedSettings = "";
-                    this.render(true);
-                    Toast.makeText(this, "Cloud alerts turned off", Toast.LENGTH_SHORT).show();
-                }
-            ));
-        }
-        Sheet.choose(this, "Cloud result push", detail, items, -1, index -> actions.get(index).run());
     }
 
     private void runCloudPushSync() {
@@ -1719,7 +1519,7 @@ implements ScoreAdapter.Host {
 
     private void subscribedList() {
         if (!CloudPushSync.isEnabled(this)) {
-            this.manageCloudPush();
+            this.settingsPage().manageCloudPush();
             return;
         }
         List<Match> list = CloudPushSync.subscriptions(this);
@@ -1750,6 +1550,7 @@ implements ScoreAdapter.Host {
     private void refreshSubscribed() {
         this.subscribed.clear();
         this.subscribed.addAll(CloudPushSync.subscribedIds(this));
+        ScoreWidgetProvider.refreshAll(this);
     }
 
     private void sourceStatus() {

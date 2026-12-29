@@ -530,7 +530,11 @@ final class Ui {
 
     Drawable scheduleCard(boolean live, boolean selected) {
         int fill = selected ? scheduleSelection : scheduleSurface;
-        return shape(live ? blend(fill, this.live, dark ? 0.08f : 0.05f) : fill, CARD_RADIUS);
+        int base = live ? blend(fill, this.live, dark ? 0.09f : 0.05f) : fill;
+        int stroke = live
+            ? alpha(this.live, dark ? 92 : 68)
+            : (dark ? alpha(Color.WHITE, 22) : alpha(scheduleMuted, 30));
+        return outlined(base, stroke, CARD_RADIUS);
     }
 
     /** Floating modal / bottom sheet Liquid Glass surface (glisse .lg-sheet / .lg-dialog). */
@@ -590,22 +594,157 @@ final class Ui {
         return b;
     }
 
-    /** Live status Liquid Glass pill with glowing coral indicator dot. */
+    /** Live status Liquid Glass pill with softly pulsing coral indicator dot. */
     LinearLayout liveBadge(String label) {
         LinearLayout pill = row();
         pill.setPadding(dp(8), dp(3.5f), dp(9), dp(3.5f));
         pill.setBackground(new LiquidGlass.GlassDrawable(
             density(), dark, liveSoft, alpha(live, dark ? 44 : 24), alpha(live, dark ? 110 : 82),
             fieldRimShine * 0.72f, LiquidGlass.RimStyle.ALONG, dp(PILL_RADIUS)));
-        View dot = new View(c);
-        dot.setBackground(shape(live, PILL_RADIUS));
-        LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(dp(6), dp(6));
-        dpLp.setMarginEnd(dp(5));
+        LiveDot dot = new LiveDot(c, live);
+        LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(dp(10), dp(10));
+        dpLp.setMarginEnd(dp(3));
         pill.addView(dot, dpLp);
         TextView t = singleLine(text(label, 11, live, true));
         t.setLetterSpacing(0.03f);
         pill.addView(t);
         return pill;
+    }
+
+    /** Compact live indicator dot with a gentle breathing halo (static when animators are disabled). */
+    static final class LiveDot extends View {
+        private final Paint core = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float phase;
+        private android.animation.ValueAnimator animator;
+
+        LiveDot(Context context, int color) {
+            super(context);
+            core.setColor(color);
+            core.setStyle(Paint.Style.FILL);
+            halo.setColor(color);
+            halo.setStyle(Paint.Style.FILL);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        private void startPulse() {
+            if (animator != null || getVisibility() != VISIBLE || !isAttachedToWindow()) return;
+            if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+            animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            animator.setDuration(1800L);
+            animator.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            animator.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            animator.addUpdateListener(anim -> {
+                phase = (float) anim.getAnimatedValue();
+                invalidate();
+            });
+            animator.start();
+        }
+
+        private void stopPulse() {
+            if (animator != null) {
+                animator.cancel();
+                animator = null;
+            }
+            phase = 0f;
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            startPulse();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            stopPulse();
+            super.onDetachedFromWindow();
+        }
+
+        @Override public void setVisibility(int visibility) {
+            super.setVisibility(visibility);
+            if (visibility == VISIBLE) startPulse();
+            else stopPulse();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float cx = getWidth() * 0.5f;
+            float cy = getHeight() * 0.5f;
+            float maxR = Math.min(cx, cy);
+            float coreR = maxR * 0.56f;
+            if (animator != null) {
+                float haloR = coreR + (maxR - coreR) * phase;
+                int haloAlpha = Math.round(115f * (1f - phase));
+                halo.setAlpha(Math.max(0, haloAlpha));
+                canvas.drawCircle(cx, cy, haloR, halo);
+            }
+            canvas.drawCircle(cx, cy, coreR, core);
+        }
+    }
+
+    /** Subtle diagonal shimmer overlay for loading skeleton cards. */
+    static final class ShimmerBox extends LinearLayout {
+        private final Paint shimmerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Matrix matrix = new android.graphics.Matrix();
+        private android.graphics.LinearGradient gradient;
+        private float shift;
+        private android.animation.ValueAnimator animator;
+        private final boolean dark;
+
+        ShimmerBox(Context context, boolean dark) {
+            super(context);
+            this.dark = dark;
+            setOrientation(VERTICAL);
+            setWillNotDraw(false);
+        }
+
+        private void startShimmer() {
+            if (animator != null || !isAttachedToWindow()) return;
+            if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+            animator = android.animation.ValueAnimator.ofFloat(-0.4f, 1.4f);
+            animator.setDuration(1400L);
+            animator.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            animator.addUpdateListener(anim -> {
+                shift = (float) anim.getAnimatedValue();
+                invalidate();
+            });
+            animator.start();
+        }
+
+        private void stopShimmer() {
+            if (animator != null) {
+                animator.cancel();
+                animator = null;
+            }
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            startShimmer();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            stopShimmer();
+            super.onDetachedFromWindow();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            int sheen = dark ? Color.argb(26, 255, 255, 255) : Color.argb(120, 255, 255, 255);
+            gradient = new android.graphics.LinearGradient(
+                0f, 0f, Math.max(1, w * 0.45f), 0f,
+                new int[]{Color.TRANSPARENT, sheen, Color.TRANSPARENT},
+                new float[]{0f, 0.5f, 1f},
+                android.graphics.Shader.TileMode.CLAMP);
+            shimmerPaint.setShader(gradient);
+        }
+
+        @Override protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            if (animator != null && gradient != null && getWidth() > 0) {
+                matrix.setTranslate(shift * getWidth(), 0f);
+                gradient.setLocalMatrix(matrix);
+                canvas.drawRect(0f, 0f, getWidth(), getHeight(), shimmerPaint);
+            }
+        }
     }
 
     /** W/D/L compact rounded-square Liquid Glass form badge. */

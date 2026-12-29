@@ -1,16 +1,28 @@
 # MyScore 云端赛果推送（Cloudflare Workers + D1）
 
-零外部依赖的 Cloudflare Worker + D1 定时查分服务：每 5 分钟检查到期订阅，确认比赛完场后通过 **Server酱 Max** 推送比分到手机锁屏，并通过数据库原子锁避免重复通知。
+零外部依赖的 Cloudflare Worker + D1 定时查分服务：每 1 分钟 Cron 按开赛窗口智能检查到期订阅，确认节点与完场后通过 **Server酱 Max**（支持备用 Webhook 通道降级）推送到手机锁屏，并通过数据库原子锁避免重复通知。
 
 ## 目录结构
 
 - `src/index.js`：HTTP API 与 Cron (`* * * * *`) 入口
-- `src/scheduler.js`：到期查询、按开赛时间智能唤醒、赛前 5 分钟提醒（CS2 改为真正开打时提醒）、节末/半场/小局阶段推送、原子认领锁与重试/过期策略
-- `src/sources.js`：ESPN（`scoreboard` 批量优先，缺失回退 `summary`）与 5EPlay CS2 查分解析
-- `src/notify.js`：Server酱 Max `/v1/send` 标题/正文格式化与发送
-- `src/competitions.js`：赛事清单、状态归一与检查时间估算
-- `schema.sql`：D1 表结构与索引
+- `src/db.js`：D1 自动幂等建表/迁移、`meta` 心跳与偏好存储
+- `src/scheduler.js`：到期查询、僵尸 `sending` 回收、30 天终态清理、球队自动追踪、按开赛时间智能唤醒、防剧透与夜间静默策略
+- `src/sources.js`：ESPN（美东日期归组、并发抓取、`scoreboard` 批量优先、缺失回退 `summary`）、球队未来 48h 赛程与 5EPlay CS2 查分解析
+- `src/notify.js`：Server酱 Max `/v1/send` 业务码校验、防剧透格式化与备用渠道（Bark / PushPlus / Telegram / Webhook）降级
+- `src/proxy.js`：严格白名单的 `/v1/source` 边缘缓存代理与 `/v1/feed` 聚合接口
+- `src/competitions.js`：赛事清单、F1 分场次唤醒窗口、北京时间静默时段计算
+- `schema.sql`：D1 表结构与索引（`subscriptions`、`meta`、`followed_teams`）
 - `test/worker.test.mjs`：基于 Node 24 内置 `node:test` 的单元测试
+
+## 新增 API 端点（均需 `Authorization: Bearer <SYNC_TOKEN>`）
+
+- `GET /v1/subscriptions`：返回全部 `tracking` 活跃订阅 + 最近 30 条终态记录及 `maxVersion`（避免历史超过 100 条导致活跃订阅被截断）
+- `POST /v1/subscriptions/cancel`：兼容单条 `{ matchId, version }` 与批量 `{ cancels: [...] }`
+- `GET /v1/diagnostics`：返回最近 Cron 心跳、各状态计数、最近 20 条成功推送与异常列表
+- `POST /v1/test-push`：立即发送一条测试通知验证推送链路
+- `GET / POST /v1/preferences`：读写推送节点开关、防剧透模式（`spoilerFree`）和北京时间夜间静默时段（`quietStartHour` / `quietEndHour`）
+- `GET /v1/followed-teams`、`POST /v1/followed-teams/follow`、`POST /v1/followed-teams/unfollow`：关注球队后每 3 小时自动导入未来 48 小时赛程（不覆盖手动取消的墓碑）
+- `GET /v1/source?kind=...` & `GET /v1/feed?date=YYYY-MM-DD`：供客户端回退使用的严格白名单边缘缓存代理与多联赛聚合接口
 
 ## 本地测试
 

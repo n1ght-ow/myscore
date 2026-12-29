@@ -29,7 +29,7 @@ export function normalizeState(name = '', rawState = '') {
 }
 
 /** First in-match wake-up offset from scheduled startMs. */
-export function firstCheckOffsetMs(group) {
+export function firstCheckOffsetMs(group, title = '') {
   switch (group) {
     case '足球':
       return 45 * 60_000;
@@ -39,8 +39,20 @@ export function firstCheckOffsetMs(group) {
       return 30 * 60_000;
     case 'CS2':
       return 25 * 60_000;
-    case 'F1':
-      return 60 * 60_000;
+    case 'F1': {
+      const t = String(title ?? '').toLowerCase();
+      if (
+        t.includes('sprint') || t.includes('qual') || t.includes('sq') ||
+        t.includes('fp') || t.includes('practice') ||
+        t.includes('冲刺') || t.includes('排位') || t.includes('练习')
+      ) {
+        return 30 * 60_000;
+      }
+      if (t.includes('race') || t.includes('正赛')) {
+        return 75 * 60_000;
+      }
+      return 50 * 60_000;
+    }
     default:
       return 45 * 60_000;
   }
@@ -74,7 +86,28 @@ export function parseMilestoneSet(raw) {
   return set;
 }
 
-export function computeNextCheckAt({ startMs, group, nowMs, checkNow = false, sentMilestones = '' }) {
+const BJT_OFFSET_MS = 8 * 3600_000;
+
+export function isQuietHour(nowMs, quietStartHour, quietEndHour) {
+  const start = Number(quietStartHour);
+  const end = Number(quietEndHour);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return false;
+  if (start < 0 || start > 23 || end < 0 || end > 23 || start === end) return false;
+  const hour = new Date(nowMs + BJT_OFFSET_MS).getUTCHours();
+  if (start < end) return hour >= start && hour < end;
+  return hour >= start || hour < end;
+}
+
+export function nextQuietEndMs(nowMs, quietStartHour, quietEndHour) {
+  const end = Number(quietEndHour);
+  if (!isQuietHour(nowMs, quietStartHour, end)) return nowMs;
+  const bjt = new Date(nowMs + BJT_OFFSET_MS);
+  const target = Date.UTC(bjt.getUTCFullYear(), bjt.getUTCMonth(), bjt.getUTCDate(), end, 0, 0, 0);
+  const endUtc = target - BJT_OFFSET_MS;
+  return endUtc > nowMs ? endUtc : endUtc + 24 * 3600_000;
+}
+
+export function computeNextCheckAt({ startMs, group, nowMs, checkNow = false, sentMilestones = '', title = '' }) {
   if (checkNow) return nowMs;
   if (!startMs || startMs <= 0) return nowMs + 5 * 60_000;
   const sentSet = parseMilestoneSet(sentMilestones);
@@ -88,7 +121,7 @@ export function computeNextCheckAt({ startMs, group, nowMs, checkNow = false, se
       }
       return preWindow;
     }
-    const mapWindow = startMs + firstCheckOffsetMs('CS2');
+    const mapWindow = startMs + firstCheckOffsetMs('CS2', title);
     return nowMs >= mapWindow ? nowMs : mapWindow;
   }
 
@@ -103,6 +136,6 @@ export function computeNextCheckAt({ startMs, group, nowMs, checkNow = false, se
     return rescheduleWindow;
   }
 
-  const firstWindow = startMs + firstCheckOffsetMs(group);
+  const firstWindow = startMs + firstCheckOffsetMs(group, title);
   return nowMs >= firstWindow ? nowMs : firstWindow;
 }

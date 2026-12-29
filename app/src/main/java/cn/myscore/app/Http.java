@@ -45,7 +45,8 @@ import java.util.zip.GZIPInputStream;
  * direct cellular/Wi-Fi, and the first-party HTTPS source fallback.
  */
 final class Http {
-    static final String RELAY_BASE = "https://43.160.228.109";
+    private static volatile String relayBase = "";
+    private static volatile String relayToken = "";
     private static final long ROUTE_MEMORY_MS = 3 * 60_000L;
     private static final int MAX_REDIRECTS = 5;
     private static final Pattern ESPN_BOARD = Pattern.compile("^https://site\\.api\\.espn\\.com/apis/site/v2/sports/([a-z0-9./_-]+)/scoreboard\\?dates=([0-9-]+)&limit=1000$");
@@ -216,9 +217,11 @@ final class Http {
         boolean vpn = vpnActive;
         Proxy proxy = explicitProxy("site.api.espn.com");
         if (vpn && physicalNetwork != null) return "Network: VPN is on · Domestic sources use direct physical routing · Overseas sources use adaptive multipath";
-        if (vpn) return "Network: VPN is on · Proxy/direct and app HTTPS routes use adaptive fallback";
+        if (vpn) return "Network: VPN is on · Proxy/direct" + (relayBase.isEmpty() ? "" : " and Worker relay") + " use adaptive fallback";
         if (proxy != null) return "Network: System proxy configured · Domestic sources prefer direct · Overseas sources use adaptive proxy/direct routing";
-        return "Network: Direct mode · Official sources first + app HTTPS fallback";
+        return relayBase.isEmpty()
+            ? "Network: Direct mode · Official sources first"
+            : "Network: Direct mode · Official sources first + Worker HTTPS relay";
     }
 
     static boolean domesticHost(String host) {
@@ -314,49 +317,68 @@ final class Http {
         }
     }
 
+    static void configureRelay(String baseUrl, String bearerToken) {
+        String cleanBase = baseUrl == null ? "" : baseUrl.trim();
+        while (cleanBase.endsWith("/")) cleanBase = cleanBase.substring(0, cleanBase.length() - 1);
+        if (!cleanBase.toLowerCase(Locale.ROOT).startsWith("https://")) cleanBase = "";
+        relayBase = cleanBase;
+        relayToken = cleanBase.isEmpty() || bearerToken == null ? "" : bearerToken.trim();
+    }
+
+    static String relayBase() {
+        return relayBase;
+    }
+
     static String relayUrl(String upstream) {
-        if (upstream == null || upstream.isBlank()) return null;
+        return relayUrl(upstream, relayBase);
+    }
+
+    static String relayUrl(String upstream, String baseUrl) {
+        if (upstream == null || upstream.isBlank() || baseUrl == null || baseUrl.isBlank()) return null;
+        String base = baseUrl.trim();
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        if (base.isEmpty()) return null;
         Matcher board = ESPN_BOARD.matcher(upstream);
         if (board.matches()) {
             Competition c = byPath(board.group(1));
             if (c == null) return null;
             String dates = board.group(2);
             if ("f1".equals(c.id)) {
-                if (dates.matches("[0-9]{4}")) return RELAY_BASE + "/api/v1/source?kind=board&league=f1&date=" + dates + "-01-01";
+                if (dates.matches("[0-9]{4}")) return base + "/v1/source?kind=board&league=f1&date=" + dates + "-01-01";
                 if (dates.matches("[0-9]{8}-[0-9]{8}") && dates.substring(0, 4).equals(dates.substring(9, 13))) {
-                    return RELAY_BASE + "/api/v1/source?kind=board&league=f1&date=" + dates.substring(0, 4) + "-01-01";
+                    return base + "/v1/source?kind=board&league=f1&date=" + dates.substring(0, 4) + "-01-01";
                 }
                 return null;
             }
             if (dates.matches("[0-9]{8}")) {
                 String iso = dates.substring(0, 4) + "-" + dates.substring(4, 6) + "-" + dates.substring(6, 8);
-                return RELAY_BASE + "/api/v1/source?kind=board&league=" + c.id + "&date=" + iso;
+                return base + "/v1/source?kind=board&league=" + c.id + "&date=" + iso;
             }
             return null;
         }
         Matcher summary = ESPN_SUMMARY.matcher(upstream);
         if (summary.matches()) {
             Competition c = byPath(summary.group(1));
-            return c == null ? null : RELAY_BASE + "/api/v1/source?kind=summary&league=" + c.id + "&event=" + summary.group(2);
+            return c == null ? null : base + "/v1/source?kind=summary&league=" + c.id + "&event=" + summary.group(2);
         }
         Matcher schedule = ESPN_SCHEDULE.matcher(upstream);
         if (schedule.matches()) {
             Competition c = byPath(schedule.group(1));
             if (c == null) return null;
-            return RELAY_BASE + "/api/v1/source?kind=schedule&league=" + c.id + "&id=" + schedule.group(2)
+            return base + "/v1/source?kind=schedule&league=" + c.id + "&id=" + schedule.group(2)
                 + (schedule.group(3) != null ? "&future=true" : "");
         }
         Matcher roster = ESPN_ROSTER.matcher(upstream);
         if (roster.matches()) {
             Competition c = byPath(roster.group(1));
-            return c == null ? null : RELAY_BASE + "/api/v1/source?kind=roster&league=" + c.id + "&id=" + roster.group(2);
+            return c == null ? null : base + "/v1/source?kind=roster&league=" + c.id + "&id=" + roster.group(2);
         }
         Matcher f1 = F1_CORE.matcher(upstream);
         if (f1.matches()) {
             String driver = f1.group(3);
             return driver == null
-                ? RELAY_BASE + "/api/v1/source?kind=f1Core&event=" + f1.group(1) + "&session=" + f1.group(2)
-                : RELAY_BASE + "/api/v1/source?kind=f1Stats&event=" + f1.group(1) + "&session=" + f1.group(2) + "&id=" + driver;
+                ? base + "/v1/source?kind=f1Core&event=" + f1.group(1) + "&session=" + f1.group(2)
+                : base + "/v1/source?kind=f1Stats&event=" + f1.group(1) + "&session=" + f1.group(2) + "&id=" + driver;
         }
         Matcher tier = FIVE_TIER.matcher(upstream);
         if (tier.matches()) {
@@ -368,21 +390,21 @@ final class Http {
             String limit = q.get("limit");
             String grades = q.getOrDefault("grades", "");
             if ("0".equals(status) && "100".equals(limit) && "1%2C2%2C7".equalsIgnoreCase(grades)) {
-                return RELAY_BASE + "/api/v1/source?kind=fiveTier&page=" + page;
+                return base + "/v1/source?kind=fiveTier&page=" + page;
             }
             if ("1".equals(status) && "100".equals(limit) && grades.isEmpty()) {
-                return RELAY_BASE + "/api/v1/source?kind=fiveTier&current=true&page=" + page;
+                return base + "/v1/source?kind=fiveTier&current=true&page=" + page;
             }
             return null;
         }
         Matcher fiveTeam = FIVE_TEAM.matcher(upstream);
         if (fiveTeam.matches()) {
-            return RELAY_BASE + "/api/v1/source?kind=fiveTeam&id=" + fiveTeam.group(1)
+            return base + "/v1/source?kind=fiveTeam&id=" + fiveTeam.group(1)
                 + "&status=" + fiveTeam.group(3) + "&page=" + fiveTeam.group(2);
         }
         Matcher fiveDetail = FIVE_DETAIL.matcher(upstream);
         if (fiveDetail.matches()) {
-            return RELAY_BASE + "/api/v1/source?kind=fiveDetail&id=" + fiveDetail.group(1);
+            return base + "/v1/source?kind=fiveDetail&id=" + fiveDetail.group(1);
         }
         return null;
     }
@@ -528,7 +550,13 @@ final class Http {
             Route route = candidates.get(idx);
             String effectiveUrl = route.relay ? relayTarget : rawUrl;
             if (effectiveUrl == null) continue;
-            Map<String, String> reqHeaders = route.relay ? Collections.emptyMap() : (headers == null ? Collections.emptyMap() : headers);
+            Map<String, String> reqHeaders;
+            if (route.relay) {
+                String tok = relayToken;
+                reqHeaders = tok.isEmpty() ? Collections.emptyMap() : Map.of("Authorization", "Bearer " + tok);
+            } else {
+                reqHeaders = headers == null ? Collections.emptyMap() : headers;
+            }
             int connectTimeout = total > 1 && idx < total - 1 ? 4_500 : 6_500;
             int readTimeout = route.relay ? 12_000 : 8_500;
             try {

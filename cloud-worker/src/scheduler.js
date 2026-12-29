@@ -1,17 +1,28 @@
-import { computeNextCheckAt, cooldownAfterMilestoneMs, firstCheckOffsetMs, parseMilestoneSet } from './competitions.js';
+import {
+  computeNextCheckAt,
+  cooldownAfterMilestoneMs,
+  firstCheckOffsetMs,
+  isQuietHour,
+  nextQuietEndMs,
+  parseMilestoneSet,
+} from './competitions.js';
+import { ensureSchema, getMeta, getPreferences, setMeta } from './db.js';
 import {
   formatMilestoneNotification,
   formatNotification,
   formatPreMatchNotification,
   formatScore,
-  sendScmax,
+  sendAlert,
 } from './notify.js';
-import { fetchMatchesBatch } from './sources.js';
+import { fetchMatchesBatch, fetchTeamUpcomingMatches } from './sources.js';
 
 export const MAX_PER_TICK = 12;
 export const POLL_INTERVAL_MS = 60_000;
 export const EXPIRE_AFTER_START_MS = 24 * 3600_000;
 export const MAX_SEND_RETRIES = 6;
+export const STALE_SENDING_MS = 5 * 60_000;
+export const RETENTION_MS = 30 * 24 * 3600_000;
+export const TEAM_SYNC_INTERVAL_MS = 3 * 3600_000;
 
 function isCompleteResult(sub, match) {
   if ((match.league || sub.league) === 'f1') {
@@ -154,9 +165,84 @@ export function detectMilestone(sub, match, sentSet) {
   return null;
 }
 
+export async function syncSingleFollowedTeam(db, team, nowMs = Date.now(), fetchImpl = fetch) {
+  let added = 0;
+  const upcoming = await fetchTeamUpcomingMatches(team, nowMs, fetchImpl);
+  for (const m of upcoming) {
+    const existing = await db
+      .prepare('SELECT match_id, version, status FROM subscriptions WHERE match_id = ?')
+      .bind(m.matchId)
+      .first();
+    // Never override an existing subscription or manual cancel tombstone.
+    if (existing) continue;
+    const nextCheckAt = computeNextCheckAt({
+      startMs: m.startMs,
+      group: m.sportGroup,
+      nowMs,
+      title: m.title,
+    });
+    await db
+      .prepare(
+        `INSERT INTO subscriptions (
+           match_id, league, sport_group, source, title, home, away, event_name,
+           start_ms, version, status, next_check_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'tracking', ?, ?, ?)`,
+      )
+      .bind(
+        m.matchId,
+        m.league,
+        m.sportGroup,
+        m.source,
+        m.title || '',
+        m.home || '',
+        m.away || '',
+        m.eventName || '',
+        m.startMs,
+        1,
+        nextCheckAt,
+        nowMs,
+        nowMs,
+      )
+      .run();
+    added += 1;
+  }
+  return added;
+}
+
+export async function syncFollowedTeams(db, nowMs = Date.now(), fetchImpl = fetch, force = false) {
+  const lastRaw = await getMeta(db, 'last_team_sync_at');
+  const lastAt = Number(lastRaw || 0);
+  if (!force && lastAt > 0 && nowMs - lastAt < TEAM_SYNC_INTERVAL_MS) {
+    return 0;
+  }
+  let teams = [];
+  try {
+    const res = await db.prepare('SELECT * FROM followed_teams ORDER BY created_at DESC LIMIT 50').all();
+    teams = res?.results ?? [];
+  } catch {
+    return 0;
+  }
+  let added = 0;
+  for (const team of teams) {
+    try {
+      added += await syncSingleFollowedTeam(db, team, nowMs, fetchImpl);
+    } catch {
+      // Keep syncing remaining teams even if one upstream fails.
+    }
+  }
+  try {
+    await setMeta(db, 'last_team_sync_at', String(nowMs), nowMs);
+  } catch {
+    // Best effort metadata update.
+  }
+  return added;
+}
+
 export async function runCheckCycle(db, env, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const fetchImpl = options.fetchImpl ?? fetch;
+
+  await ensureSchema(db);
 
   const summary = {
     checked: 0,
@@ -167,7 +253,47 @@ export async function runCheckCycle(db, env, options = {}) {
     retrying: 0,
     uncertain: 0,
     skipped: 0,
+    recovered: 0,
+    pruned: 0,
+    autoTracked: 0,
+    deferredQuiet: 0,
   };
+
+  // Recover zombie 'sending' rows stuck for > 5 minutes.
+  try {
+    const rec = await db
+      .prepare(
+        `UPDATE subscriptions
+         SET status = 'uncertain', last_error = 'Recovered from interrupted send', updated_at = ?
+         WHERE status = 'sending' AND updated_at < ?`,
+      )
+      .bind(nowMs, nowMs - STALE_SENDING_MS)
+      .run();
+    summary.recovered = rec?.meta?.changes ?? 0;
+  } catch {
+    // Mock or legacy DB compatibility.
+  }
+
+  // Prune terminal rows older than 30 days.
+  try {
+    const del = await db
+      .prepare(
+        `DELETE FROM subscriptions
+         WHERE status IN ('sent', 'cancelled', 'expired') AND updated_at < ?`,
+      )
+      .bind(nowMs - RETENTION_MS)
+      .run();
+    summary.pruned = del?.meta?.changes ?? 0;
+  } catch {
+    // Mock or legacy DB compatibility.
+  }
+
+  const preferences = await getPreferences(db);
+  const quietNow = isQuietHour(nowMs, preferences.quietStartHour, preferences.quietEndHour);
+
+  if (!options.skipTeamSync) {
+    summary.autoTracked = await syncFollowedTeams(db, nowMs, fetchImpl, options.forceTeamSync === true);
+  }
 
   const dueRes = await db
     .prepare(
@@ -180,7 +306,15 @@ export async function runCheckCycle(db, env, options = {}) {
     .all();
 
   const due = dueRes?.results ?? [];
-  if (due.length === 0) return summary;
+  if (due.length === 0) {
+    try {
+      await setMeta(db, 'last_cron_at', String(nowMs), nowMs);
+      await setMeta(db, 'last_cron_summary', JSON.stringify(summary), nowMs);
+    } catch {
+      // Best effort metadata update.
+    }
+    return summary;
+  }
 
   const batch = await fetchMatchesBatch(due, fetchImpl);
 
@@ -219,6 +353,7 @@ export async function runCheckCycle(db, env, options = {}) {
 
     const match = fetched.match;
     const effectiveStart = match.startMs > 0 ? match.startMs : startMs;
+    const effectiveTitle = match.title || sub.title || '';
 
     if (match.state === 'cancelled') {
       await db
@@ -262,7 +397,21 @@ export async function runCheckCycle(db, env, options = {}) {
         nowMs < effectiveStart + 5 * 60_000
       ) {
         const nextMilestones = mergeMilestones(prevMilestones, ['pre5']);
-        const nextCheckAt = Math.max(nowMs + POLL_INTERVAL_MS, effectiveStart + firstCheckOffsetMs(group));
+        const nextCheckAt = Math.max(nowMs + POLL_INTERVAL_MS, effectiveStart + firstCheckOffsetMs(group, effectiveTitle));
+
+        if (!preferences.preMatch || quietNow) {
+          await db
+            .prepare(
+              `UPDATE subscriptions
+               SET sent_milestones = ?, start_ms = ?, last_state = 'scheduled', next_check_at = ?, check_count = ?, last_checked_at = ?, last_error = '', updated_at = ?
+               WHERE match_id = ? AND status = 'tracking' AND sent_milestones = ?`,
+            )
+            .bind(nextMilestones, effectiveStart, nextCheckAt, nextCount, nowMs, nowMs, sub.match_id, prevMilestones)
+            .run();
+          summary.rescheduled += 1;
+          continue;
+        }
+
         const claim = await db
           .prepare(
             `UPDATE subscriptions
@@ -278,7 +427,7 @@ export async function runCheckCycle(db, env, options = {}) {
         }
 
         const payload = formatPreMatchNotification(sub, match, 'pre5');
-        const sendResult = await sendScmax(env, payload, fetchImpl);
+        const sendResult = await sendAlert(env, payload, fetchImpl);
         if (sendResult.outcome === 'sent') {
           summary.milestonesSent += 1;
         } else if (sendResult.outcome === 'failed' && sendResult.retryable) {
@@ -310,6 +459,7 @@ export async function runCheckCycle(db, env, options = {}) {
         group,
         nowMs,
         sentMilestones: prevMilestones,
+        title: effectiveTitle,
       });
       const nextCheckAt = computed <= nowMs ? nowMs + POLL_INTERVAL_MS : computed;
       await db
@@ -350,6 +500,31 @@ export async function runCheckCycle(db, env, options = {}) {
             milestone.kind === 'start'
               ? score
               : `${milestone.homeScore}–${milestone.awayScore}`;
+
+          const milestoneAllowed = milestone.kind === 'start' ? preferences.preMatch : preferences.milestones;
+          if (!milestoneAllowed || quietNow) {
+            await db
+              .prepare(
+                `UPDATE subscriptions
+                 SET sent_milestones = ?, start_ms = ?, last_state = 'live', last_score = ?, next_check_at = ?, check_count = ?, last_checked_at = ?, last_error = '', updated_at = ?
+                 WHERE match_id = ? AND status = 'tracking' AND sent_milestones = ?`,
+              )
+              .bind(
+                nextMilestones,
+                effectiveStart,
+                milestoneScore,
+                nowMs + cooldownMs,
+                nextCount,
+                nowMs,
+                nowMs,
+                sub.match_id,
+                prevMilestones,
+              )
+              .run();
+            summary.rescheduled += 1;
+            continue;
+          }
+
           const claim = await db
             .prepare(
               `UPDATE subscriptions
@@ -377,8 +552,8 @@ export async function runCheckCycle(db, env, options = {}) {
           const payload =
             milestone.kind === 'start'
               ? formatPreMatchNotification(sub, match, 'start')
-              : formatMilestoneNotification(sub, match, milestone);
-          const sendResult = await sendScmax(env, payload, fetchImpl);
+              : formatMilestoneNotification(sub, match, milestone, { spoilerFree: preferences.spoilerFree });
+          const sendResult = await sendAlert(env, payload, fetchImpl);
           if (sendResult.outcome === 'sent') {
             summary.milestonesSent += 1;
           } else if (sendResult.outcome === 'failed' && sendResult.retryable) {
@@ -438,6 +613,33 @@ export async function runCheckCycle(db, env, options = {}) {
           ? (match.results || []).slice(0, 3).join(' / ')
           : formatScore(match);
 
+      if (!preferences.finalScore) {
+        await db
+          .prepare(
+            `UPDATE subscriptions
+             SET status = 'sent', scmax_message_id = 'muted', sent_at = ?, last_error = '', updated_at = ?
+             WHERE match_id = ?`,
+          )
+          .bind(nowMs, nowMs, sub.match_id)
+          .run();
+        summary.skipped += 1;
+        continue;
+      }
+
+      if (quietNow) {
+        const deferTo = nextQuietEndMs(nowMs, preferences.quietStartHour, preferences.quietEndHour);
+        await db
+          .prepare(
+            `UPDATE subscriptions
+             SET start_ms = ?, last_state = 'final', last_score = ?, next_check_at = ?, check_count = ?, last_checked_at = ?, last_error = '', updated_at = ?
+             WHERE match_id = ? AND status = 'tracking'`,
+          )
+          .bind(effectiveStart, score, deferTo, prevCount + 1, nowMs, nowMs, sub.match_id)
+          .run();
+        summary.deferredQuiet += 1;
+        continue;
+      }
+
       const claim = await db
         .prepare(
           `UPDATE subscriptions
@@ -452,8 +654,8 @@ export async function runCheckCycle(db, env, options = {}) {
         continue;
       }
 
-      const payload = formatNotification(sub, match);
-      const sendResult = await sendScmax(env, payload, fetchImpl);
+      const payload = formatNotification(sub, match, { spoilerFree: preferences.spoilerFree });
+      const sendResult = await sendAlert(env, payload, fetchImpl);
 
       if (sendResult.outcome === 'sent') {
         await db
@@ -497,6 +699,13 @@ export async function runCheckCycle(db, env, options = {}) {
         summary.uncertain += 1;
       }
     }
+  }
+
+  try {
+    await setMeta(db, 'last_cron_at', String(nowMs), nowMs);
+    await setMeta(db, 'last_cron_summary', JSON.stringify(summary), nowMs);
+  } catch {
+    // Best effort metadata update.
   }
 
   return summary;

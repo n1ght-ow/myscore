@@ -9,6 +9,8 @@ import { POLL_INTERVAL_MS, runCheckCycle } from '../src/scheduler.js';
 
 function createMockD1() {
   const rows = new Map();
+  const meta = new Map();
+  const followedTeams = new Map();
 
   function normalizeSql(sql) {
     return sql.replace(/\s+/g, ' ').trim();
@@ -20,6 +22,115 @@ function createMockD1() {
 
   function exec(rawSql, args, mode) {
     const sql = normalizeSql(rawSql);
+
+    if (sql.startsWith('CREATE TABLE') || sql.startsWith('CREATE INDEX')) {
+      return { success: true, meta: { changes: 0 } };
+    }
+
+    if (sql === 'SELECT value FROM meta WHERE key = ?') {
+      const row = meta.get(args[0]);
+      if (!row) return mode === 'first' ? null : { results: [] };
+      return mode === 'first' ? { value: row.value } : { results: [{ value: row.value }] };
+    }
+
+    if (sql.startsWith('INSERT INTO meta (key, value, updated_at)')) {
+      const [key, value, updated_at] = args;
+      meta.set(key, { key, value, updated_at });
+      return { success: true, meta: { changes: 1 } };
+    }
+
+    if (sql === 'SELECT * FROM followed_teams ORDER BY created_at DESC LIMIT 50' || sql === 'SELECT * FROM followed_teams ORDER BY created_at DESC LIMIT 100') {
+      const list = [...followedTeams.values()].sort((a, b) => b.created_at - a.created_at).map(cloneRow);
+      return { results: list };
+    }
+
+    if (sql.startsWith('INSERT INTO followed_teams')) {
+      const [team_key, league, sport_group, team_id, team_name, logo, created_at] = args;
+      followedTeams.set(team_key, { team_key, league, sport_group, team_id, team_name, logo, created_at });
+      return { success: true, meta: { changes: 1 } };
+    }
+
+    if (sql === 'DELETE FROM followed_teams WHERE team_key = ?') {
+      const deleted = followedTeams.delete(args[0]) ? 1 : 0;
+      return { success: true, meta: { changes: deleted } };
+    }
+
+    if (sql === "SELECT * FROM subscriptions WHERE status = 'tracking' ORDER BY start_ms ASC") {
+      const list = [...rows.values()]
+        .filter((r) => r.status === 'tracking')
+        .sort((a, b) => a.start_ms - b.start_ms)
+        .map(cloneRow);
+      return { results: list };
+    }
+
+    if (sql === "SELECT * FROM subscriptions WHERE status != 'tracking' ORDER BY updated_at DESC LIMIT 30") {
+      const list = [...rows.values()]
+        .filter((r) => r.status !== 'tracking')
+        .sort((a, b) => b.updated_at - a.updated_at)
+        .slice(0, 30)
+        .map(cloneRow);
+      return { results: list };
+    }
+
+    if (sql === "SELECT * FROM subscriptions WHERE status = 'sent' ORDER BY updated_at DESC LIMIT 20") {
+      const list = [...rows.values()]
+        .filter((r) => r.status === 'sent')
+        .sort((a, b) => b.updated_at - a.updated_at)
+        .slice(0, 20)
+        .map(cloneRow);
+      return { results: list };
+    }
+
+    if (sql.startsWith("SELECT * FROM subscriptions WHERE status IN ('uncertain', 'expired') OR (last_error != '' AND status = 'tracking')")) {
+      const list = [...rows.values()]
+        .filter((r) => r.status === 'uncertain' || r.status === 'expired' || (r.last_error && r.status === 'tracking'))
+        .sort((a, b) => b.updated_at - a.updated_at)
+        .slice(0, 20)
+        .map(cloneRow);
+      return { results: list };
+    }
+
+    if (sql === "UPDATE subscriptions SET status = 'uncertain', last_error = 'Recovered from interrupted send', updated_at = ? WHERE status = 'sending' AND updated_at < ?") {
+      const [nowMs, cutoff] = args;
+      let changes = 0;
+      for (const row of rows.values()) {
+        if (row.status === 'sending' && row.updated_at < cutoff) {
+          row.status = 'uncertain';
+          row.last_error = 'Recovered from interrupted send';
+          row.updated_at = nowMs;
+          changes += 1;
+        }
+      }
+      return { success: true, meta: { changes } };
+    }
+
+    if (sql === "DELETE FROM subscriptions WHERE status IN ('sent', 'cancelled', 'expired') AND updated_at < ?") {
+      const [cutoff] = args;
+      let changes = 0;
+      for (const [k, row] of rows.entries()) {
+        if ((row.status === 'sent' || row.status === 'cancelled' || row.status === 'expired') && row.updated_at < cutoff) {
+          rows.delete(k);
+          changes += 1;
+        }
+      }
+      return { success: true, meta: { changes } };
+    }
+
+    if (sql === "UPDATE subscriptions SET status = 'sent', scmax_message_id = 'muted', sent_at = ?, last_error = '', updated_at = ? WHERE match_id = ?") {
+      const [sent_at, updated_at, match_id] = args;
+      const row = rows.get(match_id);
+      if (!row) return { success: true, meta: { changes: 0 } };
+      Object.assign(row, { status: 'sent', scmax_message_id: 'muted', sent_at, last_error: '', updated_at });
+      return { success: true, meta: { changes: 1 } };
+    }
+
+    if (sql === "UPDATE subscriptions SET start_ms = ?, last_state = 'final', last_score = ?, next_check_at = ?, check_count = ?, last_checked_at = ?, last_error = '', updated_at = ? WHERE match_id = ? AND status = 'tracking'") {
+      const [start_ms, last_score, next_check_at, check_count, last_checked_at, updated_at, match_id] = args;
+      const row = rows.get(match_id);
+      if (!row || row.status !== 'tracking') return { success: true, meta: { changes: 0 } };
+      Object.assign(row, { start_ms, last_state: 'final', last_score, next_check_at, check_count, last_checked_at, last_error: '', updated_at });
+      return { success: true, meta: { changes: 1 } };
+    }
 
     if (sql.startsWith('SELECT * FROM subscriptions WHERE status = \'tracking\' AND next_check_at <= ?')) {
       const [nowMs, limit] = args;
@@ -258,6 +369,8 @@ function createMockD1() {
 
   return {
     rows,
+    meta,
+    followedTeams,
     seed(row) {
       rows.set(row.match_id, {
         title: '', home: '', away: '', event_name: '',
@@ -268,10 +381,18 @@ function createMockD1() {
         ...row,
       });
     },
+    async batch(statements) {
+      const out = [];
+      for (const s of statements) out.push(await s.run());
+      return out;
+    },
     prepare(sql) {
       return {
         async all() {
           return exec(sql, [], 'all');
+        },
+        async run() {
+          return exec(sql, [], 'run');
         },
         bind(...args) {
           return {
@@ -1069,4 +1190,265 @@ test('14. CS2 skips pre5, resleeps on delay, and sends start only when truly liv
   assert.equal(sent[0].title, 'Team Spirit vs Vitality');
   assert.equal(sent[0].short, 'CS2 · 比赛开始');
   assert.equal(db.rows.get('five:cs2:csgo_mc_888').next_check_at, delayedMs + 22 * 60_000);
+});
+
+test('15. GET /v1/subscriptions returns all tracking rows even with >100 terminal rows', async () => {
+  const db = createMockD1();
+  const env = { DB: db, SYNC_TOKEN: 'secret' };
+  const now = Date.parse('2026-12-29T08:00Z');
+  db.seed({
+    match_id: 'espn:epl:7777:7777',
+    league: 'epl',
+    sport_group: '足球',
+    source: 'ESPN',
+    start_ms: now + 3600_000,
+    version: 42,
+    status: 'tracking',
+    next_check_at: now + 3600_000,
+    updated_at: 100,
+  });
+  for (let i = 0; i < 120; i++) {
+    db.seed({
+      match_id: `espn:epl:${9000 + i}:${9000 + i}`,
+      league: 'epl',
+      sport_group: '足球',
+      source: 'ESPN',
+      start_ms: now - 3600_000,
+      version: i + 1,
+      status: 'sent',
+      next_check_at: 0,
+      updated_at: 1000 + i,
+    });
+  }
+  const req = new Request('https://worker.example/v1/subscriptions', {
+    headers: { Authorization: 'Bearer secret' },
+  });
+  const res = await worker.fetch(req, env);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.subscriptions.some((r) => r.match_id === 'espn:epl:7777:7777'), true);
+  assert.equal(body.subscriptions.filter((r) => r.status !== 'tracking').length, 30);
+  assert.equal(body.maxVersion, 120);
+});
+
+test('16. stale sending rows recover to uncertain and terminal rows >30d prune', async () => {
+  const db = createMockD1();
+  const env = { SCMAX_SENDKEY: 'scx-17-key' };
+  const now = Date.parse('2026-12-29T08:00Z');
+  db.seed({
+    match_id: 'espn:epl:5501:5501',
+    league: 'epl',
+    sport_group: '足球',
+    source: 'ESPN',
+    start_ms: now - 3600_000,
+    status: 'sending',
+    next_check_at: 0,
+    updated_at: now - 10 * 60_000,
+  });
+  db.seed({
+    match_id: 'espn:epl:5502:5502',
+    league: 'epl',
+    sport_group: '足球',
+    source: 'ESPN',
+    start_ms: now - 40 * 86400_000,
+    status: 'sent',
+    next_check_at: 0,
+    updated_at: now - 35 * 86400_000,
+  });
+  const summary = await runCheckCycle(db, env, { nowMs: now, skipTeamSync: true, fetchImpl: async () => jsonResponse({}) });
+  assert.equal(summary.recovered, 1);
+  assert.equal(summary.pruned, 1);
+  assert.equal(db.rows.get('espn:epl:5501:5501').status, 'uncertain');
+  assert.equal(db.rows.has('espn:epl:5502:5502'), false);
+});
+
+test('17. SCMax non-zero code triggers fallback webhook channel', async () => {
+  const { sendAlert } = await import('../src/notify.js');
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body) });
+    if (String(url).includes('max.ft07.com')) {
+      return jsonResponse({ code: 40001, message: 'quota exhausted' });
+    }
+    return jsonResponse({ ok: true });
+  };
+  const res = await sendAlert(
+    {
+      SCMAX_SENDKEY: 'scx-17-key',
+      FALLBACK_WEBHOOK_URL: 'https://bark.example/push',
+      FALLBACK_WEBHOOK_TYPE: 'bark',
+    },
+    { title: 'Arsenal 2–1 Chelsea', short: '英超 · 全场结束', desp: 'body' },
+    fetchImpl,
+  );
+  assert.equal(res.outcome, 'sent');
+  assert.equal(res.channel, 'fallback');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.title, 'Arsenal 2–1 Chelsea');
+  assert.equal(calls[1].body.group, 'MyScore');
+});
+
+test('18. spoiler-free mode hides scores and quiet hours defer final delivery', async () => {
+  const db = createMockD1();
+  const env = { SCMAX_SENDKEY: 'scx-17-key' };
+  const startMs = Date.parse('2026-12-28T16:00Z'); // 00:00 BJT
+  const quietNow = Date.parse('2026-12-28T18:00Z'); // 02:00 BJT
+  db.meta.set('preferences', {
+    key: 'preferences',
+    value: JSON.stringify({
+      preMatch: true,
+      milestones: true,
+      finalScore: true,
+      spoilerFree: true,
+      quietStartHour: 1,
+      quietEndHour: 7,
+    }),
+    updated_at: quietNow,
+  });
+  db.seed({
+    match_id: 'espn:epl:6601:6601',
+    league: 'epl',
+    sport_group: '足球',
+    source: 'ESPN',
+    start_ms: startMs,
+    next_check_at: quietNow,
+  });
+
+  const sent = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('espn.com')) {
+      return jsonResponse(espnBoard('6601', '6601', { date: '2026-12-28T16:00Z', home: 'Arsenal', away: 'Chelsea', homeScore: '3', awayScore: '1' }));
+    }
+    sent.push(JSON.parse(init.body));
+    return jsonResponse({ message_id: 'sp-1' });
+  };
+
+  const tQuiet = await runCheckCycle(db, env, { nowMs: quietNow, skipTeamSync: true, fetchImpl });
+  assert.equal(tQuiet.deferredQuiet, 1);
+  assert.equal(tQuiet.sent, 0);
+  const expectedWake = Date.parse('2026-12-28T23:00Z'); // 07:00 BJT
+  assert.equal(db.rows.get('espn:epl:6601:6601').next_check_at, expectedWake);
+
+  const tWake = await runCheckCycle(db, env, { nowMs: expectedWake, skipTeamSync: true, fetchImpl });
+  assert.equal(tWake.sent, 1);
+  assert.equal(sent[0].title, 'Arsenal vs Chelsea');
+  assert.equal(sent[0].short.includes('防剧透'), true);
+  assert.equal(sent[0].desp.includes('3–1'), false);
+});
+
+test('19. F1 Sprint/Qual wakes at +30m while Race wakes at +75m', async () => {
+  const { firstCheckOffsetMs } = await import('../src/competitions.js');
+  assert.equal(firstCheckOffsetMs('F1', 'Miami GP · 冲刺赛'), 30 * 60_000);
+  assert.equal(firstCheckOffsetMs('F1', 'Miami GP · Sprint Qual'), 30 * 60_000);
+  assert.equal(firstCheckOffsetMs('F1', 'Miami GP · 排位赛'), 30 * 60_000);
+  assert.equal(firstCheckOffsetMs('F1', 'Miami GP · 正赛'), 75 * 60_000);
+  assert.equal(firstCheckOffsetMs('F1', 'Miami GP · Race'), 75 * 60_000);
+});
+
+test('20. batch cancel, preferences, diagnostics, and followed-teams endpoints', async () => {
+  const db = createMockD1();
+  const env = { DB: db, SYNC_TOKEN: 'secret' };
+  const auth = { Authorization: 'Bearer secret', 'Content-Type': 'application/json' };
+
+  const prefRes = await worker.fetch(new Request('https://worker.example/v1/preferences', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ preMatch: false, milestones: true, finalScore: true, spoilerFree: true, quietStartHour: 23, quietEndHour: 7 }),
+  }), env);
+  assert.equal(prefRes.status, 200);
+  const prefBody = await prefRes.json();
+  assert.equal(prefBody.preferences.preMatch, false);
+  assert.equal(prefBody.preferences.spoilerFree, true);
+
+  const cancelRes = await worker.fetch(new Request('https://worker.example/v1/subscriptions/cancel', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({
+      cancels: [
+        { matchId: 'espn:epl:111:111', version: 5 },
+        { matchId: 'espn:nba:222:222', version: 6 },
+      ],
+    }),
+  }), env);
+  assert.equal(cancelRes.status, 200);
+  const cancelBody = await cancelRes.json();
+  assert.equal(cancelBody.results.length, 2);
+  assert.equal(db.rows.get('espn:epl:111:111').status, 'cancelled');
+  assert.equal(db.rows.get('espn:nba:222:222').status, 'cancelled');
+
+  const diagRes = await worker.fetch(new Request('https://worker.example/v1/diagnostics', { headers: auth }), env);
+  assert.equal(diagRes.status, 200);
+  const diagBody = await diagRes.json();
+  assert.equal(diagBody.ok, true);
+  assert.equal(diagBody.preferences.spoilerFree, true);
+});
+
+test('21. followed team auto-track inserts upcoming matches and respects manual cancel tombstone', async () => {
+  const { syncSingleFollowedTeam } = await import('../src/scheduler.js');
+  const db = createMockD1();
+  const now = Date.parse('2026-12-29T08:00Z');
+  db.seed({
+    match_id: 'espn:epl:8001:8001',
+    league: 'epl',
+    sport_group: '足球',
+    source: 'ESPN',
+    start_ms: now + 3 * 3600_000,
+    status: 'cancelled',
+    version: 5,
+    next_check_at: 0,
+  });
+  const fetchImpl = async () => jsonResponse({
+    events: [
+      {
+        id: '8001',
+        competitions: [{
+          id: '8001',
+          date: new Date(now + 3 * 3600_000).toISOString(),
+          status: { type: { name: 'STATUS_SCHEDULED', state: 'pre' } },
+          competitors: [
+            { homeAway: 'home', team: { displayName: 'Manchester City' } },
+            { homeAway: 'away', team: { displayName: 'Arsenal' } },
+          ],
+        }],
+      },
+      {
+        id: '8002',
+        competitions: [{
+          id: '8002',
+          date: new Date(now + 24 * 3600_000).toISOString(),
+          status: { type: { name: 'STATUS_SCHEDULED', state: 'pre' } },
+          competitors: [
+            { homeAway: 'home', team: { displayName: 'Manchester City' } },
+            { homeAway: 'away', team: { displayName: 'Liverpool' } },
+          ],
+        }],
+      },
+    ],
+  });
+  const added = await syncSingleFollowedTeam(
+    db,
+    { league: 'epl', team_id: '382', team_name: 'Manchester City', sport_group: '足球' },
+    now,
+    fetchImpl,
+  );
+  assert.equal(added, 1);
+  assert.equal(db.rows.get('espn:epl:8001:8001').status, 'cancelled');
+  assert.equal(db.rows.get('espn:epl:8002:8002').status, 'tracking');
+});
+
+test('22. proxy allowlist blocks arbitrary URLs and allows exact feeds', async () => {
+  const { handleSourceProxy, resolveProxyTarget } = await import('../src/proxy.js');
+  assert.equal(resolveProxyTarget(new URLSearchParams('kind=evil&url=https://evil.com')), null);
+  const valid = resolveProxyTarget(new URLSearchParams('kind=board&league=epl&date=2026-12-29'));
+  assert.equal(valid?.url, 'https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard?dates=20261229&limit=1000');
+
+  const blocked = await handleSourceProxy(new URL('https://worker.example/v1/source?kind=invalid'));
+  assert.equal(blocked.status, 400);
+  const ok = await handleSourceProxy(
+    new URL('https://worker.example/v1/source?kind=fiveDetail&id=csgo_mc_12345'),
+    async () => jsonResponse({ success: true }),
+  );
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.data.success, true);
 });

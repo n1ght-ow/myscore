@@ -37,6 +37,8 @@ final class CloudPushSync {
     private static final String KEY_RECORDS = "records";
     private static final String KEY_LAST_SYNC_AT = "last_sync_at";
     private static final String KEY_LAST_ERROR = "last_error";
+    private static final String KEY_PREFS = "alert_prefs";
+    private static final String KEY_FOLLOWED_TEAMS = "followed_teams";
     private static final long PULL_COOLDOWN_MS = 20_000L;
 
     private static final Object LOCK = new Object();
@@ -62,6 +64,45 @@ final class CloudPushSync {
     }
 
     record VerifyResult(boolean ok, int syncedCount, int pendingCount, String message) {}
+    record AlertPreferences(boolean preMatch, boolean milestones, boolean finalScore, boolean spoilerFree, int quietStartHour, int quietEndHour) {
+        static AlertPreferences defaults() { return new AlertPreferences(true, true, true, false, -1, -1); }
+        JSONObject toJson() throws Exception {
+            return new JSONObject()
+                .put("preMatch", preMatch)
+                .put("milestones", milestones)
+                .put("finalScore", finalScore)
+                .put("spoilerFree", spoilerFree)
+                .put("quietStartHour", quietStartHour)
+                .put("quietEndHour", quietEndHour);
+        }
+        static AlertPreferences fromJson(JSONObject obj) {
+            if (obj == null) return defaults();
+            return new AlertPreferences(
+                obj.optBoolean("preMatch", true),
+                obj.optBoolean("milestones", true),
+                obj.optBoolean("finalScore", true),
+                obj.optBoolean("spoilerFree", false),
+                obj.optInt("quietStartHour", -1),
+                obj.optInt("quietEndHour", -1)
+            );
+        }
+        String summary() {
+            List<String> parts = new ArrayList<>();
+            if (preMatch) parts.add("Pre-5m");
+            if (milestones) parts.add("HT/Maps");
+            if (finalScore) parts.add("Final");
+            if (parts.isEmpty()) parts.add("Muted");
+            if (spoilerFree) parts.add("Spoiler-free");
+            if (quietStartHour >= 0 && quietEndHour >= 0) {
+                parts.add(String.format(Locale.US, "Quiet %02d–%02d", quietStartHour, quietEndHour));
+            }
+            return String.join(" · ", parts);
+        }
+    }
+    record FollowedTeam(String teamKey, String league, String sportGroup, String teamId, String teamName, String logo) {}
+    record Diagnostics(boolean ok, long lastCronAt, int tracking, int sent, int uncertain, int expired,
+                       List<String> recentDeliveries, List<String> issues, String error) {}
+    record TestPushResult(boolean ok, String channel, String message) {}
 
     private static final class PrefsStore implements Store {
         private final SharedPreferences prefs;
@@ -72,14 +113,22 @@ final class CloudPushSync {
 
         @Override public boolean getBoolean(String key, boolean fallback) { return prefs.getBoolean(key, fallback); }
         @Override public long getLong(String key, long fallback) { return prefs.getLong(key, fallback); }
-        @Override public String getString(String key, String fallback) { return prefs.getString(key, fallback); }
+        @Override public String getString(String key, String fallback) {
+            String raw = prefs.getString(key, fallback);
+            if (KEY_TOKEN.equals(key) && raw != null && !raw.isEmpty()) {
+                return CloudCrypto.decrypt(raw);
+            }
+            return raw;
+        }
 
         @Override public void put(String key, Object value) {
             SharedPreferences.Editor ed = prefs.edit();
             if (value instanceof Boolean b) ed.putBoolean(key, b);
             else if (value instanceof Long l) ed.putLong(key, l);
             else if (value instanceof Integer i) ed.putLong(key, i.longValue());
-            else if (value instanceof String s) ed.putString(key, s);
+            else if (value instanceof String s) {
+                ed.putString(key, KEY_TOKEN.equals(key) && !s.isEmpty() ? CloudCrypto.encrypt(s) : s);
+            }
             ed.apply();
         }
 
@@ -160,9 +209,23 @@ final class CloudPushSync {
         return !endpoint(context).isBlank() && !token(context).isBlank();
     }
 
+    static void syncHttpRelay(Context context) {
+        if (context == null) {
+            Http.configureRelay("", "");
+            return;
+        }
+        Store store = prefsStore(context);
+        if (isEnabled(store)) {
+            Http.configureRelay(normalizeEndpoint(store.getString(KEY_ENDPOINT, "")), store.getString(KEY_TOKEN, ""));
+        } else {
+            Http.configureRelay("", "");
+        }
+    }
+
     static void configure(Context context, String rawEndpoint, String rawToken) {
         if (context == null) return;
         configure(prefsStore(context), rawEndpoint, rawToken);
+        syncHttpRelay(context);
     }
 
     static void configure(Store store, String rawEndpoint, String rawToken) {
@@ -182,6 +245,7 @@ final class CloudPushSync {
     static void disable(Context context, boolean clearCredentials) {
         if (context == null) return;
         disable(prefsStore(context), clearCredentials);
+        syncHttpRelay(context);
     }
 
     static void disable(Store store, boolean clearCredentials) {
@@ -410,7 +474,10 @@ final class CloudPushSync {
                 if (results != null) {
                     for (int i = 0; i < results.length(); i++) {
                         JSONObject r = results.optJSONObject(i);
-                        if (r != null && r.optBoolean("ok", false)) {
+                        if (r == null) continue;
+                        long rv = r.optLong("version", 0L);
+                        if (rv > 0) advanceVersion(store, rv);
+                        if (r.optBoolean("ok", false)) {
                             String id = r.optString("matchId", "");
                             if (!id.isEmpty()) accepted.add(id);
                         }
@@ -439,7 +506,8 @@ final class CloudPushSync {
             }
         }
 
-        for (Map.Entry<String, Long> cancel : cancels) {
+        if (cancels.size() == 1) {
+            Map.Entry<String, Long> cancel = cancels.get(0);
             String id = cancel.getKey();
             long version = cancel.getValue();
             try {
@@ -449,6 +517,17 @@ final class CloudPushSync {
                 if (!response.optBoolean("ok", false)) {
                     throw new IllegalStateException(response.optString("error", "Cancel rejected"));
                 }
+                long serverVersion = response.optLong("version", 0L);
+                if (serverVersion > 0) advanceVersion(store, serverVersion);
+                if ("ignored_stale".equals(response.optString("action", "")) && serverVersion > 0) {
+                    long retryVersion = nextVersion(store);
+                    JSONObject retryBody = new JSONObject().put("matchId", id).put("version", retryVersion);
+                    String retryRaw = transport.postJson(baseUrl + "/v1/subscriptions/cancel", retryBody.toString(), authToken);
+                    JSONObject retryResp = new JSONObject(retryRaw);
+                    if (!retryResp.optBoolean("ok", false)) {
+                        throw new IllegalStateException(retryResp.optString("error", "Cancel retry rejected"));
+                    }
+                }
                 synchronized (LOCK) {
                     JSONObject pending = readObject(store, KEY_PENDING);
                     JSONObject current = pending.optJSONObject(id);
@@ -457,6 +536,54 @@ final class CloudPushSync {
                     }
                     Set<String> synced = readSet(store, KEY_SYNCED);
                     synced.remove(id);
+                    store.put(KEY_PENDING, pending.toString());
+                    writeSet(store, KEY_SYNCED, synced);
+                }
+            } catch (Exception e) {
+                if (firstError.isEmpty()) firstError = readableError(e);
+            }
+        } else if (cancels.size() > 1) {
+            try {
+                JSONArray batchArr = new JSONArray();
+                Map<String, Long> cancelVersions = new LinkedHashMap<>();
+                for (Map.Entry<String, Long> cancel : cancels) {
+                    batchArr.put(new JSONObject().put("matchId", cancel.getKey()).put("version", cancel.getValue()));
+                    cancelVersions.put(cancel.getKey(), cancel.getValue());
+                }
+                JSONObject body = new JSONObject().put("cancels", batchArr);
+                String raw = transport.postJson(baseUrl + "/v1/subscriptions/cancel", body.toString(), authToken);
+                JSONObject response = new JSONObject(raw);
+                if (!response.optBoolean("ok", false)) {
+                    throw new IllegalStateException(response.optString("error", "Batch cancel rejected"));
+                }
+                Set<String> accepted = new HashSet<>();
+                JSONArray results = response.optJSONArray("results");
+                if (results != null) {
+                    for (int i = 0; i < results.length(); i++) {
+                        JSONObject r = results.optJSONObject(i);
+                        if (r == null) continue;
+                        long rv = r.optLong("version", 0L);
+                        if (rv > 0) advanceVersion(store, rv);
+                        if (r.optBoolean("ok", false)) {
+                            String cid = r.optString("matchId", "");
+                            if (!cid.isEmpty()) accepted.add(cid);
+                        }
+                    }
+                } else {
+                    accepted.addAll(cancelVersions.keySet());
+                }
+                synchronized (LOCK) {
+                    JSONObject pending = readObject(store, KEY_PENDING);
+                    Set<String> synced = readSet(store, KEY_SYNCED);
+                    for (Map.Entry<String, Long> item : cancelVersions.entrySet()) {
+                        String id = item.getKey();
+                        if (!accepted.contains(id)) continue;
+                        JSONObject current = pending.optJSONObject(id);
+                        if (current != null && "cancel".equals(current.optString("op")) && current.optLong("version", -1L) == item.getValue()) {
+                            pending.remove(id);
+                        }
+                        synced.remove(id);
+                    }
                     store.put(KEY_PENDING, pending.toString());
                     writeSet(store, KEY_SYNCED, synced);
                 }
@@ -494,17 +621,21 @@ final class CloudPushSync {
                 throw new IllegalStateException(response.optString("error", "Verification failed"));
             }
             Map<String, JSONObject> remoteTracking = new LinkedHashMap<>();
+            long maxRemoteVersion = response.optLong("maxVersion", 0L);
             JSONArray subs = response.optJSONArray("subscriptions");
             if (subs != null) {
                 for (int i = 0; i < subs.length(); i++) {
                     JSONObject row = subs.optJSONObject(i);
                     if (row == null) continue;
+                    long rv = row.optLong("version", 0L);
+                    if (rv > maxRemoteVersion) maxRemoteVersion = rv;
                     if ("tracking".equals(row.optString("status", ""))) {
                         String id = row.optString("match_id", "");
                         if (!id.isEmpty()) remoteTracking.put(id, row);
                     }
                 }
             }
+            if (maxRemoteVersion > 0) advanceVersion(store, maxRemoteVersion);
             int syncedCount;
             int pendingCount;
             synchronized (LOCK) {
@@ -635,6 +766,299 @@ final class CloudPushSync {
         long next = store.getLong(KEY_VERSION, 0L) + 1L;
         store.put(KEY_VERSION, next);
         return next;
+    }
+
+    private static void advanceVersion(Store store, long remoteVersion) {
+        synchronized (LOCK) {
+            long current = store.getLong(KEY_VERSION, 0L);
+            if (remoteVersion > current) {
+                store.put(KEY_VERSION, remoteVersion);
+            }
+        }
+    }
+
+    static AlertPreferences cachedPreferences(Context context) {
+        if (context == null) return AlertPreferences.defaults();
+        return cachedPreferences(prefsStore(context));
+    }
+
+    static AlertPreferences cachedPreferences(Store store) {
+        String raw = store.getString(KEY_PREFS, "");
+        if (raw == null || raw.isBlank()) return AlertPreferences.defaults();
+        try {
+            return AlertPreferences.fromJson(new JSONObject(raw));
+        } catch (Exception e) {
+            return AlertPreferences.defaults();
+        }
+    }
+
+    static void fetchPreferencesAsync(Context context, Consumer<AlertPreferences> onDone) {
+        if (context == null) return;
+        Store store = prefsStore(context.getApplicationContext());
+        if (!isEnabled(store)) {
+            if (onDone != null) MAIN.post(() -> onDone.accept(cachedPreferences(store)));
+            return;
+        }
+        WORKER.execute(() -> {
+            AlertPreferences result = cachedPreferences(store);
+            try {
+                String baseUrl = normalizeEndpoint(store.getString(KEY_ENDPOINT, ""));
+                String authToken = store.getString(KEY_TOKEN, "").trim();
+                String raw = HTTP_TRANSPORT.getJson(baseUrl + "/v1/preferences", authToken);
+                JSONObject obj = new JSONObject(raw);
+                if (obj.optBoolean("ok", false)) {
+                    result = AlertPreferences.fromJson(obj.optJSONObject("preferences"));
+                    store.put(KEY_PREFS, result.toJson().toString());
+                }
+            } catch (Exception ignored) {}
+            AlertPreferences finalResult = result;
+            if (onDone != null) MAIN.post(() -> onDone.accept(finalResult));
+        });
+    }
+
+    static void savePreferencesAsync(Context context, AlertPreferences prefs, Consumer<Boolean> onDone) {
+        if (context == null || prefs == null) return;
+        Store store = prefsStore(context.getApplicationContext());
+        try { store.put(KEY_PREFS, prefs.toJson().toString()); } catch (Exception ignored) {}
+        if (!isEnabled(store)) {
+            if (onDone != null) MAIN.post(() -> onDone.accept(false));
+            return;
+        }
+        WORKER.execute(() -> {
+            boolean ok = false;
+            try {
+                String baseUrl = normalizeEndpoint(store.getString(KEY_ENDPOINT, ""));
+                String authToken = store.getString(KEY_TOKEN, "").trim();
+                String raw = HTTP_TRANSPORT.postJson(baseUrl + "/v1/preferences", prefs.toJson().toString(), authToken);
+                JSONObject obj = new JSONObject(raw);
+                ok = obj.optBoolean("ok", false);
+                if (ok && obj.has("preferences")) {
+                    AlertPreferences saved = AlertPreferences.fromJson(obj.optJSONObject("preferences"));
+                    store.put(KEY_PREFS, saved.toJson().toString());
+                }
+            } catch (Exception ignored) {}
+            boolean finalOk = ok;
+            if (onDone != null) MAIN.post(() -> onDone.accept(finalOk));
+        });
+    }
+
+    static List<FollowedTeam> followedTeams(Context context) {
+        if (context == null) return new ArrayList<>();
+        return followedTeams(prefsStore(context));
+    }
+
+    static List<FollowedTeam> followedTeams(Store store) {
+        List<FollowedTeam> list = new ArrayList<>();
+        String raw = store.getString(KEY_FOLLOWED_TEAMS, "");
+        if (raw == null || raw.isBlank()) return list;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String key = o.optString("team_key", o.optString("teamKey", ""));
+                String league = o.optString("league", "");
+                String teamId = o.optString("team_id", o.optString("teamId", ""));
+                String teamName = o.optString("team_name", o.optString("teamName", ""));
+                if (key.isEmpty() || league.isEmpty() || teamId.isEmpty()) continue;
+                list.add(new FollowedTeam(key, league, o.optString("sport_group", o.optString("sportGroup", "")), teamId, teamName, o.optString("logo", "")));
+            }
+        } catch (Exception ignored) {}
+        return list;
+    }
+
+    static boolean isTeamFollowed(Context context, Team team) {
+        if (context == null || team == null || !team.usable()) return false;
+        String targetKey = team.league + ":" + team.id;
+        for (FollowedTeam ft : followedTeams(context)) {
+            if (targetKey.equals(ft.teamKey())) return true;
+        }
+        return false;
+    }
+
+    static void refreshFollowedTeamsAsync(Context context, Consumer<List<FollowedTeam>> onDone) {
+        if (context == null) return;
+        Store store = prefsStore(context.getApplicationContext());
+        if (!isEnabled(store)) {
+            if (onDone != null) MAIN.post(() -> onDone.accept(new ArrayList<>()));
+            return;
+        }
+        WORKER.execute(() -> {
+            List<FollowedTeam> list = followedTeams(store);
+            try {
+                String baseUrl = normalizeEndpoint(store.getString(KEY_ENDPOINT, ""));
+                String authToken = store.getString(KEY_TOKEN, "").trim();
+                String raw = HTTP_TRANSPORT.getJson(baseUrl + "/v1/followed-teams", authToken);
+                JSONObject obj = new JSONObject(raw);
+                if (obj.optBoolean("ok", false)) {
+                    JSONArray arr = obj.optJSONArray("teams");
+                    store.put(KEY_FOLLOWED_TEAMS, arr == null ? "[]" : arr.toString());
+                    list = followedTeams(store);
+                }
+            } catch (Exception ignored) {}
+            List<FollowedTeam> finalList = list;
+            if (onDone != null) MAIN.post(() -> onDone.accept(finalList));
+        });
+    }
+
+    static void followTeamAsync(Context context, Team team, Consumer<String> onDone) {
+        if (context == null || team == null || !team.usable()) return;
+        Store store = prefsStore(context.getApplicationContext());
+        if (!isEnabled(store)) {
+            if (onDone != null) MAIN.post(() -> onDone.accept("Cloud alerts are turned off"));
+            return;
+        }
+        WORKER.execute(() -> {
+            String message;
+            try {
+                String baseUrl = normalizeEndpoint(store.getString(KEY_ENDPOINT, ""));
+                String authToken = store.getString(KEY_TOKEN, "").trim();
+                Competition comp = Competition.find(team.league);
+                JSONObject body = new JSONObject()
+                    .put("league", team.league)
+                    .put("sportGroup", comp == null ? "" : comp.group)
+                    .put("teamId", team.id)
+                    .put("teamName", team.name)
+                    .put("logo", team.logo == null ? "" : team.logo);
+                String raw = HTTP_TRANSPORT.postJson(baseUrl + "/v1/followed-teams/follow", body.toString(), authToken);
+                JSONObject obj = new JSONObject(raw);
+                if (!obj.optBoolean("ok", false)) {
+                    message = obj.optString("error", "Follow failed");
+                } else {
+                    int added = obj.optInt("added", 0);
+                    String teamsRaw = HTTP_TRANSPORT.getJson(baseUrl + "/v1/followed-teams", authToken);
+                    JSONObject teamsObj = new JSONObject(teamsRaw);
+                    if (teamsObj.optBoolean("ok", false) && teamsObj.optJSONArray("teams") != null) {
+                        store.put(KEY_FOLLOWED_TEAMS, teamsObj.optJSONArray("teams").toString());
+                    }
+                    syncAndVerify(store, HTTP_TRANSPORT, System.currentTimeMillis());
+                    message = added > 0 ? "Following · auto-tracked " + added + " upcoming" : "Following " + team.name;
+                }
+            } catch (Exception e) {
+                message = readableError(e);
+            }
+            String finalMsg = message;
+            if (onDone != null) MAIN.post(() -> onDone.accept(finalMsg));
+        });
+    }
+
+    static void unfollowTeamAsync(Context context, String teamKey, Consumer<Boolean> onDone) {
+        if (context == null || teamKey == null || teamKey.isBlank()) return;
+        Store store = prefsStore(context.getApplicationContext());
+        if (!isEnabled(store)) {
+            if (onDone != null) MAIN.post(() -> onDone.accept(false));
+            return;
+        }
+        WORKER.execute(() -> {
+            boolean ok = false;
+            try {
+                String baseUrl = normalizeEndpoint(store.getString(KEY_ENDPOINT, ""));
+                String authToken = store.getString(KEY_TOKEN, "").trim();
+                JSONObject body = new JSONObject().put("teamKey", teamKey);
+                String raw = HTTP_TRANSPORT.postJson(baseUrl + "/v1/followed-teams/unfollow", body.toString(), authToken);
+                JSONObject obj = new JSONObject(raw);
+                ok = obj.optBoolean("ok", false);
+                if (ok) {
+                    String teamsRaw = HTTP_TRANSPORT.getJson(baseUrl + "/v1/followed-teams", authToken);
+                    JSONObject teamsObj = new JSONObject(teamsRaw);
+                    if (teamsObj.optBoolean("ok", false) && teamsObj.optJSONArray("teams") != null) {
+                        store.put(KEY_FOLLOWED_TEAMS, teamsObj.optJSONArray("teams").toString());
+                    }
+                }
+            } catch (Exception ignored) {}
+            boolean finalOk = ok;
+            if (onDone != null) MAIN.post(() -> onDone.accept(finalOk));
+        });
+    }
+
+    static void sendTestPushAsync(Context context, Consumer<TestPushResult> onDone) {
+        if (context == null) return;
+        Store store = prefsStore(context.getApplicationContext());
+        if (!isEnabled(store)) {
+            if (onDone != null) MAIN.post(() -> onDone.accept(new TestPushResult(false, "", "Cloud alerts are turned off")));
+            return;
+        }
+        WORKER.execute(() -> {
+            TestPushResult result;
+            try {
+                String baseUrl = normalizeEndpoint(store.getString(KEY_ENDPOINT, ""));
+                String authToken = store.getString(KEY_TOKEN, "").trim();
+                String raw = HTTP_TRANSPORT.postJson(baseUrl + "/v1/test-push", "{}", authToken);
+                JSONObject obj = new JSONObject(raw);
+                boolean ok = obj.optBoolean("ok", false);
+                String channel = obj.optString("channel", "scmax");
+                String msg = ok ? "Test push sent via " + channel : obj.optString("error", "Test push failed");
+                result = new TestPushResult(ok, channel, msg);
+            } catch (Exception e) {
+                result = new TestPushResult(false, "", readableError(e));
+            }
+            TestPushResult finalResult = result;
+            if (onDone != null) MAIN.post(() -> onDone.accept(finalResult));
+        });
+    }
+
+    static void fetchDiagnosticsAsync(Context context, Consumer<Diagnostics> onDone) {
+        if (context == null) return;
+        Store store = prefsStore(context.getApplicationContext());
+        if (!isEnabled(store)) {
+            if (onDone != null) MAIN.post(() -> onDone.accept(new Diagnostics(false, 0, 0, 0, 0, 0, List.of(), List.of(), "Cloud alerts are turned off")));
+            return;
+        }
+        WORKER.execute(() -> {
+            Diagnostics result;
+            try {
+                String baseUrl = normalizeEndpoint(store.getString(KEY_ENDPOINT, ""));
+                String authToken = store.getString(KEY_TOKEN, "").trim();
+                String raw = HTTP_TRANSPORT.getJson(baseUrl + "/v1/diagnostics", authToken);
+                JSONObject obj = new JSONObject(raw);
+                if (!obj.optBoolean("ok", false)) {
+                    throw new IllegalStateException(obj.optString("error", "Diagnostics unavailable"));
+                }
+                JSONObject counts = obj.optJSONObject("counts");
+                List<String> deliveries = new ArrayList<>();
+                JSONArray sentArr = obj.optJSONArray("recentDeliveries");
+                if (sentArr != null) {
+                    for (int i = 0; i < sentArr.length(); i++) {
+                        JSONObject d = sentArr.optJSONObject(i);
+                        if (d == null) continue;
+                        long at = d.optLong("sentAt", 0L);
+                        String time = at > 0 ? Formats.instant(at, "MMM d HH:mm", "") : "";
+                        deliveries.add((time.isEmpty() ? "" : time + " · ") + d.optString("title", d.optString("matchId", "")));
+                    }
+                }
+                List<String> issues = new ArrayList<>();
+                JSONArray issueArr = obj.optJSONArray("issues");
+                if (issueArr != null) {
+                    for (int i = 0; i < issueArr.length(); i++) {
+                        JSONObject d = issueArr.optJSONObject(i);
+                        if (d == null) continue;
+                        String line = d.optString("title", d.optString("matchId", "")) + " [" + d.optString("status", "") + "]";
+                        String err = d.optString("error", "");
+                        if (!err.isEmpty()) line += " · " + err;
+                        issues.add(line);
+                    }
+                }
+                JSONObject prefsObj = obj.optJSONObject("preferences");
+                if (prefsObj != null) {
+                    store.put(KEY_PREFS, AlertPreferences.fromJson(prefsObj).toJson().toString());
+                }
+                result = new Diagnostics(
+                    true,
+                    obj.optLong("lastCronAt", 0L),
+                    counts == null ? 0 : counts.optInt("tracking", 0),
+                    counts == null ? 0 : counts.optInt("sent", 0),
+                    counts == null ? 0 : counts.optInt("uncertain", 0),
+                    counts == null ? 0 : counts.optInt("expired", 0),
+                    deliveries,
+                    issues,
+                    ""
+                );
+            } catch (Exception e) {
+                result = new Diagnostics(false, 0, 0, 0, 0, 0, List.of(), List.of(), readableError(e));
+            }
+            Diagnostics finalResult = result;
+            if (onDone != null) MAIN.post(() -> onDone.accept(finalResult));
+        });
     }
 
     private static JSONObject compactMatch(Match match, long version) throws Exception {

@@ -76,8 +76,9 @@ final class ScoreAdapter extends BaseAdapter {
                     label.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(10));
                     box.addView(label, new LinearLayout.LayoutParams(-1, -2));
                     for (int i = 0; i < 3; i++) {
-                        LinearLayout card = ui.column();
+                        Ui.ShimmerBox card = new Ui.ShimmerBox(ui.c, ui.dark);
                         card.setBackground(ui.scheduleCard(false, false));
+                        card.setClipToOutline(true);
                         card.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
                         card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                         View meta = new View(ui.c);
@@ -170,7 +171,6 @@ final class ScoreAdapter extends BaseAdapter {
     private void bindStatus(View dot, TextView label, Match m) {
         if (m.live()) {
             dot.setVisibility(View.VISIBLE);
-            dot.setBackground(ui.shape(ui.live, Ui.PILL_RADIUS));
             String clock = !m.status.isBlank() ? m.status : "LIVE";
             text(label, clock);
             label.setTextColor(ui.live);
@@ -341,13 +341,15 @@ final class ScoreAdapter extends BaseAdapter {
     private final class MatchHolder {
         final LinearLayout root, card, statusPill, actionBar, watchBtn, remindBtn;
         final FrameLayout remindWrap;
-        final View accentDot, statusDot;
+        final View accentDot;
+        final Ui.LiveDot statusDot;
         final TextView contextLabel, statusLabel, home, away, homeRecord, awayRecord, homeScore, awayScore, stale, watchLabel, remindLabel;
         final Logos.Crest homeCrest, awayCrest;
         final FrameLayout homeSlot, awaySlot;
         final Ui.Icon watchIcon, remindIcon;
         Match match;
         boolean liveStyled;
+        String lastMatchId = "", lastHomeScore = "", lastAwayScore = "";
 
         MatchHolder() {
             root = ui.column();
@@ -372,9 +374,9 @@ final class ScoreAdapter extends BaseAdapter {
             metaRow.addView(contextLabel, new LinearLayout.LayoutParams(0, -2, 1f));
 
             statusPill = ui.row();
-            statusDot = new View(ui.c);
-            LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(ui.dp(6), ui.dp(6));
-            sdLp.setMarginEnd(ui.dp(5));
+            statusDot = new Ui.LiveDot(ui.c, ui.live);
+            LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(ui.dp(10), ui.dp(10));
+            sdLp.setMarginEnd(ui.dp(3));
             statusPill.addView(statusDot, sdLp);
             statusLabel = Ui.singleLine(ui.text("", 11, ui.text, true));
             statusPill.addView(statusLabel);
@@ -397,7 +399,9 @@ final class ScoreAdapter extends BaseAdapter {
             LinearLayout.LayoutParams hrp = new LinearLayout.LayoutParams(-2, -2);
             hrp.setMarginStart(ui.dp(8));
             homeRow.addView(homeRecord, hrp);
+            int scoreColW = ui.scoreColumnWidth(20);
             homeScore = Ui.singleLine(ui.display("—", 20, ui.text));
+            homeScore.setMinWidth(scoreColW);
             homeScore.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams hsp = new LinearLayout.LayoutParams(-2, -2);
             hsp.setMarginStart(ui.dp(10));
@@ -418,13 +422,14 @@ final class ScoreAdapter extends BaseAdapter {
             arp.setMarginStart(ui.dp(8));
             awayRow.addView(awayRecord, arp);
             awayScore = Ui.singleLine(ui.display("—", 20, ui.text));
+            awayScore.setMinWidth(scoreColW);
             awayScore.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams asp = new LinearLayout.LayoutParams(-2, -2);
             asp.setMarginStart(ui.dp(10));
             awayRow.addView(awayScore, asp);
             card.addView(awayRow);
 
-            // Action bar (Watch / Remind pills — hidden when neither applies)
+            // Action bar (Watch left, Remind ALWAYS pinned right via flexible spacer)
             actionBar = ui.row();
             actionBar.setClipChildren(false);
             actionBar.setClipToPadding(false);
@@ -439,9 +444,10 @@ final class ScoreAdapter extends BaseAdapter {
             watchBtn.addView(watchIcon, wiLp);
             watchLabel = ui.text("", 12, ui.scheduleAccent, true);
             watchBtn.addView(watchLabel);
-            LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(0, -2, 1f);
+            LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(-2, -2);
             wbLp.setMarginEnd(ui.dp(8));
             actionBar.addView(watchBtn, wbLp);
+            actionBar.addView(new View(ui.c), new LinearLayout.LayoutParams(0, 1, 1f));
 
             remindBtn = ui.row();
             remindBtn.setGravity(Gravity.CENTER_VERTICAL);
@@ -501,10 +507,21 @@ final class ScoreAdapter extends BaseAdapter {
             away.setTextColor(m.finalised() && awayOutcome < 0 ? ui.muted : ui.text);
 
             boolean showScore = m.hasScore();
-            text(homeScore, showScore ? m.displayScore(true) : "–");
-            text(awayScore, showScore ? m.displayScore(false) : "–");
+            String nextHomeScore = showScore ? m.displayScore(true) : "–";
+            String nextAwayScore = showScore ? m.displayScore(false) : "–";
+            boolean sameMatch = m.id.equals(lastMatchId);
+            boolean homeChanged = sameMatch && live && showScore && !nextHomeScore.equals(lastHomeScore) && !lastHomeScore.isEmpty();
+            boolean awayChanged = sameMatch && live && showScore && !nextAwayScore.equals(lastAwayScore) && !lastAwayScore.isEmpty();
+            lastMatchId = m.id;
+            lastHomeScore = nextHomeScore;
+            lastAwayScore = nextAwayScore;
+
+            text(homeScore, nextHomeScore);
+            text(awayScore, nextAwayScore);
             homeScore.setTextColor(!showScore ? ui.dim : live ? ui.live : homeOutcome > 0 ? ui.primary : homeOutcome < 0 ? ui.muted : ui.text);
             awayScore.setTextColor(!showScore ? ui.dim : live ? ui.live : awayOutcome > 0 ? ui.primary : awayOutcome < 0 ? ui.muted : ui.text);
+            if (homeChanged) flashScore(homeScore);
+            if (awayChanged) flashScore(awayScore);
 
             boolean staleNow = live && System.currentTimeMillis() - m.updated > 120_000;
             stale.setVisibility(staleNow ? View.VISIBLE : View.GONE);
@@ -551,7 +568,8 @@ final class ScoreAdapter extends BaseAdapter {
         final FrameLayout remindWrap;
         final LinearLayout[] podiumRows = new LinearLayout[3];
         final TextView[] podiumNames = new TextView[3];
-        final View accentDot, statusDot;
+        final View accentDot;
+        final Ui.LiveDot statusDot;
         final TextView sessionLabel, statusLabel, title, stale, watchLabel, remindLabel;
         final Ui.Icon watchIcon, remindIcon;
         Match match;
@@ -579,9 +597,9 @@ final class ScoreAdapter extends BaseAdapter {
             metaRow.addView(sessionLabel, new LinearLayout.LayoutParams(0, -2, 1f));
 
             statusPill = ui.row();
-            statusDot = new View(ui.c);
-            LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(ui.dp(6), ui.dp(6));
-            sdLp.setMarginEnd(ui.dp(5));
+            statusDot = new Ui.LiveDot(ui.c, ui.live);
+            LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(ui.dp(10), ui.dp(10));
+            sdLp.setMarginEnd(ui.dp(3));
             statusPill.addView(statusDot, sdLp);
             statusLabel = Ui.singleLine(ui.text("", 11, ui.text, true));
             statusPill.addView(statusLabel);
@@ -598,7 +616,11 @@ final class ScoreAdapter extends BaseAdapter {
 
             podiumBox = ui.column();
             podiumBox.setPadding(0, ui.dp(8), 0, 0);
-            int[] medalColors = {0xFFF5B82E, 0xFFB0BEC5, 0xFFD98A54};
+            int[] medalColors = {
+                ui.zoneColor(ScoreFeedOrganizer.Zone.PODIUM_GOLD),
+                ui.zoneColor(ScoreFeedOrganizer.Zone.PODIUM_SILVER),
+                ui.zoneColor(ScoreFeedOrganizer.Zone.PODIUM_BRONZE)
+            };
             for (int i = 0; i < 3; i++) {
                 LinearLayout pRow = ui.row();
                 pRow.setPadding(0, ui.dp(i == 0 ? 0 : 4), 0, 0);
@@ -628,6 +650,7 @@ final class ScoreAdapter extends BaseAdapter {
             watchBtn.addView(watchIcon);
             watchBtn.addView(watchLabel);
             actionBar.addView(watchBtn);
+            actionBar.addView(new View(ui.c), new LinearLayout.LayoutParams(0, 1, 1f));
 
             remindBtn = ui.row();
             remindBtn.setGravity(Gravity.CENTER_VERTICAL);
@@ -688,6 +711,16 @@ final class ScoreAdapter extends BaseAdapter {
             stale.setVisibility(live && System.currentTimeMillis() - m.updated > 120_000 ? View.VISIBLE : View.GONE);
             bindActionPills(actionBar, watchBtn, watchIcon, watchLabel, remindWrap, remindBtn, remindIcon, remindLabel, m);
         }
+    }
+
+    private static void flashScore(TextView scoreView) {
+        if (scoreView == null || !android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+        scoreView.animate().cancel();
+        scoreView.setScaleX(1.22f);
+        scoreView.setScaleY(1.22f);
+        scoreView.animate().scaleX(1f).scaleY(1f).setDuration(320L)
+            .setInterpolator(new android.view.animation.OvershootInterpolator(1.3f))
+            .start();
     }
 
     private final class EmptyHolder {

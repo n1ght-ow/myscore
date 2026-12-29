@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="live"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_live_short"
+        android:shortcutLongLabel="@string/shortcut_live_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.myscore.app"
+            android:targetClass="cn.myscore.app.MainActivity">
+            <extra android:name="tab" android:value="0" />
+            <extra android:name="lens" android:value="live" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="saved"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_saved_short"
+        android:shortcutLongLabel="@string/shortcut_saved_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.myscore.app"
+            android:targetClass="cn.myscore.app.MainActivity">
+            <extra android:name="tab" android:value="0" />
+            <extra android:name="lens" android:value="saved" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="standings"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_standings_short"
+        android:shortcutLongLabel="@string/shortcut_standings_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.myscore.app"
+            android:targetClass="cn.myscore.app.MainActivity">
+            <extra android:name="tab" android:value="2" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_settings_short"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="cn.myscore.app"
+            android:targetClass="cn.myscore.app.MainActivity">
+            <extra android:name="tab" android:value="1" />
+        </intent>
+    </shortcut>
+</shortcuts>

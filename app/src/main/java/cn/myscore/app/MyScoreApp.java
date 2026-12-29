@@ -16,6 +16,7 @@ public final class MyScoreApp extends Application {
     @Override public void onCreate() {
         super.onCreate();
         Http.init(this);
+        CloudPushSync.syncHttpRelay(this);
         Http.onNetworkChanged(() -> CloudPushSync.flushAsync(MyScoreApp.this));
         Thread cleanup=new Thread(this::removeLegacyData,"myscore-legacy-migration");
         cleanup.setDaemon(true);

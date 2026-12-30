@@ -297,4 +297,22 @@ public class CloudPushSyncTest {
         assertTrue(summary.contains("Spoiler-free"));
         assertTrue(summary.contains("Quiet 01–07"));
     }
+
+    @Test public void readableErrorExplainsWorkerHttpStatus() {
+        String err404 = CloudPushSync.readableError(new Http.HttpStatusException(404, "Source returned HTTP "));
+        assertFalse(err404.startsWith("Source returned"));
+        assertTrue(err404.contains("404"));
+        assertTrue(err404.contains("Redeploy cloud-worker"));
+
+        String err401 = CloudPushSync.readableError(new Http.HttpStatusException(401, "Source returned HTTP "));
+        assertTrue(err401.contains("401"));
+        assertTrue(err401.contains("sync token"));
+
+        assertEquals(
+            "Cloud Worker returned HTTP 502",
+            CloudPushSync.readableError(new Http.HttpStatusException(502, "Source returned HTTP "))
+        );
+
+        assertEquals("Connection reset", CloudPushSync.readableError(new IOException("Connection reset")));
+    }
 }

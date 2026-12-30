@@ -266,6 +266,7 @@ public final class TeamActivity extends Activity {
                     CloudPushSync.followTeamAsync(this, team, msg -> {
                         if (isDestroyed() || isFinishing()) return;
                         updateFollowPill();
+                        if (adapter != null) adapter.notifyDataSetChanged();
                         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show();
                     });
                 }
@@ -286,6 +287,7 @@ public final class TeamActivity extends Activity {
         CloudPushSync.followTeamAsync(this, team, msg -> {
             if (isDestroyed() || isFinishing()) return;
             updateFollowPill();
+            if (adapter != null) adapter.notifyDataSetChanged();
             android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show();
         });
     }

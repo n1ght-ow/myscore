@@ -1106,8 +1106,17 @@ final class CloudPushSync {
         store.put(key, arr.toString());
     }
 
-    private static String readableError(Exception e) {
+    static String readableError(Exception e) {
         if (e == null) return "Cloud sync failed";
+        if (e instanceof Http.HttpStatusException status) {
+            if (status.code == 404) {
+                return "Cloud Worker HTTP 404 · Redeploy cloud-worker or check Worker URL";
+            }
+            if (status.code == 401 || status.code == 403) {
+                return "Cloud Worker HTTP " + status.code + " · Check sync token";
+            }
+            return "Cloud Worker returned HTTP " + status.code;
+        }
         String msg = e.getMessage();
         if (msg == null || msg.isBlank()) return e.getClass().getSimpleName();
         return msg.length() > 80 ? msg.substring(0, 77) + "…" : msg;
